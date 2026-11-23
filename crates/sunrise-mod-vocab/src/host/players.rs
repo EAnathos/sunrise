@@ -49,6 +49,7 @@ pub trait PlayersClientHost {
     /// not check the glider, the ground, levitation or a liquid. `false`, and nothing changes,
     /// with no player of its own.
     fn start_local_player_gliding(&mut self) -> bool;
+    /// Side: client.
     /// For a client mod: chooses the local player's hotbar slot, `slot` (0 to 8), as
     /// `Inventory.setSelectedSlot` does for a number key. It sends nothing itself: the game
     /// sends the carried-item packet at the next tick's start at the latest, and before the
