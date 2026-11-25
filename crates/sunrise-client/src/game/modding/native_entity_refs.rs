@@ -4112,10 +4112,8 @@ pub(super) mod tests {
             let replacement = game.fake_player(level, 1234, "machine").unwrap();
             assert_ne!(made, replacement);
             let saved_root = game.world_root.clone();
-            let scratch = std::env::current_dir()
-                .unwrap()
-                .join("target/fake-player-save-test");
-            let _ = std::fs::remove_dir_all(&scratch);
+            let temp = tempfile::tempdir().unwrap();
+            let scratch = temp.path().join("fake-player-save-test");
             game.world_root = scratch.clone();
             let host = game.lan.as_mut().unwrap();
             let i = host.hub.guests.iter().position(|g| g.uuid == 1234).unwrap();
@@ -4543,10 +4541,8 @@ pub(super) mod tests {
             game.enter_command_level(super::super::Dim::Overworld)
                 .unwrap();
             let saved_root = game.world_root.clone();
-            let scratch = std::env::current_dir()
-                .unwrap()
-                .join("target/fake-login-save-test");
-            let _ = std::fs::remove_dir_all(&scratch);
+            let temp = tempfile::tempdir().unwrap();
+            let scratch = temp.path().join("fake-login-save-test");
             game.world_root = scratch.clone();
             let shared = &game.lan.as_ref().unwrap().hub.lan.shared;
             let conn = shared.next_id().unwrap();

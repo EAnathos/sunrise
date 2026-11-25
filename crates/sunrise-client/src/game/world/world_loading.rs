@@ -2177,11 +2177,8 @@ mod tests {
             ..Default::default()
         };
         assert!(create.rules.set("example:enabled", Value::Bool(false)));
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("creation-rules-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         with_game(|game| {
             let request = WorldRequest {
                 owner: None,
@@ -2555,11 +2552,8 @@ mod tests {
                 assert_eq!(event.resolved()[0].resolver, "mismatch_test");
             }
         }
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("mod-mismatch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         sunrise_client::logging::init(&dir, "main");
         let record = |id: &str, version: &str| ModRecord {

@@ -120,11 +120,8 @@ fn each_mod_block_entity_of_an_unloading_chunk_is_told_once() {
     mod_platform::__private::install(mods.clone());
     crate::game::api_values::install_parts(&mods).unwrap();
     let root = prepared_root();
-    let saves = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("on-chunk-unloaded-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&saves);
+    let temp = tempfile::tempdir().unwrap();
+    let saves = temp.path().to_path_buf();
 
     with_game_at(root, |game| {
         game.load_world(request(&saves, true)).unwrap();
