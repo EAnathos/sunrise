@@ -1747,6 +1747,7 @@ impl Streaming {
         writes: FinalWrites,
         world: &mut World,
     ) {
+        let _tag = sunrise_threads::heap_tag("plan.receive_decorated");
         self.decoration_changed = true;
         self.generation_scan.exhausted = false;
         self.decorating -= 1;
