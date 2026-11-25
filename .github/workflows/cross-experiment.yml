@@ -87,6 +87,7 @@ jobs:
       - name: cargo check, everything (game and SDK crates), hidapi's C stubbed out
         continue-on-error: true
         env:
+          RUSTC_WRAPPER: ""
           CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
         run: |
@@ -121,7 +122,7 @@ jobs:
             echo "timestamp url $url"
             cp sunrise-client real
             rcodesign sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
-              --binary-identifier dev.sunrise.client real 2>&1 | tail -3
+              --binary-identifier dev.sunrise.client real 2>&1 | tail -3 || true
           done
           curl -sS -m 20 -o /dev/null -w "https appstoreconnect.apple.com: %{http_code}\n" https://appstoreconnect.apple.com/ || true
           curl -sS -m 20 -o /dev/null -w "https api.appstoreconnect.apple.com: %{http_code}\n" https://api.appstoreconnect.apple.com/ || true
@@ -130,10 +131,13 @@ jobs:
         env:
           CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-game
         run: |
           date +%s > /tmp/t0
           cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official --message-format short 2>&1 | tail -15
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
       - name: SDK build as prebuilt_game.py does it (dylibs, prefer-dynamic, one codegen unit); the link needs the Apple SDK
         continue-on-error: true
         env:
@@ -141,11 +145,14 @@ jobs:
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-sdk
         run: |
           date +%s > /tmp/t0
           cargo zigbuild --release --locked --lib --target aarch64-apple-darwin -p sunrise-mod-host -p sunrise-official \
             --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
 
   windows:
     needs: macos
@@ -171,6 +178,8 @@ jobs:
           fi
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal
+          rustup default "$(cat tools/ci/rust-version)"
           rustup target add x86_64-pc-windows-gnu x86_64-pc-windows-msvc
           echo "$T/llvm-mingw/bin" >> "$GITHUB_PATH"
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
@@ -188,8 +197,11 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-clang
           RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-sdk-win
         run: |
           date +%s > /tmp/t0
           cargo build --release --locked --lib --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official \
             --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
