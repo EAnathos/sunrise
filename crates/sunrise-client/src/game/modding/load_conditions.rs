@@ -92,8 +92,11 @@ impl Game<'_> {
             .iter()
             .map(|declaration| declaration.key.as_str())
             .collect();
-        let packs: Vec<_> = std::iter::once(&stack.content)
-            .chain(stack.enabled_packs())
+        let (below, above) = super::functions::split_at_vanilla(&stack.enabled, &stack.packs);
+        let packs: Vec<_> = below
+            .into_iter()
+            .chain(std::iter::once(&stack.content))
+            .chain(above)
             .collect();
         let files = sunrise_client::datapack::registry_files(&packs, &keys)
             .map_err(|error| format_datapack_error(&error))?;

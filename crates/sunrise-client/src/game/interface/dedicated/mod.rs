@@ -622,13 +622,14 @@ impl Game<'_> {
     fn start_loaded_dedicated_world(&mut self, packs: &super::functions::PackStack) {
         use sunrise_client::lang::{self, Language, ResourceSource};
 
-        let layers = self
-            .pack
-            .mod_layers
-            .iter()
+        let (below, above) = super::functions::split_at_vanilla(&packs.enabled, &packs.packs);
+        let layers = below
+            .into_iter()
+            .map(sunrise_client::datapack::DataPack::source)
+            .chain(self.pack.mod_layers.iter())
             .chain(
-                packs
-                    .enabled_packs()
+                above
+                    .into_iter()
                     .map(sunrise_client::datapack::DataPack::source),
             )
             .map(|source| source as &dyn ResourceSource);
