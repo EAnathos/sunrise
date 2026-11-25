@@ -500,7 +500,8 @@ def api_route(out: Path, host: str) -> list[str]:
     if PLATFORM == "win32":
         # Match packaging/windows/exe.rs at this executable's link, not in SDK metadata.
         link_args = ["/STACK:8388608" if host.endswith("-msvc") else "-Wl,--stack,8388608"]
-    run(["rustc", *common, "--target", host, "--crate-type", "bin", "--crate-name", "sunrise_native_game",
+    linker = os.environ.get("CARGO_TARGET_" + host.upper().replace("-", "_") + "_LINKER")
+    run(["rustc", *common, "--target", host, *(["-C", f"linker={linker}"] if CROSS_TARGET and linker else []), "--crate-type", "bin", "--crate-name", "sunrise_native_game",
          *(flag for arg in link_args for flag in ("-C", f"link-arg={arg}")),
          *extern_args(deps, "sunrise_client"), *extern_args(deps, "mod_api"), *extern_args(deps, "sunrise_mod_package"),
          *extern_args(deps, "sunrise_mod_host"), *official_externs(deps),

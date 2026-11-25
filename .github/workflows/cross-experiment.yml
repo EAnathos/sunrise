@@ -104,7 +104,10 @@ jobs:
           cat > .cross-shims/zcc <<'E'
           #!/bin/sh
           args=""
-          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) args="$args '$1'";; esac; shift; done
+          # a flag probe compiles with -c and no -o: zig would drop an a.o in the crate's folder, into the SDK
+          out=0; comp=0
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) case "$1" in -o) out=1;; -c) comp=1;; esac; args="$args '$1'";; esac; shift; done
+          [ $out = 0 ] && [ $comp = 1 ] && args="$args -o /dev/null"
           eval exec zig cc -target aarch64-macos.11.0 -isysroot "$SDKROOT" -iframework "$SDKROOT/System/Library/Frameworks" $args
           E
           cat > .cross-shims/zld-mac <<'E'
@@ -121,7 +124,7 @@ jobs:
           done
           if [ -n "$plist" ]; then
             o=$(mktemp -d)/infoplist.o
-            printf '.section __TEXT,__info_plist\n.incbin "%s"\n' "$plist" > "$o.S"
+            printf '.section __TEXT,__info_plist,regular,no_dead_strip\n.incbin "%s"\n' "$plist" > "$o.S"
             zig cc -target aarch64-macos.11.0 -c "$o.S" -o "$o" || exit 1
             args="$args '$o'"
           fi
@@ -157,7 +160,7 @@ jobs:
           B=/keep/mac-out
           for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do file $B/$f; done
           # otool -P equivalent: the embedded Info.plist section
-          grep -a -c NSMicrophoneUsageDescription $B/sunrise-client
+          grep -a -c NSMicrophoneUsageDescription $B/sunrise-client || true
           # otool -L equivalent: the dylibs each program loads
           python3 - "$B"/sunrise-client "$B"/sunrise-server <<'PY'
           import struct, sys
@@ -172,6 +175,22 @@ jobs:
                       libs.append(nm)
                   off += cs
               print(path.rsplit('/', 1)[1], 'cputype', hex(cpu), len(libs), 'libraries'); print('\n'.join('  ' + l for l in libs if not l.startswith(('/usr/lib/', '/System/Library/'))) or '  only system libraries')
+          PY
+          python3 - "$B"/sunrise-client <<'PY'
+          import struct, sys
+          d = open(sys.argv[1], 'rb').read()
+          n = struct.unpack_from('<I', d, 16)[0]; off = 32
+          for _ in range(n):
+              cmd, cs = struct.unpack_from('<II', d, off)
+              if cmd == 0x19:
+                  seg = d[off + 8: off + 24].split(b'\0')[0].decode(); ns = struct.unpack_from('<I', d, off + 64)[0]
+                  for i in range(ns):
+                      sec = d[off + 72 + 80 * i: off + 72 + 80 * i + 16].split(b'\0')[0].decode()
+                      size = struct.unpack_from('<Q', d, off + 72 + 80 * i + 40)[0]
+                      if sec in ('__info_plist', '__text'): print(seg, sec, size)
+              if cmd == 0x32:
+                  print('build_version minos', hex(struct.unpack_from('<I', d, off + 12)[0]), 'sdk', hex(struct.unpack_from('<I', d, off + 16)[0]))
+              off += cs
           PY
           cp packaging/macos/game-entitlements.plist /tmp/ent.plist
           for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do
@@ -287,7 +306,10 @@ jobs:
           cat > .cross-shims/zcc <<'E'
           #!/bin/sh
           args=""
-          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) args="$args '$1'";; esac; shift; done
+          # a flag probe compiles with -c and no -o: zig would drop an a.o in the crate's folder, into the SDK
+          out=0; comp=0
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) case "$1" in -o) out=1;; -c) comp=1;; esac; args="$args '$1'";; esac; shift; done
+          [ $out = 0 ] && [ $comp = 1 ] && args="$args -o /dev/null"
           eval exec zig cc -target aarch64-macos.11.0 -isysroot "$SDKROOT" -iframework "$SDKROOT/System/Library/Frameworks" $args
           E
           cat > .cross-shims/zld-mac <<'E'
@@ -304,7 +326,7 @@ jobs:
           done
           if [ -n "$plist" ]; then
             o=$(mktemp -d)/infoplist.o
-            printf '.section __TEXT,__info_plist\n.incbin "%s"\n' "$plist" > "$o.S"
+            printf '.section __TEXT,__info_plist,regular,no_dead_strip\n.incbin "%s"\n' "$plist" > "$o.S"
             zig cc -target aarch64-macos.11.0 -c "$o.S" -o "$o" || exit 1
             args="$args '$o'"
           fi
