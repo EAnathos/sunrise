@@ -653,17 +653,18 @@ def build(out: Path, server: bool) -> None:
 def _build_locked(out: Path, server: bool, target_dir: Path) -> None:
     layout = package_format(ROOT)
     staged = stage(target_dir, sdk_dylibs=True)
-    host = rustc_host()
+    host = os.environ.get("SUNRISE_PREBUILT_TARGET") or rustc_host()
+    platform = "darwin" if host.endswith("-apple-darwin") else "win32" if "-windows-" in host else "linux"
 
     # One std for the game, every mod and the executable: the game links std dynamically, as mods will.
     rustflags = "-C prefer-dynamic --emit=metadata"
     # On macOS this also gives both dylibs an @rpath install name instead of an absolute build path.
-    if sys.platform == "darwin":
+    if platform == "darwin":
         rustflags += " -C rpath"
-    features = cargo_features(server, sys.platform)
+    features = cargo_features(server, platform)
     # Linux's executable RUNPATH doesn't cover transitive dependencies, so the dylibs must find
     # their dependencies beside themselves. macOS's @rpath install names use the executable's rpath.
-    if sys.platform == "linux":
+    if platform == "linux":
         rustflags += " -C link-arg=-Wl,-rpath,$ORIGIN"
     # No official layer in a dedicated server.
     official = not server

@@ -60,12 +60,16 @@ jobs:
           # Check-only: where the real compile fails for want of Apple SDK headers, emit an empty object.
           cat > .cross-shims/zcc-lenient <<E
           #!/bin/sh
-          $PWD/.cross-shims/zcc "\$@" 2>>$PWD/.cross-shims/failed.log && exit 0
-          echo "FAILED: \$*" >> $PWD/.cross-shims/failed.log
           out=""; prev=""; for a in "\$@"; do [ "\$prev" = -o ] && out="\$a"; prev="\$a"; done
-          [ -n "\$out" ] || exit 0
-          echo "" > "\$out.c"
-          exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
+          $PWD/.cross-shims/zcc "\$@" 2>>$PWD/.cross-shims/failed.log
+          rc=\$?
+          [ -n "\$out" ] || exit \$rc
+          case "\$*" in *" -E "*|*" -M"*) exit \$rc;; esac
+          if [ \$rc -ne 0 ] || [ ! -e "\$out" ]; then
+            echo "FAILED rc=\$rc: \$*" >> $PWD/.cross-shims/failed.log
+            echo "" > "\$out.c"
+            exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
+          fi
           E
           sed -i 's/^          //' .cross-shims/*
           chmod +x .cross-shims/*
@@ -96,7 +100,7 @@ jobs:
           grep FAILED .cross-shims/failed.log | head || true
       - name: shim diagnostics
         run: |
-          cat .cross-shims/zcc-lenient; tail -20 .cross-shims/failed.log || true
+          grep -a FAILED .cross-shims/failed.log | cut -c1-300 || true
       - name: Release build and link with zig, the five packages that need no Apple header
         continue-on-error: true
         env:
@@ -138,21 +142,19 @@ jobs:
           cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official --message-format short 2>&1 | tail -15
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
-      - name: SDK build as prebuilt_game.py does it (dylibs, prefer-dynamic, one codegen unit); the link needs the Apple SDK
+      - name: SDK build, tools/prebuilt_game.py build with the target overridden (the link needs the Apple SDK)
         continue-on-error: true
         env:
           CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-          RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
-          RUSTC_WRAPPER: ""
           CARGO_TARGET_DIR: /keep/cross-target-sdk
+          SUNRISE_PREBUILT_TARGET: aarch64-apple-darwin
+          RUSTC_WRAPPER: ""
         run: |
           date +%s > /tmp/t0
-          cargo zigbuild --release --locked --lib --target aarch64-apple-darwin -p sunrise-mod-host -p sunrise-official \
-            --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-out 2>&1 | tail -25
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out
 
   windows:
     needs: macos
@@ -191,17 +193,15 @@ jobs:
       - name: windows-gnu (the SDK's target), cargo check
         continue-on-error: true
         run: cargo check --locked --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official
-      - name: windows-gnu SDK libraries, full release build and link with llvm-mingw
+      - name: windows-gnu SDK, tools/prebuilt_game.py build with the target overridden, llvm-mingw as linker
         continue-on-error: true
         env:
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-clang
-          RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
-          RUSTC_WRAPPER: ""
           CARGO_TARGET_DIR: /keep/cross-target-sdk-win
+          SUNRISE_PREBUILT_TARGET: x86_64-pc-windows-gnu
+          RUSTC_WRAPPER: ""
         run: |
           date +%s > /tmp/t0
-          cargo build --release --locked --lib --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official \
-            --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out 2>&1 | tail -25
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out
