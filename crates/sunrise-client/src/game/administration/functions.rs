@@ -323,7 +323,7 @@ impl Game<'_> {
         &mut self,
         run_load: bool,
         enabled_features: &[String],
-        opening: Option<&mut super::world_loading::PreparedWorld>,
+        mut opening: Option<&mut super::world_loading::PreparedWorld>,
     ) -> Result<(PackStack, Option<super::world_loading::PreparedTerrain>), ReloadStageError> {
         let opening_world = !run_load;
         sunrise_client::mod_content::check_jars(
@@ -387,7 +387,7 @@ impl Game<'_> {
                 .stage_world_tables(&stack, false, &resources)
                 .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
             let biomes = tables.tables.as_ref().map(|tables| &tables.biomes);
-            if let Some(opening) = opening {
+            if let Some(opening) = opening.as_deref_mut() {
                 let mut options = self.options.clone();
                 options.resources.clone_from(&resources);
                 let mut pack = self.pack.clone();
@@ -444,7 +444,13 @@ impl Game<'_> {
         }
         self.fns.packs = stack.packs.clone();
         self.fns.enabled = stack.enabled.clone();
-        self.commit_pack_selection(stack.builtin.is_none());
+        // `MinecraftServer.configurePackRepository`'s result belongs to the world being opened,
+        // not to the level still in place until `finish_open_world` installs the new one.
+        let selection = self.pack_selection(stack.builtin.is_none());
+        match opening {
+            Some(prepared) => prepared.level.data_packs = Some(selection),
+            None => self.level.data_packs = Some(selection),
+        }
         self.pack.additional_data = additional.into();
         self.fns.loaded = true;
         self.fns.load_pending = true;
@@ -581,9 +587,9 @@ impl Game<'_> {
         }
     }
     /// `MinecraftServer.reloadResources`' `setDataConfiguration(getSelectedPacks(..))`: the
-    /// selection the pack stack just loaded becomes the world's `DataPacks`, for the next
+    /// selection the pack stack just loaded, which becomes the world's `DataPacks` for the next
     /// level save.
-    fn commit_pack_selection(&mut self, vanilla_disabled: bool) {
+    fn pack_selection(&self, vanilla_disabled: bool) -> (Vec<String>, Vec<String>) {
         let mut enabled: Vec<String> = (!vanilla_disabled)
             .then(|| "vanilla".to_owned())
             .into_iter()
@@ -600,7 +606,7 @@ impl Game<'_> {
                 .filter(|p| !self.fns.enabled.contains(&p.id))
                 .map(|p| p.id.clone()),
         );
-        self.level.data_packs = Some((enabled, disabled));
+        (enabled, disabled)
     }
     pub(super) fn sync_function_registries(&mut self) {
         self.sync_schedule_registry();
@@ -1651,7 +1657,7 @@ impl Game<'_> {
         self.install_loop_context(context);
         self.fns.packs = stack.packs.clone();
         self.fns.enabled = stack.enabled.clone();
-        self.commit_pack_selection(vanilla_disabled);
+        self.level.data_packs = Some(self.pack_selection(vanilla_disabled));
         self.pack.additional_data = additional.into();
         self.fns.load_pending = true;
         self.install_world_tables(world);
@@ -2962,6 +2968,34 @@ mod tests {
             assert!(!root.join("datapacks.json").exists());
         });
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Opening a world writes the selection into the opening world's `DataPacks`
+    /// (`configurePackRepository`'s result stored in the new `WorldData`), never into the level
+    /// still in place.
+    #[test]
+    #[ignore = "daily"]
+    fn opening_a_world_writes_its_own_selection_and_leaves_the_previous_one() {
+        use crate::game::native_entity_refs::tests::with_game;
+        let a = datapack_world("datapack-open-a", &["a"]);
+        let b = datapack_world("datapack-open-b", &["b"]);
+        with_game(|game| {
+            open_datapack_world_with(game, &a, Some((Vec::new(), vec!["file/a".into()])));
+            game.save_game().unwrap();
+            game.finish_close_world().unwrap();
+            open_datapack_world(game, &b);
+            assert_eq!(
+                game.level.data_packs,
+                Some((vec!["vanilla".to_owned(), "file/b".to_owned()], Vec::new()))
+            );
+            let saved = sunrise_client::save::Level::read(&a).unwrap();
+            assert_eq!(
+                saved.data_packs,
+                Some((vec!["vanilla".to_owned()], vec!["file/a".to_owned()]))
+            );
+        });
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
     }
 
     #[test]

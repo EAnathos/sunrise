@@ -199,18 +199,14 @@ mod tests {
             r#"{"type":"minecraft:single","enchantment":"minecraft:multishot","level":1}"#,
         )
         .unwrap();
-        std::fs::write(
-            dir.path().join("datapacks.json"),
-            r#"{"enabled":["file/raid_override"],"disabled":[]}"#,
-        )
-        .unwrap();
+        let selection = (vec!["file/raid_override".to_owned()], Vec::new());
         game.world_root = dir.path().to_path_buf();
         let stack = crate::game::functions::pack_stack(
             &game.world_root,
             &root,
             &sunrise_assets::resource_source::ResourceSource::directory(root.clone()),
             &Default::default(),
-            None,
+            Some(&selection),
             &[],
             &[],
         );
