@@ -262,11 +262,13 @@ a std430 storage buffer. Create it once with `host.create_storage_buffer(&Storag
 and free it with `buffer.release(host)`. It survives a resource reload and a world close, and is
 freed when the mod unloads.
 
-Declare it in the layout with `BindEntry::new("Tints", BindingKind::StorageBuffer { read_only: true })`
-and write the block in GLSL with the same access (`layout(std430) readonly buffer Tints { vec4 tint[]; };`;
+Declare it in the layout with `BindEntry::new("Tints", BindingKind::StorageBuffer { read_only: true, min_size: 16 })`
+(`min_size` is the smallest range the block accepts, 16 for a `vec4[]` block; it must be non-zero and
+at most `max_storage_buffer_binding_size`, as a uniform's is) and write the block in GLSL with the same access (`layout(std430) readonly buffer Tints { vec4 tint[]; };`;
 a layout that says read-write needs a block without `readonly`). Bind a range of the buffer per draw
 with `DrawBindings::new().storage_buffer("Tints", buffer.slice(offset, length))`. A range is at most
-the device's `max_storage_buffer_binding_size` bytes with its offset a multiple of
+the device's `max_storage_buffer_binding_size` bytes and at least `min_size`
+(`BufferError::BelowMinSize` otherwise), with its offset a multiple of
 `min_storage_buffer_offset_alignment`; the buffer itself may be larger. A writable block in the
 vertex stage needs `VERTEX_WRITABLE_STORAGE`; a device without it refuses such a pipeline. Every
 refusal is a `BufferError` or `PipelineDrawError`, never a panic.

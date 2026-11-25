@@ -1041,6 +1041,8 @@ fn block_name(line: &str) -> Option<&str> {
 /// A `[layout(..)] [memory qualifiers] buffer Name {` line: a std430 storage buffer block.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StorageBlock<'a> {
+    /// What the `layout(...)` qualifier lists, empty when the line has none.
+    pub layout: &'a str,
     /// The block's name.
     pub name: &'a str,
     /// Its memory qualifiers (`readonly`, `writeonly`, `coherent`, `volatile`, `restrict`).
@@ -1052,9 +1054,12 @@ pub struct StorageBlock<'a> {
 /// The storage buffer block a line opens, if it opens one.
 pub fn storage_block(line: &str) -> Option<StorageBlock<'_>> {
     let mut rest = line.trim();
+    let mut layout = "";
     if let Some(after) = rest.strip_prefix("layout") {
         let after = after.trim_start().strip_prefix('(')?;
-        rest = after[after.find(')')? + 1..].trim_start();
+        let close = after.find(')')?;
+        layout = &after[..close];
+        rest = after[close + 1..].trim_start();
     }
     let word_end = |s: &str| s.find(|c: char| !is_ident(c)).unwrap_or(s.len());
     let mut qualifiers = Vec::new();
@@ -1071,6 +1076,7 @@ pub fn storage_block(line: &str) -> Option<StorageBlock<'_>> {
                 let tail = tail.trim_start();
                 return (!name.is_empty() && (tail.is_empty() || tail.starts_with('{'))).then_some(
                     StorageBlock {
+                        layout,
                         name,
                         qualifiers,
                         tail,
@@ -1267,6 +1273,17 @@ fn rewrite(
                         } else {
                             "`readonly`"
                         },
+                    )));
+                }
+                if let Some(packing) = block
+                    .layout
+                    .split(',')
+                    .map(str::trim)
+                    .find(|item| matches!(*item, "std140" | "shared" | "packed"))
+                {
+                    return Err(at(format!(
+                        "storage buffer {} is declared `layout({packing})`; a storage block is std430",
+                        block.name
                     )));
                 }
                 let set = inputs.extra_set;
@@ -2116,6 +2133,89 @@ mod tests {
         assert_eq!(storage_block("uniform Day {"), None);
         assert_eq!(storage_block("vec4 buffer;"), None);
         assert_eq!(storage_block("uint data[];"), None);
+        assert_eq!(
+            storage_block("layout(std430, binding = 3) buffer Q {")
+                .unwrap()
+                .layout,
+            "std430, binding = 3"
+        );
+    }
+
+    fn storage_stages<'a>(vertex: &'a str, fragment: &'a str) -> Stages<'a> {
+        Stages {
+            dir: "minecraft:shaders/core/",
+            vertex,
+            fragment,
+            vertex_file: VSH_FILE,
+            fragment_file: FSH_FILE,
+        }
+    }
+
+    fn translate_storage(vertex: &str) -> Result<Translated, Vec<Error>> {
+        let fragment = "#version 330\nin vec4 vertexColor;\nout vec4 fragColor;\n\
+            void main() { fragColor = vertexColor; }\n";
+        let read = |_: &str| -> Result<Option<String>, String> { Ok(None) };
+        let includes = includes(&read);
+        let inputs = Inputs {
+            blocks: &BLOCKS,
+            samplers: &SAMPLERS,
+            extra_set: 1,
+            extra_blocks: &[],
+            extra_samplers: &[],
+            extra_texel_buffers: &[],
+            extra_storage_buffers: &[("Data", 0, true)],
+            push_constant_binding: None,
+            loose: &LOOSE,
+            defines: &[],
+            includes: &includes,
+        };
+        translate(&storage_stages(vertex, fragment), &inputs, &GLUE, &|_| {
+            false
+        })
+    }
+
+    /// A storage block is laid out std430 (GLSL 4.60 §7.6.2.2): `vec3` has base alignment 16 and
+    /// size 12, so `{ vec3 a; float b; vec3 c[]; }` puts `b` in `a`'s padding at 12 and `c` at 16,
+    /// and an array's stride is its element's alignment (16 for `vec3`), not rounded up as std140
+    /// rounds a struct.
+    #[test]
+    fn a_storage_block_is_laid_out_std430() {
+        let vsh = "#version 330\nlayout(std430) readonly buffer Data { vec3 a; float b; vec3 c[]; };\n\
+            out vec4 vertexColor;\n\
+            void main() { vertexColor = vec4(a + c[0], b); gl_Position = vec4(0.0); }\n";
+        let program = translate_storage(vsh).unwrap_or_else(|e| panic!("{e:?}"));
+        let module = &program.vertex;
+        let (_, global) = module
+            .global_variables
+            .iter()
+            .find(|(_, g)| matches!(g.space, naga::AddressSpace::Storage { .. }))
+            .expect("the storage block");
+        let naga::TypeInner::Struct { members, .. } = &module.types[global.ty].inner else {
+            panic!("a storage block is a struct");
+        };
+        let offsets: Vec<u32> = members.iter().map(|m| m.offset).collect();
+        assert_eq!(offsets, [0, 12, 16]);
+        let naga::TypeInner::Array { stride, .. } = module.types[members[2].ty].inner else {
+            panic!("`c` is an array");
+        };
+        assert_eq!(stride, 16);
+    }
+
+    /// A storage block that names another packing is refused, not rewritten to std430.
+    #[test]
+    fn a_storage_block_naming_another_packing_is_refused() {
+        for packing in ["std140", "shared", "packed"] {
+            let vsh = format!(
+                "#version 330\nlayout({packing}) readonly buffer Data {{ vec4 a[]; }};\n\
+                out vec4 vertexColor;\n\
+                void main() {{ vertexColor = a[0]; gl_Position = vec4(0.0); }}\n"
+            );
+            let errors = translate_storage(&vsh).expect_err(packing);
+            assert!(
+                errors[0].message.contains(packing) && errors[0].message.contains("std430"),
+                "got: {errors:?}"
+            );
+        }
     }
 
     /// An array too large to lay out (#4134) is the shader's error at its line, not a panic.

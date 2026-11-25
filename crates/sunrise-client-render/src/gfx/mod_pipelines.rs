@@ -22,7 +22,7 @@ use mod_api::{
     PrimitiveTopology, SamplerAddress, SamplerFilter, VertexAttributeFormat, VertexFormat,
     VertexStepMode,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sunrise_mod_pipeline::{
     ENTRY, OIT_STAGE_SAMPLERS, Options as PipelineOptions, SPRITE_RECT_BINDING,
 };
@@ -665,6 +665,14 @@ pub struct ModPipelines {
     /// Set-1 `wgpu::BindGroup`s the last prepared frame used (kept one frame at a time, cleared on
     /// reload or ring reallocation).
     set1_bind_group_cache: HashMap<Set1CacheKey, wgpu::BindGroup>,
+    /// Scratch for the frame's storage-buffer access check: how each `(pass scope, buffer id)`
+    /// is bound, `(read-only, read-write)`. Cleared per frame; keeps its capacity.
+    storage_uses: HashMap<(u32, u64), (bool, bool)>,
+    /// Scratch: the `(pass scope, buffer id)` pairs bound both ways, whose draws are skipped.
+    storage_conflicts: HashSet<(u32, u64)>,
+    /// Buffer ids already warned about, so a persisting conflict logs once. Cleared on reload
+    /// and trimmed when a buffer is released.
+    warned_storage_conflicts: HashSet<u64>,
     fan_indices: FanIndices,
     /// The load `pipelines` was built from; 0 before any.
     generation: u64,
@@ -823,7 +831,16 @@ fn build_set1_layout(
                 });
                 next_binding += 1;
             }
-            BindingKind::StorageBuffer { read_only } => {
+            BindingKind::StorageBuffer {
+                read_only,
+                min_size,
+            } => {
+                if u64::from(min_size) > limits.max_storage_buffer_binding_size {
+                    return Err(format!(
+                        "storage buffer `{}` min_size ({min_size}) exceeds device max_storage_buffer_binding_size ({})",
+                        entry.name, limits.max_storage_buffer_binding_size
+                    ));
+                }
                 storage_count += 1;
                 // wgpu's gate: a writable storage buffer is visible to the vertex stage only on
                 // a device with `VERTEX_WRITABLE_STORAGE`; a shader that writes one there is
@@ -843,9 +860,10 @@ fn build_set1_layout(
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only },
                         has_dynamic_offset: false,
-                        // The shader's element type sets the minimum (a `vec4[]` needs 16
-                        // bytes); wgpu checks each bound slice against it at bind time.
-                        min_binding_size: None,
+                        // The declared minimum is what the draw path checks each range against
+                        // (`BufferError::BelowMinSize`), so wgpu's own check at draw time, a
+                        // validation error inside the pass, cannot fire.
+                        min_binding_size: wgpu::BufferSize::new(u64::from(min_size)),
                     },
                     count: None,
                 });
@@ -974,6 +992,9 @@ impl ModPipelines {
             texel_storage_buf: None,
             texel_staging: Vec::new(),
             set1_bind_group_cache: HashMap::new(),
+            storage_uses: HashMap::new(),
+            storage_conflicts: HashSet::new(),
+            warned_storage_conflicts: HashSet::new(),
             fan_indices: FanIndices::default(),
             generation: 0,
             oit_generation: 0,
@@ -1690,6 +1711,7 @@ impl ModPipelines {
         self.variant_ids.clear();
         self.pack_pipelines = None;
         self.set1_bind_group_cache.clear();
+        self.warned_storage_conflicts.clear();
         Ok(())
     }
 
@@ -2347,6 +2369,9 @@ impl ModPipelines {
 
         struct StagedDraw {
             is_oit: bool,
+            /// The pass the draw runs in as far as it is known before encoding: each OIT
+            /// stage is its own pass (`1 + stage`); the standard stages share scope `0`.
+            scope: u32,
             prepared_idx: usize,
             slot: usize,
             inline_spans: Vec<(u32, u64)>,
@@ -2471,6 +2496,7 @@ impl ModPipelines {
                     staged.push((
                         StagedDraw {
                             is_oit,
+                            scope: if is_oit { 1 + cmd.stage } else { 0 },
                             prepared_idx: idx,
                             slot: cmd.slot as usize,
                             inline_spans,
@@ -2537,10 +2563,13 @@ impl ModPipelines {
         }
 
         // wgpu gives a buffer written by shaders one usage for the whole pass: a buffer bound
-        // read-write in one draw and read-only in another of the frame is refused before any
-        // GPU call, and so is one bound twice in a draw with a writable binding.
-        let mut conflicting: std::collections::HashSet<u64> = std::collections::HashSet::new();
-        let mut uses: HashMap<u64, (bool, bool)> = HashMap::new();
+        // read-write and read-only within one pass is refused before any GPU call, and so is
+        // one bound twice in a draw with a writable binding. A buffer may be read-only in one
+        // pass and read-write in another, so the check is scoped to the pass: each OIT stage
+        // is a pass of its own, and the standard stages, which a frame may encode into one
+        // pass, share a scope.
+        self.storage_uses.clear();
+        self.storage_conflicts.clear();
         for (sd, bindings) in &staged {
             let Some(Some(compiled)) = self.pipelines.get(sd.slot) else {
                 continue;
@@ -2548,25 +2577,28 @@ impl ModPipelines {
             for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
                 if let (
                     ResolvedSet1Entry::StorageBuffer { id, .. },
-                    BindingKind::StorageBuffer { read_only },
+                    BindingKind::StorageBuffer { read_only, .. },
                 ) = (entry, spec.kind)
                 {
-                    let used = uses.entry(*id).or_default();
+                    let key = (sd.scope, *id);
+                    let used = self.storage_uses.entry(key).or_default();
                     if read_only {
                         used.0 = true;
                     } else {
                         used.1 = true;
                     }
                     if used.0 && used.1 {
-                        conflicting.insert(*id);
+                        self.storage_conflicts.insert(key);
                     }
                 }
             }
         }
-        if !conflicting.is_empty() {
-            log::warn!(
-                "Sunrise: mod draws binding a storage buffer both read-only and read-write in one frame are skipped"
-            );
+        for &(_, id) in &self.storage_conflicts {
+            if self.warned_storage_conflicts.insert(id) {
+                log::warn!(
+                    "Sunrise: mod draws binding storage buffer {id} both read-only and read-write in one pass are skipped"
+                );
+            }
         }
 
         // Only bind groups the previous frame used survive into this one, so a released
@@ -2622,7 +2654,7 @@ impl ModPipelines {
                         },
                         BindingKind::StorageBuffer { .. },
                     ) => {
-                        if conflicting.contains(id) {
+                        if self.storage_conflicts.contains(&(sd.scope, *id)) {
                             valid = false;
                             break;
                         }
@@ -2801,6 +2833,8 @@ impl ModPipelines {
         if released.is_empty() {
             return;
         }
+        self.warned_storage_conflicts
+            .retain(|id| !released.contains(id));
         self.set1_bind_group_cache.retain(|key, _| {
             !key.resources
                 .iter()
@@ -5466,7 +5500,10 @@ void main() {
             mod_api::BindGroupLayout::builder()
                 .entry(mod_api::BindEntry::new(
                     "Tints",
-                    mod_api::BindingKind::StorageBuffer { read_only: true },
+                    mod_api::BindingKind::StorageBuffer {
+                        read_only: true,
+                        min_size: 16,
+                    },
                 ))
                 .build()
                 .unwrap(),
@@ -5514,7 +5551,7 @@ void main() {
         let limits = device.limits();
         let range = |offset| {
             storage
-                .resolve(&limits, None, buffer.slice(offset, 16))
+                .resolve(&limits, None, buffer.slice(offset, 16), 16)
                 .unwrap()
         };
         let quad = |x: f32| {

@@ -204,12 +204,14 @@ impl ModStorageBuffers {
         std::mem::take(&mut self.released)
     }
 
-    /// Resolve `slice` for a binding, checking ownership, liveness and both device limits.
+    /// Resolve `slice` for a binding declared with `min_size`, checking ownership, liveness, the
+    /// declared minimum and both device limits.
     pub fn resolve(
         &self,
         device_limits: &wgpu::Limits,
         owner: Option<&'static str>,
         slice: StorageBufferSlice,
+        min_size: u32,
     ) -> Result<ResolvedStorageRange, BufferError> {
         let buf = self.get_owned(owner, slice.buffer)?;
         if slice.length == 0 {
@@ -221,6 +223,9 @@ impl ModStorageBuffers {
                 .is_multiple_of(u64::from(device_limits.min_storage_buffer_offset_alignment))
         {
             return Err(BufferError::InvalidAlignment);
+        }
+        if slice.length < u64::from(min_size) {
+            return Err(BufferError::BelowMinSize);
         }
         if slice.length > device_limits.max_storage_buffer_binding_size {
             return Err(BufferError::ExceedsBindingLimit);
@@ -318,16 +323,17 @@ impl super::Renderer {
             .retire_unloaded(unloaded);
     }
 
-    /// Resolve a storage buffer range for a draw call.
+    /// Resolve a storage buffer range for a draw call whose entry declares `min_size`.
     pub fn resolve_mod_storage_range(
         &self,
         owner: Option<&'static str>,
         slice: StorageBufferSlice,
+        min_size: u32,
     ) -> Result<ResolvedStorageRange, BufferError> {
         self.mod_storage
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve(&self.device.limits(), owner, slice)
+            .resolve(&self.device.limits(), owner, slice, min_size)
     }
 
     /// Apply the queued storage buffer writes, in order, before the frame draws.
@@ -416,24 +422,40 @@ mod tests {
         let limits = limits();
         assert!(
             store
-                .resolve(&limits, None, handle.slice(256, 1024))
+                .resolve(&limits, None, handle.slice(256, 1024), 16)
                 .is_ok()
         );
         assert_eq!(
-            store.resolve(&limits, None, handle.slice(0, 2048)).err(),
+            store
+                .resolve(&limits, None, handle.slice(0, 2048), 16)
+                .err(),
             Some(BufferError::ExceedsBindingLimit)
         );
         assert_eq!(
-            store.resolve(&limits, None, handle.slice(128, 16)).err(),
+            store
+                .resolve(&limits, None, handle.slice(128, 16), 16)
+                .err(),
             Some(BufferError::InvalidAlignment)
         );
         assert_eq!(
-            store.resolve(&limits, None, handle.slice(3840, 512)).err(),
+            store
+                .resolve(&limits, None, handle.slice(3840, 512), 16)
+                .err(),
             Some(BufferError::OutOfRange)
         );
         assert_eq!(
-            store.resolve(&limits, None, handle.slice(0, 0)).err(),
+            store.resolve(&limits, None, handle.slice(0, 0), 16).err(),
             Some(BufferError::Empty)
+        );
+        // A range shorter than the entry's `min_size` is refused here, not inside the render pass.
+        assert_eq!(
+            store.resolve(&limits, None, handle.slice(0, 4), 16).err(),
+            Some(BufferError::BelowMinSize)
+        );
+        assert!(
+            store
+                .resolve(&limits, None, handle.slice(0, 16), 16)
+                .is_ok()
         );
 
         store.release(None, handle).unwrap();

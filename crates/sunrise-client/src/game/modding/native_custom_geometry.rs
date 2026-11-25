@@ -715,11 +715,11 @@ impl Game<'_> {
                     staged.push(StagedEntry::TexelBytes(expanded));
                 }
                 (
-                    mod_api::BindingKind::StorageBuffer { .. },
+                    mod_api::BindingKind::StorageBuffer { min_size, .. },
                     mod_api::BindingValue::StorageBuffer(slice),
                 ) => {
                     let range = renderer
-                        .resolve_mod_storage_range(owner, *slice)
+                        .resolve_mod_storage_range(owner, *slice, min_size)
                         .map_err(PipelineDrawError::Buffer)?;
                     staged.push(StagedEntry::Storage(range));
                 }
