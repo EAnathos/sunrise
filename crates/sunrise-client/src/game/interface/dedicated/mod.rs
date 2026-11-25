@@ -174,6 +174,8 @@ pub(in crate::game) struct Setup {
     pub(in crate::game) port: Option<u16>,
     /// `--allowMissingMods`: open a world whose saved mods are missing (`missing_mods`).
     pub(in crate::game) allow_missing_mods: bool,
+    /// `--safeMode`: open the world with the built-in data pack only.
+    pub(in crate::game) safe_mode: bool,
 }
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
@@ -310,6 +312,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
     let mut world = None;
     let mut port = None;
     let mut init_settings = false;
+    let mut safe_mode = false;
     let mut allow_missing_mods = false;
     for argument in crate::entry::dedicated_arguments::parse(&args) {
         let (name, value) = argument?;
@@ -320,10 +323,10 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
             | "forceUpgrade"
             | "eraseCache"
             | "recreateRegionFiles"
-            | "safeMode"
             | "jfrProfile"
             | "game-tests" => {}
             "initSettings" => init_settings = true,
+            "safeMode" => safe_mode = true,
             name if name == sunrise_client::save::level_mods::ALLOW_FLAG => {
                 allow_missing_mods = true
             }
@@ -332,7 +335,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
                     sunrise_client::lang::get("sunrise.missing_mods.server.help")
                 });
                 eprintln!(
-                    "Option                Description\n------                -----------\n--allowMissingMods    {allow}\n--help\n--game-tests          Enables test-only mod content (or SUNRISE_GAME_TESTS=1/true)\n--initSettings        Initializes 'server.properties' and 'eula.txt', then quits\n--nogui\n--port <Integer>      (default: -1)\n--universe <String>   (default: .)\n--world <String>"
+                    "Option                Description\n------                -----------\n--allowMissingMods    {allow}\n--help\n--game-tests          Enables test-only mod content (or SUNRISE_GAME_TESTS=1/true)\n--initSettings        Initializes 'server.properties' and 'eula.txt', then quits\n--nogui\n--port <Integer>      (default: -1)\n--safeMode            Loads level with vanilla datapack only\n--universe <String>   (default: .)\n--world <String>"
                 );
                 return Ok(false);
             }
@@ -419,6 +422,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
             level_name,
             port,
             allow_missing_mods,
+            safe_mode,
         });
     Ok(true)
 }
@@ -910,6 +914,7 @@ impl Game<'_> {
             level_name,
             port,
             allow_missing_mods,
+            safe_mode,
         } = setup;
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
         // The console thread starts first, as in initServer.
@@ -1029,6 +1034,28 @@ impl Game<'_> {
         let level_load_started = Instant::now();
         let new_world = self.prepare_world_metadata(&world_dir, &props, allow_missing_mods)?;
         let folder = world_dir.to_string_lossy().into_owned();
+        // Main: `--safeMode` selects only the vanilla pack before the world loads.
+        let safe_mode = if safe_mode {
+            log(
+                "WARN",
+                "Safe mode active, only vanilla datapack will be loaded",
+            );
+            let level = sunrise_client::save::Level::read(&world_dir);
+            let features = level
+                .as_ref()
+                .map_or(&[][..], |level| level.enabled_features.as_ref());
+            let additional = crate::game::pack_finders::data_packs(&self.mods);
+            let packs = crate::game::pack_finders::data_repository(
+                &world_dir,
+                &self.options.resources,
+                &additional,
+            );
+            Some(sunrise_client::datapack::SafeMode::enter(
+                &world_dir, &packs, features,
+            )?)
+        } else {
+            None
+        };
         // The mods' common and server configs, read before the server starts.
         self.native_configs_server_start(&world_dir, true);
         let prepared = self.prepare_world_and_rules(WorldRequest::new(
@@ -1073,6 +1100,9 @@ impl Game<'_> {
                 "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode",
             );
             return Err(Box::new(DatapacksRefused));
+        }
+        if let Some(safe_mode) = safe_mode {
+            safe_mode.commit()?;
         }
         if new_world {
             self.level.hardcore = props.hardcore;

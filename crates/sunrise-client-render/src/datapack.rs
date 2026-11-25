@@ -1566,6 +1566,16 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
             enabled.push(p.id.clone());
         }
     }
+    force_feature_packs(packs, enabled_features, enabled)
+}
+
+/// `MinecraftServer.enableForcedFeaturePacks`, then the required packs: the selection with every
+/// feature pack the world's flags ask for, in `selected_ids` order.
+fn force_feature_packs(
+    packs: &[DataPack],
+    enabled_features: &[String],
+    mut enabled: Vec<String>,
+) -> Vec<String> {
     for p in packs {
         if p.is_feature()
             && !p.features().is_empty()
@@ -1576,6 +1586,65 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
         }
     }
     selected_ids(packs.iter(), &enabled)
+}
+
+/// A world opened in safe mode (`MinecraftServer.configurePackRepository` with `safeMode`): only
+/// the built-in `vanilla` pack, the packs the repository requires and the feature packs the
+/// world's flags force are selected.
+///
+/// `enter` writes the selection into `<world>/datapacks.json` for the open to read, with every
+/// other pack disabled so that `enabled_ids` adds none of them. A drop before `commit` puts the
+/// file back as it was (a failed open saves nothing). `commit` writes what vanilla saves: the
+/// selection and an empty `disabled`, so the next ordinary open selects the world's packs again.
+pub struct SafeMode {
+    file: PathBuf,
+    previous: Option<Vec<u8>>,
+    enabled: Vec<String>,
+    committed: bool,
+}
+
+impl SafeMode {
+    pub fn enter(
+        world: &Path,
+        packs: &[DataPack],
+        enabled_features: &[String],
+    ) -> Result<Self, String> {
+        let enabled = force_feature_packs(packs, enabled_features, Vec::new());
+        let disabled: Vec<&str> = packs
+            .iter()
+            .map(|pack| pack.id.as_str())
+            .filter(|id| !enabled.iter().any(|selected| selected == id))
+            .collect();
+        let file = world.join("datapacks.json");
+        let previous = std::fs::read(&file).ok();
+        let json = serde_json::json!({ "enabled": enabled, "disabled": disabled });
+        std::fs::write(&file, json.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(Self {
+            file,
+            previous,
+            enabled,
+            committed: false,
+        })
+    }
+
+    pub fn commit(mut self) -> Result<(), String> {
+        self.committed = true;
+        let json = serde_json::json!({ "enabled": self.enabled, "disabled": [] as [&str; 0] });
+        std::fs::write(&self.file, json.to_string())
+            .map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+}
+
+impl Drop for SafeMode {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let _ = match &self.previous {
+            Some(bytes) => std::fs::write(&self.file, bytes),
+            None => std::fs::remove_file(&self.file),
+        };
+    }
 }
 
 /// Rebuild a data-pack selection, preserving its order and inserting required packs.
@@ -2860,6 +2929,45 @@ mod tests {
                 "file/\u{10000}",
                 "file/\u{e000}"
             ]
+        );
+    }
+
+    #[test]
+    fn safe_mode_selects_no_world_pack_and_restores_the_file_unless_committed() {
+        let world = temp_folder().unwrap();
+        for name in ["one", "two"] {
+            let dir = world.join("datapacks").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pack.mcmeta"), r#"{"pack":{"description":"p"}}"#).unwrap();
+        }
+        let saved = r#"{"enabled":["file/one"],"disabled":["file/two"]}"#;
+        std::fs::write(world.join("datapacks.json"), saved).unwrap();
+        let packs = discover(&world);
+        let read = || std::fs::read_to_string(world.join("datapacks.json")).unwrap();
+
+        let safe = SafeMode::enter(&world, &packs, &[]).unwrap();
+        let during: serde_json::Value = serde_json::from_str(&read()).unwrap();
+        let ids = enabled_ids(&world, &packs, &[]);
+        drop(safe);
+        let dropped = read();
+
+        SafeMode::enter(&world, &packs, &[])
+            .unwrap()
+            .commit()
+            .unwrap();
+        let committed: serde_json::Value = serde_json::from_str(&read()).unwrap();
+        std::fs::remove_dir_all(&world).unwrap();
+
+        assert_eq!(during["enabled"], serde_json::json!([]));
+        assert_eq!(
+            during["disabled"],
+            serde_json::json!(["file/one", "file/two"])
+        );
+        assert!(ids.is_empty());
+        assert_eq!(dropped, saved);
+        assert_eq!(
+            committed,
+            serde_json::json!({"enabled": [], "disabled": []})
         );
     }
 
