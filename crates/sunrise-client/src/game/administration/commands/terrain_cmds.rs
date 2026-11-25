@@ -1507,10 +1507,8 @@ mod loot_mine_location_tests {
     #[ignore = "daily"]
     fn loot_mine_location_reads_actual_offset_block_state() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.options.game_dir = Some(
-                std::path::PathBuf::from(std::env::var_os("SUNRISE_HOME").unwrap())
-                    .join("h079-game"),
-            );
+            let scratch = tempfile::tempdir().unwrap();
+            game.options.game_dir = Some(scratch.path().join("h079-game"));
             game.build_registries();
             game.set_allow_commands(true);
             game.world
@@ -1534,8 +1532,7 @@ mod loot_mine_location_tests {
                     .add_empty_chunk(ChunkPos::new(x, z))
                     .unwrap();
             }
-            game.world_root = std::path::PathBuf::from(std::env::var_os("SUNRISE_HOME").unwrap())
-                .join("h079-world");
+            game.world_root = scratch.path().join("h079-world");
             let pack = game.world_root.join("datapacks/h079");
             std::fs::create_dir_all(pack.join("data/minecraft/loot_table/blocks")).unwrap();
             std::fs::create_dir_all(pack.join("data/h079/function")).unwrap();
