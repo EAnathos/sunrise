@@ -1,0 +1,2 @@
+sunrise-client game::functions::tests::datapack_selection_survives_a_reopen_through_level_dat lib daily resources
+sunrise-client game::functions::tests::opening_a_world_writes_its_own_selection_and_leaves_the_previous_one lib daily resources
