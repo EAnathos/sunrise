@@ -1,0 +1,1 @@
+sunrise-client game::command_registries::tests::the_clock_list_follows_the_world_and_is_empty_without_one lib daily resources

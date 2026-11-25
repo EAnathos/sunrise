@@ -69,7 +69,7 @@ impl Game<'_> {
         command_markers.sort();
         command_markers.dedup();
         reg.time_markers = command_markers;
-        let clocks: Vec<String> = if let Some(tables) = &self.world_tables {
+        let mut clocks: Vec<String> = if let Some(tables) = &self.world_tables {
             tables
                 .packed_registries
                 .entries()
@@ -85,15 +85,11 @@ impl Game<'_> {
                     entries.iter().map(|(name, _)| name.clone()).collect()
                 })
         } else {
-            return;
+            Vec::new()
         };
-        for id in clocks {
-            if !reg.clocks.contains(&id) {
-                reg.clocks.push(id);
-            }
-        }
-        reg.clocks.sort();
-        reg.clocks.dedup();
+        clocks.sort();
+        clocks.dedup();
+        reg.clocks = clocks;
         reg.by_registry
             .entry("minecraft:world_clock".into())
             .or_default()
@@ -196,5 +192,50 @@ mod tests {
             command_markers,
             vec!["demo:eclipse", "demo:festival_start", "minecraft:night"]
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn the_clock_list_follows_the_world_and_is_empty_without_one() {
+        mod_platform::testing::with_mods(Default::default(), || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let root = tempfile::tempdir().unwrap();
+                game.world_root = root.path().to_owned();
+                let clocks = root.path().join("datapacks/moon/data/demo/world_clock");
+                std::fs::create_dir_all(&clocks).unwrap();
+                std::fs::write(clocks.join("moon.json"), b"{}").unwrap();
+                std::fs::write(
+                    root.path().join("datapacks/moon/pack.mcmeta"),
+                    r#"{"pack":{"description":"clock fixture"}}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    root.path().join("datapacks.json"),
+                    r#"{"enabled":["file/moon"],"disabled":[]}"#,
+                )
+                .unwrap();
+                let packs = game.reload_datapacks(false, &[]).unwrap();
+                let resources = game.options.resources.clone();
+                game.world_tables = game
+                    .stage_world_tables(&packs, false, &resources)
+                    .unwrap()
+                    .tables;
+                game.sync_timeline_registries();
+                assert!(game.ui.registries.clocks.contains(&"demo:moon".to_owned()));
+                assert!(
+                    game.ui
+                        .registries
+                        .ids("minecraft:world_clock")
+                        .contains(&"demo:moon".to_owned())
+                );
+
+                // A world with no tables and no server: nothing of the last world stays.
+                game.world_tables = None;
+                game.remote = None;
+                game.sync_timeline_registries();
+                assert!(game.ui.registries.clocks.is_empty());
+                assert!(game.ui.registries.ids("minecraft:world_clock").is_empty());
+            });
+        });
     }
 }
