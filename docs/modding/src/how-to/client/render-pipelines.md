@@ -286,3 +286,12 @@ shader (`PackOverrideState::UnboundPack`), or no pack is active (`PackOverrideSt
 `ctx.pack_override_state(pipeline)`. To check generally whether a shader pack is currently loaded
 and rendering the world (always `false` on the title screen, matching `IrisApi.isShaderPackInUse()`),
 call `host.shader_pack_active()`.
+
+`host.render_assets().shader_pack_block_id(state)` gives the active `shaders/` pack's `block.properties`
+integer id (`mc_Entity`) for a block state: the id the engine's own terrain carries for it, which a
+mod writes into its vertices so waving, emissive, water or translucent blocks shade like terrain
+(Iris's `WorldRenderingSettings.getBlockStateIds`). It is `None` with no pack (the title screen
+included), under a native pack, when the pack gives the state no id and for a state the live
+block-state index lacks. The answer holds until the active pack is loaded, switched or turned off, so
+resolve it once per distinct state and again after such a change, not per vertex each frame. Item and
+entity ids (`item.properties`, `entity.properties`) are not part of it.

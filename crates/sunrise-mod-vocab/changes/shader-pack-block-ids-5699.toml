@@ -1,0 +1,5 @@
+ids = [
+    "method:RenderAssets::shader_pack_block_id",
+]
+why = "Adds RenderAssets::shader_pack_block_id, which reads the active shaders/ pack's block.properties integer id (mc_Entity) for a block state, the id the engine's own terrain carries, so a mod drawing block geometry under a pack shades it like terrain (#5699). It holds until the active pack is loaded, switched or turned off; item and entity ids are not part of it."
+migrate = "Additive only."

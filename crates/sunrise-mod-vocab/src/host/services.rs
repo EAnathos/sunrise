@@ -397,6 +397,22 @@ pub trait RenderAssets {
     fn baked_model(&self, key: BakedModelKey) -> Result<BakedModelView<'_>, ModelError> {
         unimplemented!("RenderAssets::baked_model")
     }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// The active `shaders/` pack's `block.properties` integer id (`mc_Entity`) for `state`, the
+    /// one the engine's own terrain carries for it (Iris's
+    /// `WorldRenderingSettings.getBlockStateIds`, which Voxy and Distant Horizons hand to their
+    /// model bakers). `None` when no pack is active (the title screen included), when the active
+    /// pack is not a `shaders/` pack, when the pack gives `state` no id, and when `state` is not
+    /// in the live block-state index.
+    ///
+    /// The answer holds until the active pack is loaded, switched or turned off: ask once per
+    /// distinct state, and again after such a change, not per vertex each frame. Item and entity ids are
+    /// not part of this read.
+    fn shader_pack_block_id(&self, state: BlockState) -> Option<i32> {
+        let _ = state;
+        unimplemented!("RenderAssets::shader_pack_block_id")
+    }
 }
 
 /// Client-side persistent copies of resolved models.
