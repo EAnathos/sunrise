@@ -88,7 +88,7 @@ copy only when needed: `data_map_value(host, registry, entry, map)?.cloned()` fo
 A known empty map yields an empty slice. As with a point read, an unknown map type or an
 unavailable publication is an error.
 
-The server merges every map when its data loads: a world's first open and every `/reload`. A
+The server merges every map when its data loads: a world's first open, every `/reload`, and Create World's read that validates the chosen data packs (no world is open then). A
 read sees the last load whole, never part of one, and a value a reload drops is gone at once.
 `data_maps_updated` fires after each load. Use it to rebuild anything computed from the
 values. Reads also work in world hooks. A lookup reads the loaded map: it parses nothing and

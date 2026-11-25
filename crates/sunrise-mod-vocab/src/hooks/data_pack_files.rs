@@ -10,7 +10,9 @@ pub trait Hooks {
     /// `tags/mymod:block/thing`, `loot_table/…`, `advancement/…`,
     /// `trade_set/…`, `villager_trade/…`, `dialog/…`. A file that isn't JSON
     /// is skipped with a warning. Asked once per load on both paths, so this
-    /// is where a mod recomputes them.
+    /// is where a mod recomputes them. Create World's read that validates the
+    /// chosen data packs (vanilla's `applyNewPackConfig`) is a load too: it
+    /// asks with no world open, and its result is only checked.
     /// Contributed files sit below the world's own data packs: a pack's file
     /// for the same path still overrides a mod's. Server-side (the single
     /// player's integrated server included). Listener applies run first. A later reload refusal
