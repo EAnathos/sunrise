@@ -37,6 +37,9 @@ impl Renderer {
         let mut laps = crate::spans::laps();
         let landing = Instant::now();
         self.land_frame();
+        if let Some(world_primitives) = self.world_primitives.as_mut() {
+            world_primitives.pipelines.begin_frame();
+        }
         // The frame's one poll takes in what earlier frames read back (GPU times, GPU
         // culling's statistics, occlusion results, a shader pack's centre depth); their
         // collectors don't poll. It, or the previous frame's submission, is often where a

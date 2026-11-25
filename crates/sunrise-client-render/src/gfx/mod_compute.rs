@@ -50,6 +50,22 @@ pub struct ModCompute {
     generation: u64,
     pipelines: Vec<Option<CompiledCompute>>,
     samplers: Option<[[wgpu::Sampler; 3]; 2]>,
+    /// The slots whose dispatches were refused at record time and logged, so a persistent
+    /// refusal logs once, not every frame.
+    warned: std::collections::HashSet<u32>,
+}
+
+/// The texel format the shader declares for the storage image of declared entry `entry` of
+/// `built`'s bind group, `None` when it declares none the renderer supports.
+pub fn declared_storage_format(built: &BuiltCompute, entry: usize) -> Option<wgpu::TextureFormat> {
+    let binding: u32 = built.bind_group_layout.entries[..entry]
+        .iter()
+        .map(|before| match before.kind {
+            BindingKind::CombinedImageSampler { .. } => 2,
+            _ => 1,
+        })
+        .sum();
+    storage_format(built, binding)
 }
 
 /// The texel format the shader declares for the storage image at `binding`.
@@ -355,17 +371,21 @@ impl ModCompute {
             })
             .collect();
         self.generation = set.generation();
+        self.warned.clear();
     }
 
-    /// Record `dispatches` on `encoder`, each in its own compute pass. A dispatch that cannot
-    /// run (an unbuilt slot, a count over the device's limit, an indirect range out of its
-    /// buffer, a bind group the device refuses) is logged and skipped.
-    pub(super) fn record(
+    /// Record `dispatches` on `encoder`, each in its own compute pass. Recording a dispatch
+    /// checks it all over again; one that cannot run (an unbuilt slot, a count over the device's
+    /// limit, an indirect range out of its buffer, a bind group the device refuses) is skipped
+    /// and logged once per pipeline.
+    pub(super) fn record<'a>(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        dispatches: &[RecordedDispatch],
+        dispatches: impl IntoIterator<Item = &'a RecordedDispatch>,
     ) {
+        let mut owned: Vec<(u32, &[u8], wgpu::BufferUsages)> = Vec::new();
+        let mut buffers: Vec<(u32, wgpu::Buffer)> = Vec::new();
         let max_groups = device.limits().max_compute_workgroups_per_dimension;
         let samplers = self
             .samplers
@@ -377,10 +397,12 @@ impl ModCompute {
             match &dispatch.kind {
                 DispatchKind::Direct(counts) => {
                     if counts.iter().any(|&n| n > max_groups) {
-                        log::warn!(
-                            "Sunrise: compute dispatch of {} skipped: {counts:?} exceeds device max_compute_workgroups_per_dimension ({max_groups})",
-                            compiled.label
-                        );
+                        if self.warned.insert(dispatch.slot) {
+                            log::warn!(
+                                "Sunrise: compute dispatch of {} skipped: {counts:?} exceeds device max_compute_workgroups_per_dimension ({max_groups})",
+                                compiled.label
+                            );
+                        }
                         continue;
                     }
                     if counts.contains(&0) {
@@ -389,15 +411,18 @@ impl ModCompute {
                 }
                 DispatchKind::Indirect { buffer, offset } => {
                     if offset % 4 != 0 || offset.saturating_add(12) > buffer.size() {
-                        log::warn!(
-                            "Sunrise: indirect compute dispatch of {} skipped: offset {offset} is not a 4-aligned range of 12 bytes in its buffer",
-                            compiled.label
-                        );
+                        if self.warned.insert(dispatch.slot) {
+                            log::warn!(
+                                "Sunrise: indirect compute dispatch of {} skipped: offset {offset} is not a 4-aligned range of 12 bytes in its buffer",
+                                compiled.label
+                            );
+                        }
                         continue;
                     }
                 }
             }
-            let mut owned = Vec::new();
+            owned.clear();
+            buffers.clear();
             let mut entries = Vec::new();
             let mut ok = true;
             for (resolved, (binding, kind)) in dispatch.entries.iter().zip(&compiled.bindings) {
@@ -483,25 +508,24 @@ impl ModCompute {
                 }
             }
             if !ok || dispatch.entries.len() != compiled.bindings.len() {
-                log::warn!(
-                    "Sunrise: compute dispatch of {} skipped: its bindings do not match its layout",
-                    compiled.label
-                );
+                if self.warned.insert(dispatch.slot) {
+                    log::warn!(
+                        "Sunrise: compute dispatch of {} skipped: its bindings do not match its layout",
+                        compiled.label
+                    );
+                }
                 continue;
             }
-            let buffers: Vec<(u32, wgpu::Buffer)> = owned
-                .iter()
-                .map(|(binding, bytes, usage)| {
-                    (
-                        *binding,
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Mod compute inline data"),
-                            contents: bytes,
-                            usage: *usage,
-                        }),
-                    )
-                })
-                .collect();
+            buffers.extend(owned.iter().map(|(binding, bytes, usage)| {
+                (
+                    *binding,
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Mod compute inline data"),
+                        contents: bytes,
+                        usage: *usage,
+                    }),
+                )
+            }));
             for (binding, buffer) in &buffers {
                 entries.push(wgpu::BindGroupEntry {
                     binding: *binding,
@@ -515,10 +539,12 @@ impl ModCompute {
                 entries: &entries,
             });
             if let Some(error) = pollster::block_on(validation.pop()) {
-                log::warn!(
-                    "Sunrise: compute dispatch of {} skipped: its bindings were refused: {error}",
-                    compiled.label
-                );
+                if self.warned.insert(dispatch.slot) {
+                    log::warn!(
+                        "Sunrise: compute dispatch of {} skipped: its bindings were refused: {error}",
+                        compiled.label
+                    );
+                }
                 continue;
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -634,5 +660,234 @@ mod tests {
         let data = readback.slice(..).get_mapped_range().unwrap();
         let values: &[u32] = bytemuck::cast_slice(&data);
         assert_eq!(values, [1, 4, 7, 10, 13, 16, 19, 22]);
+        drop(data);
+        readback.unmap();
+
+        // An indirect dispatch reads its counts from the buffer; one whose range is not 4-aligned
+        // or lies beyond the buffer is skipped when recorded.
+        let args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("args"),
+            size: 32,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&args, 0, bytemuck::cast_slice(&[1u32, 1, 1]));
+        let indirect = |offset| RecordedDispatch {
+            kind: DispatchKind::Indirect {
+                buffer: args.clone(),
+                offset,
+            },
+            ..dispatch([1, 1, 1])
+        };
+        let skipped = run(
+            &device,
+            &queue,
+            &mut compute,
+            &storage,
+            &readback,
+            &[indirect(2), indirect(24), dispatch([u32::MAX, 1, 1])],
+        );
+        assert_eq!(
+            skipped, [0; 8],
+            "bad indirect ranges and counts run nothing"
+        );
+        let ran = run(
+            &device,
+            &queue,
+            &mut compute,
+            &storage,
+            &readback,
+            &[indirect(0)],
+        );
+        assert_eq!(ran, [1, 4, 7, 10, 13, 16, 19, 22]);
+
+        // A shader over a device limit is refused by `check_limits` when it builds: a workgroup
+        // size past the x limit, and one more storage buffer than a stage may bind.
+        let limits = device.limits();
+        let refused = |name: &str, source: String, buffers: usize| {
+            let layout = (0..buffers)
+                .fold(BindGroupLayout::builder(), |layout, i| {
+                    layout.entry(BindEntry::new(
+                        format!("B{i}"),
+                        BindingKind::StorageBuffer {
+                            read_only: false,
+                            min_size: 4,
+                        },
+                    ))
+                })
+                .build()
+                .unwrap();
+            let pipeline = ComputePipeline::builder(
+                Identifier::parse(name).unwrap(),
+                Identifier::parse(name).unwrap(),
+            )
+            .bind_group_layout(layout)
+            .build();
+            let set = ComputeSet::build(&[pipeline], 1, |_| Ok(Some(source.clone())));
+            set.built()[0]
+                .as_ref()
+                .map(|built| check_limits(&device, built))
+        };
+        let too_wide = format!(
+            "#version 450\nlayout(local_size_x = {}) in;\nlayout(std430) buffer B0 {{ uint v[]; }};\nvoid main() {{ v[0] = 1u; }}\n",
+            limits.max_compute_workgroup_size_x + 1
+        );
+        // The translator may already refuse such a size: then there is no built shader.
+        if let Some(result) = refused("t:wide", too_wide, 1) {
+            let (reason, message) = result.unwrap_err();
+            assert_eq!(reason, Refusal::Invalid);
+            assert!(
+                message.contains("max_compute_workgroup_size_x"),
+                "{message}"
+            );
+        }
+        let stage_buffers = limits.max_storage_buffers_per_shader_stage as usize;
+        if stage_buffers < 64 {
+            let count = stage_buffers + 1;
+            let blocks: String = (0..count)
+                .map(|i| format!("layout(std430) buffer B{i} {{ uint v{i}[]; }};\n"))
+                .collect();
+            let uses: String = (0..count).map(|i| format!("v{i}[0] = 1u; ")).collect();
+            let many = format!(
+                "#version 450\nlayout(local_size_x = 1) in;\n{blocks}void main() {{ {uses}}}\n"
+            );
+            if let Some(result) = refused("t:many", many, count) {
+                let (reason, message) = result.unwrap_err();
+                assert_eq!(reason, Refusal::Invalid);
+                assert!(
+                    message.contains("max_storage_buffers_per_shader_stage"),
+                    "{message}"
+                );
+            }
+        }
+
+        // A storage-image dispatch writes one mip level with `imageStore`, and a view whose
+        // format is not the one the shader declares is told apart from it.
+        let image_shader = "#version 450\nlayout(local_size_x = 4, local_size_y = 4) in;\nlayout(rgba8) writeonly uniform image2D Img;\nvoid main() { imageStore(Img, ivec2(gl_GlobalInvocationID.xy), vec4(1.0, 0.0, 0.0, 1.0)); }\n";
+        let image_layout = BindGroupLayout::builder()
+            .entry(BindEntry::new(
+                "Img",
+                BindingKind::StorageImage {
+                    access: mod_api::StorageImageAccess::WriteOnly,
+                },
+            ))
+            .build()
+            .unwrap();
+        let image_set = ComputeSet::build(
+            &[ComputePipeline::builder(
+                Identifier::parse("t:image").unwrap(),
+                Identifier::parse("t:image").unwrap(),
+            )
+            .bind_group_layout(image_layout)
+            .build()],
+            2,
+            |file| {
+                Ok((file == "assets/t/shaders/compute/image.csh").then(|| image_shader.to_owned()))
+            },
+        );
+        let mut image_compute = ModCompute::default();
+        image_compute.build(&device, &image_set);
+        let built = image_set.built()[0]
+            .as_ref()
+            .expect("the image shader translates");
+        assert_eq!(
+            declared_storage_format(built, 0),
+            Some(wgpu::TextureFormat::Rgba8Unorm)
+        );
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 2,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mip_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 1,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let image_dispatch = RecordedDispatch {
+            slot: 0,
+            entries: vec![ResolvedSet1Entry::StorageImage {
+                view_id: 1,
+                view: mip_view,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            }],
+            inline: Vec::new(),
+            texel: Vec::new(),
+            kind: DispatchKind::Direct([1, 1, 1]),
+        };
+        let texels = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("texels"),
+            size: 256 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        image_compute.record(&device, &mut encoder, [&image_dispatch]);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 1,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &texels,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(4),
+                },
+            },
+            wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        texels
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = texels.slice(..).get_mapped_range().unwrap();
+        for row in 0..4 {
+            assert_eq!(
+                &data[row * 256..row * 256 + 16],
+                [255, 0, 0, 255].repeat(4),
+                "row {row} of mip 1"
+            );
+        }
+    }
+
+    /// Record `dispatches` against `storage` zeroed first and read it back.
+    fn run(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        compute: &mut ModCompute,
+        storage: &wgpu::Buffer,
+        readback: &wgpu::Buffer,
+        dispatches: &[RecordedDispatch],
+    ) -> Vec<u32> {
+        queue.write_buffer(storage, 0, &[0u8; 32]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        compute.record(device, &mut encoder, dispatches);
+        encoder.copy_buffer_to_buffer(storage, 0, readback, 0, 32);
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let values = bytemuck::cast_slice(&readback.slice(..).get_mapped_range().unwrap()).to_vec();
+        readback.unmap();
+        values
     }
 }

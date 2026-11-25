@@ -1387,6 +1387,25 @@ impl Game<'_> {
                 PipelineDrawError::Buffer(error) => Refused::Buffer(error),
                 _ => Refused::InvalidBinding,
             })?;
+        let indirect = workgroups.err().map(|(buffer, _)| buffer);
+        if compute_bindings_alias(&built.bind_group_layout, bindings, indirect) {
+            return Err(Refused::InvalidBinding);
+        }
+        // A storage image's texture format is the one its shader declares.
+        let entries = resolved
+            .as_ref()
+            .map_or(&[][..], |bound| &bound.entries[..]);
+        for (index, entry) in entries.iter().enumerate() {
+            if let sunrise_client::gfx::mod_pipelines::ResolvedSet1Entry::StorageImage {
+                format,
+                ..
+            } = entry
+                && sunrise_client::gfx::mod_compute::declared_storage_format(built, index)
+                    != Some(*format)
+            {
+                return Err(Refused::InvalidBinding);
+            }
+        }
         dispatches.push(RecordedDispatch {
             slot,
             entries: resolved.map_or_else(Vec::new, |bindings| bindings.entries),
@@ -2037,6 +2056,49 @@ fn check_indexed_vertices(
         }
     }
     Ok(())
+}
+
+/// Whether a compute dispatch uses one storage buffer or one storage-image mip level twice with
+/// a write among the uses (or reads its indirect buffer while writing it): wgpu rejects such a
+/// usage scope when the encoder finishes, so the dispatch is refused here instead.
+fn compute_bindings_alias(
+    layout: &mod_api::BindGroupLayout,
+    bindings: &mod_api::DrawBindings<'_>,
+    indirect: Option<mod_api::StorageBufferRef>,
+) -> bool {
+    let mut buffers: Vec<(mod_api::StorageBufferRef, bool)> =
+        indirect.map(|buffer| (buffer, false)).into_iter().collect();
+    let mut images: Vec<(mod_api::StorageImageBinding, bool)> = Vec::new();
+    for decl in &layout.entries {
+        let Some((_, value)) = bindings
+            .entries
+            .iter()
+            .find(|(name, _)| *name == decl.name.as_str())
+        else {
+            continue;
+        };
+        match (decl.kind, value) {
+            (
+                mod_api::BindingKind::StorageBuffer { read_only, .. },
+                mod_api::BindingValue::StorageBuffer(slice),
+            ) => buffers.push((slice.buffer, !read_only)),
+            (
+                mod_api::BindingKind::StorageImage { access },
+                mod_api::BindingValue::StorageImage(image),
+            ) => images.push((*image, access != mod_api::StorageImageAccess::ReadOnly)),
+            _ => {}
+        }
+    }
+    let clashes = |same: bool, a_writes: bool, b_writes: bool| same && (a_writes || b_writes);
+    buffers.iter().enumerate().any(|(i, (a, a_writes))| {
+        buffers[i + 1..]
+            .iter()
+            .any(|(b, b_writes)| clashes(a == b, *a_writes, *b_writes))
+    }) || images.iter().enumerate().any(|(i, (a, a_writes))| {
+        images[i + 1..]
+            .iter()
+            .any(|(b, b_writes)| clashes(a == b, *a_writes, *b_writes))
+    })
 }
 
 #[cfg(test)]
@@ -4094,5 +4156,66 @@ mod tests {
                 ],
             );
         });
+    }
+
+    #[test]
+    fn compute_bindings_that_alias_a_writable_use_are_refused() {
+        use mod_api::{
+            BindEntry, BindGroupLayout, BindingKind, DrawBindings, StorageImageAccess,
+            StorageImageBinding,
+        };
+        let buffer = |slot| mod_api::__private::built::storage_buffer_ref(1, slot);
+        let slice = |slot| buffer(slot).slice(0, 16);
+        let target = mod_api::__private::built::render_target_ref(1, 0);
+        let storage = |name: &str, read_only| {
+            BindEntry::new(
+                name,
+                BindingKind::StorageBuffer {
+                    read_only,
+                    min_size: 4,
+                },
+            )
+        };
+        let image = |name: &str, access| BindEntry::new(name, BindingKind::StorageImage { access });
+        let layout = |entries: Vec<BindEntry>| {
+            entries
+                .into_iter()
+                .fold(BindGroupLayout::builder(), |b, e| b.entry(e))
+                .build()
+                .unwrap()
+        };
+        // (a) one buffer twice, one use writable; two read-only uses and two buffers are fine.
+        let mixed = layout(vec![storage("A", false), storage("B", true)]);
+        let same = DrawBindings::default()
+            .storage_buffer("A", slice(1))
+            .storage_buffer("B", slice(1));
+        assert!(compute_bindings_alias(&mixed, &same, None));
+        let apart = DrawBindings::default()
+            .storage_buffer("A", slice(1))
+            .storage_buffer("B", slice(2));
+        assert!(!compute_bindings_alias(&mixed, &apart, None));
+        let readers = layout(vec![storage("A", true), storage("B", true)]);
+        assert!(!compute_bindings_alias(&readers, &same, None));
+        // (b) the indirect buffer is also bound writable; bound read-only it is fine.
+        let writer = layout(vec![storage("A", false)]);
+        let one = DrawBindings::default().storage_buffer("A", slice(1));
+        assert!(compute_bindings_alias(&writer, &one, Some(buffer(1))));
+        assert!(!compute_bindings_alias(&writer, &one, Some(buffer(2))));
+        let reader = layout(vec![storage("A", true)]);
+        assert!(!compute_bindings_alias(&reader, &one, Some(buffer(1))));
+        // (c) one mip level in two entries with differing access; another mip is fine.
+        let images = layout(vec![
+            image("R", StorageImageAccess::ReadOnly),
+            image("W", StorageImageAccess::WriteOnly),
+        ]);
+        let mip = |level| StorageImageBinding::new(target, 0, level);
+        let clash = DrawBindings::default()
+            .storage_image("R", mip(1))
+            .storage_image("W", mip(1));
+        assert!(compute_bindings_alias(&images, &clash, None));
+        let other = DrawBindings::default()
+            .storage_image("R", mip(0))
+            .storage_image("W", mip(1));
+        assert!(!compute_bindings_alias(&images, &other, None));
     }
 }

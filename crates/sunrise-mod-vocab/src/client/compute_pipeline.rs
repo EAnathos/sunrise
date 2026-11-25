@@ -123,9 +123,6 @@ impl ComputePipelineBuilder {
     }
 }
 
-/// A registered compute pipeline as the current resources built it, resolved through
-/// [`crate::RenderAssets::compute_pipeline`]. Retain it between frames; resolve it again after a
-/// successful resource reload, which builds every pipeline again.
 /// A compute node of the frame graph, added during [`crate::Hooks::frame_graph_setup`] with
 /// [`crate::FrameGraphContext::add_compute_pass`]. It has no render target: the graph orders it
 /// by the targets it `reads` and `writes` (a mod render target it binds as a storage image or a
@@ -252,8 +249,7 @@ pub enum ComputeDispatchError {
 }
 
 /// Records compute dispatches, executed outside any render pass at the point of the frame the
-/// context belongs to: a [`crate::RenderLevelStageContext::compute`] stage callback runs them
-/// after the stage's draws, and a frame-graph compute pass
+/// context belongs to: a frame-graph compute pass
 /// ([`crate::FrameGraphContext::add_compute_pass`]) runs them at its place in the graph.
 /// wgpu orders a dispatch's writes before later passes that read them.
 pub trait ComputeDispatchContext {

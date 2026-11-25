@@ -759,6 +759,19 @@ pub struct FrameGraphRunner {
     recorded: RecordedFrameGraph,
     compiled: CompiledFrameGraph,
     active_transients: HashMap<TransientTargetId, PooledTransientTarget>,
+    /// Scratch for a compute node's dispatches that bind a transient target, reused across
+    /// passes and frames.
+    dispatch_scratch: Vec<super::mod_compute::RecordedDispatch>,
+    dispatch_plan: Vec<DispatchPick>,
+}
+
+/// Where a compute node's dispatch to record comes from.
+#[derive(Clone, Copy)]
+enum DispatchPick {
+    /// The node's own dispatch, which binds no transient target.
+    Recorded(usize),
+    /// The resolved copy in the runner's scratch.
+    Scratch(usize),
 }
 
 impl FrameGraphRunner {
@@ -781,6 +794,8 @@ impl FrameGraphRunner {
                     recorded,
                     compiled,
                     active_transients: HashMap::new(),
+                    dispatch_scratch: Vec::new(),
+                    dispatch_plan: Vec::new(),
                 })
             }
             Err(FrameGraphError::Cycle { passes }) => {
@@ -833,11 +848,21 @@ impl FrameGraphRunner {
             let pass_idx = self.compiled.order[order_pos];
             let pass = &self.recorded.passes[pass_idx];
             if let Some(dispatches) = &pass.dispatches {
-                let resolved = resolve_dispatch_transients(dispatches, &self.active_transients);
-                world_primitives
-                    .pipelines
-                    .compute
-                    .record(device, encoder, &resolved);
+                resolve_dispatch_transients(
+                    dispatches,
+                    &self.active_transients,
+                    &mut self.dispatch_scratch,
+                    &mut self.dispatch_plan,
+                );
+                let scratch = &self.dispatch_scratch;
+                world_primitives.pipelines.compute.record(
+                    device,
+                    encoder,
+                    self.dispatch_plan.iter().map(|pick| match *pick {
+                        DispatchPick::Recorded(i) => &dispatches[i],
+                        DispatchPick::Scratch(i) => &scratch[i],
+                    }),
+                );
             }
             let resolved_target = match pass.target {
                 Some(FrameTarget::Mod(rt)) => {
@@ -935,14 +960,28 @@ fn resolve_pass_transient_bindings(
     out
 }
 
-/// `dispatches` with each transient target binding swapped for its pooled texture view; a
-/// dispatch whose transient is not live is dropped, as a draw's is.
+/// Plan which of `dispatches` to record: those that bind no transient target as they are, the
+/// others as copies in `scratch` with each transient target binding swapped for its pooled
+/// texture view. A dispatch whose transient is not live is dropped, as a draw's is.
 fn resolve_dispatch_transients(
     dispatches: &[super::mod_compute::RecordedDispatch],
     active_transients: &HashMap<TransientTargetId, PooledTransientTarget>,
-) -> Vec<super::mod_compute::RecordedDispatch> {
-    let mut out = Vec::with_capacity(dispatches.len());
-    for dispatch in dispatches {
+    scratch: &mut Vec<super::mod_compute::RecordedDispatch>,
+    plan: &mut Vec<DispatchPick>,
+) {
+    scratch.clear();
+    plan.clear();
+    for (index, dispatch) in dispatches.iter().enumerate() {
+        let binds_transient = dispatch.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                ResolvedSet1Entry::TransientColor { .. } | ResolvedSet1Entry::TransientDepth { .. }
+            )
+        });
+        if !binds_transient {
+            plan.push(DispatchPick::Recorded(index));
+            continue;
+        }
         let mut cloned = dispatch.clone();
         let mut ok = true;
         for entry in &mut cloned.entries {
@@ -964,10 +1003,10 @@ fn resolve_dispatch_transients(
             }
         }
         if ok {
-            out.push(cloned);
+            plan.push(DispatchPick::Scratch(scratch.len()));
+            scratch.push(cloned);
         }
     }
-    out
 }
 
 /// Validate a transient target sampler binding against its descriptor during draw recording.

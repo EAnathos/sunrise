@@ -565,8 +565,6 @@ pub fn translate_compute(
 ) -> Result<ComputeTranslated, Vec<Error>> {
     let mut expanded = expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))
         .map_err(|e| vec![Error::from(e)])?;
-    let stripped = strip_comments(expanded.text());
-    let uses_subgroup = stripped.contains("subgroup") || stripped.contains("gl_Subgroup");
     expanded.lines = glsl_fixups::fixups(expanded.lines);
     texel_fetches(&mut expanded.lines);
     let glue = Glue {
@@ -603,6 +601,7 @@ pub fn translate_compute(
         }]);
     };
     let workgroup_size = entry.workgroup_size;
+    let uses_subgroup = module_uses_subgroup(&module);
     let used = info.get_entry_point(0);
     let mut workgroup_storage_bytes = 0u32;
     let mut read = Vec::new();
@@ -625,6 +624,39 @@ pub fn translate_compute(
         uses_subgroup,
         read,
     })
+}
+
+/// Whether `module` has a subgroup operation (each of the ballot, gather and collective
+/// statements yields a result expression, which is what is looked for, so no statement walk is
+/// needed) or an entry point that reads a subgroup built-in.
+fn module_uses_subgroup(module: &naga::Module) -> bool {
+    let operation = |expression: &naga::Expression| {
+        matches!(
+            expression,
+            naga::Expression::SubgroupBallotResult
+                | naga::Expression::SubgroupOperationResult { .. }
+        )
+    };
+    let built_in = |argument: &naga::FunctionArgument| {
+        matches!(
+            argument.binding,
+            Some(naga::Binding::BuiltIn(
+                naga::BuiltIn::SubgroupSize
+                    | naga::BuiltIn::SubgroupInvocationId
+                    | naga::BuiltIn::NumSubgroups
+                    | naga::BuiltIn::SubgroupId
+            ))
+        )
+    };
+    module
+        .functions
+        .iter()
+        .map(|(_, function)| function)
+        .chain(module.entry_points.iter().map(|entry| &entry.function))
+        .any(|function| {
+            function.expressions.iter().any(|(_, e)| operation(e))
+                || function.arguments.iter().any(built_in)
+        })
 }
 
 /// A bound on a program's includes, which are pasted every time.
@@ -2882,6 +2914,43 @@ mod tests {
         let err = translate(&stages, &no_pc, &glue, &|_| false)
             .expect_err("undeclared push_constant must fail");
         assert!(describe(&err).contains("push_constant"), "got: {err:?}");
+    }
+
+    fn compute_uses_subgroup(source: &str) -> bool {
+        let read = |_: &str| -> Result<Option<String>, String> { Ok(None) };
+        let includes = includes(&read);
+        let inputs = Inputs {
+            blocks: &[],
+            samplers: &[],
+            extra_set: 0,
+            extra_blocks: &[],
+            extra_samplers: &[],
+            extra_texel_buffers: &[],
+            extra_storage_buffers: &[("Out", 0, false)],
+            extra_storage_images: &[],
+            push_constant_binding: None,
+            loose: &[],
+            defines: &[],
+            includes: &includes,
+        };
+        translate_compute(source, "t:test.csh", "", &inputs, LIMITS)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .uses_subgroup
+    }
+
+    /// Subgroup use is read from the translated module, not the source text: an identifier that
+    /// merely starts with `subgroup` is not an operation.
+    #[test]
+    fn only_a_real_subgroup_operation_sets_uses_subgroup() {
+        let body = "layout(local_size_x = 8) in;\nlayout(std430) buffer Out { uint values[]; };\n";
+        let named = format!(
+            "#version 450\n{body}void main() {{ uint subgroupCount = 3u; values[gl_GlobalInvocationID.x] = subgroupCount; }}\n"
+        );
+        assert!(!compute_uses_subgroup(&named));
+        let built_in = format!(
+            "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n{body}void main() {{ values[gl_GlobalInvocationID.x] = gl_SubgroupSize; }}\n"
+        );
+        assert!(compute_uses_subgroup(&built_in));
     }
 }
 

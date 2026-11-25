@@ -535,6 +535,51 @@ impl FanIndices {
     }
 }
 
+/// Append `bytes` to the persistent offscreen buffer `slot` at the next `align`ed offset after
+/// `cursor`, growing the buffer (a power of two, capped at the device's legal buffer size) when
+/// it does not fit, and return that offset. Passes recorded earlier this frame keep the buffer
+/// they were written to alive. `None` when `bytes` is empty or the frame's passes exceed the
+/// device's largest legal buffer.
+#[allow(clippy::too_many_arguments)]
+fn stage_offscreen_bytes(
+    slot: &mut Option<wgpu::Buffer>,
+    cursor: &mut u64,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &'static str,
+    usage: wgpu::BufferUsages,
+    align: u64,
+    bytes: &[u8],
+) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let limit = super::upload::legal_buffer_limit(device);
+    let base = cursor.next_multiple_of(align.max(4));
+    let end = base + (bytes.len() as u64).next_multiple_of(4);
+    if end > limit {
+        return None;
+    }
+    if slot.as_ref().is_none_or(|buffer| buffer.size() < end) {
+        *slot = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: end.next_power_of_two().clamp(4096, limit.max(4096)),
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+    }
+    let buffer = slot.as_ref()?;
+    if bytes.len().is_multiple_of(4) {
+        queue.write_buffer(buffer, base, bytes);
+    } else {
+        let mut padded = bytes.to_vec();
+        padded.resize(bytes.len().next_multiple_of(4), 0);
+        queue.write_buffer(buffer, base, &padded);
+    }
+    *cursor = end;
+    Some(base)
+}
+
 /// Ensure a resizable transient GPU byte buffer holds at least `bytes.len()` bytes (capped at
 /// `legal_buffer_limit(device)`) and upload `bytes` to it.
 fn upload_transient_bytes(
@@ -697,6 +742,11 @@ pub struct ModPipelines {
     oit_vertices: VertexPages,
     transient_vbuf: Option<wgpu::Buffer>,
     transient_ibuf: Option<wgpu::Buffer>,
+    /// Persistent grow-only buffers the frame's offscreen passes share, one per kind (vertex,
+    /// index, inline uniform, texel): each pass writes its own range after the previous one's,
+    /// from the cursor in `offscreen_cursors`, which [`Self::begin_frame`] resets.
+    offscreen_buffers: [Option<wgpu::Buffer>; 4],
+    offscreen_cursors: [u64; 4],
     oit_transient_vbuf: Option<wgpu::Buffer>,
     oit_transient_ibuf: Option<wgpu::Buffer>,
     /// Per-frame growing GPU uniform ring buffer for `UniformValue::Inline` and push constants.
@@ -1131,6 +1181,8 @@ impl ModPipelines {
             oit_vertices: VertexPages::default(),
             transient_vbuf: None,
             transient_ibuf: None,
+            offscreen_buffers: [None, None, None, None],
+            offscreen_cursors: [0; 4],
             oit_transient_vbuf: None,
             oit_transient_ibuf: None,
             inline_uniform_buf: None,
@@ -2450,6 +2502,12 @@ impl ModPipelines {
         max_index_quads
     }
 
+    /// Start a frame's offscreen passes: their persistent buffers are written from the start
+    /// again, since the previous frame's passes have been submitted.
+    pub fn begin_frame(&mut self) {
+        self.offscreen_cursors = [0; 4];
+    }
+
     /// Maximum quad index count needed by `draws` for an offscreen pass.
     pub fn offscreen_needed_quads(&self, draws: &[PipelineDraw]) -> u32 {
         let mut max_quads = 0u32;
@@ -2547,23 +2605,35 @@ impl ModPipelines {
             self.fan_indices
                 .ensure_with_upload(device, upload, max_fan_verts);
         }
-        // Per-pass immutable GPU buffers so multiple offscreen passes in one CommandEncoder
-        // (e.g. a multi-pass frame graph) never clobber each other's vertices, indices, or set-1
-        // staging data.
-        let transient_vbuf = (!data.transient_vertices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Mod offscreen transient vertices"),
-                contents: data.transient_vertices,
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
-        let transient_ibuf = (!data.transient_indices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Mod offscreen transient indices"),
-                contents: data.transient_indices,
-                usage: wgpu::BufferUsages::INDEX,
-            })
-        });
+        // Each pass takes its own range of the frame's persistent offscreen buffers so several
+        // passes in one CommandEncoder (e.g. a multi-pass frame graph) never clobber each
+        // other's vertices, indices, or set-1 staging data.
+        let [vertex_slot, index_slot, inline_slot, texel_slot] = &mut self.offscreen_buffers;
+        let [vertex_cursor, index_cursor, inline_cursor, texel_cursor] =
+            &mut self.offscreen_cursors;
+        let vertex_base = stage_offscreen_bytes(
+            vertex_slot,
+            vertex_cursor,
+            device,
+            queue,
+            "Mod offscreen transient vertices",
+            wgpu::BufferUsages::VERTEX,
+            16,
+            data.transient_vertices,
+        );
+        let index_base = stage_offscreen_bytes(
+            index_slot,
+            index_cursor,
+            device,
+            queue,
+            "Mod offscreen transient indices",
+            wgpu::BufferUsages::INDEX,
+            16,
+            data.transient_indices,
+        );
+        let transient_vbuf = vertex_base.and(self.offscreen_buffers[0].clone());
+        let transient_ibuf = index_base.and(self.offscreen_buffers[1].clone());
+        let (vertex_base, index_base) = (vertex_base.unwrap_or(0), index_base.unwrap_or(0));
 
         // Stage per-draw set-1 inline uniforms and texel buffers into dedicated offscreen
         // buffers so main-pass buffers are never overwritten before submission.
@@ -2648,20 +2718,30 @@ impl ModPipelines {
             staged_meta.push(ok.then_some((inline_spans, texel_spans)));
         }
 
-        let inline_buf = (!inline_staging.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Mod offscreen inline uniforms"),
-                contents: &inline_staging,
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        });
-        let texel_buf = (!texel_staging.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Mod offscreen texel buffers"),
-                contents: &texel_staging,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
-        });
+        let inline_base = stage_offscreen_bytes(
+            &mut self.offscreen_buffers[2],
+            &mut self.offscreen_cursors[2],
+            device,
+            queue,
+            "Mod offscreen inline uniforms",
+            wgpu::BufferUsages::UNIFORM,
+            ubo_align as u64,
+            &inline_staging,
+        );
+        let texel_base = stage_offscreen_bytes(
+            &mut self.offscreen_buffers[3],
+            &mut self.offscreen_cursors[3],
+            device,
+            queue,
+            "Mod offscreen texel buffers",
+            wgpu::BufferUsages::STORAGE,
+            storage_align as u64,
+            &texel_staging,
+        );
+        let inline_buf = inline_base.and(self.offscreen_buffers[2].clone());
+        let texel_buf = texel_base.and(self.offscreen_buffers[3].clone());
+        let inline_base = inline_base.unwrap_or(0) as u32;
+        let texel_base = texel_base.unwrap_or(0);
 
         let mut prepared_draws: Vec<PreparedDraw> = Vec::with_capacity(data.draws.len());
         for (cmd, meta) in data.draws.iter().zip(staged_meta) {
@@ -2702,7 +2782,7 @@ impl ModPipelines {
                         ) => {
                             let (offset, size) = inline_spans[inline_i];
                             inline_i += 1;
-                            dynamic_offsets.push(offset);
+                            dynamic_offsets.push(inline_base + offset);
                             let Some(buf) = inline_buf.as_ref() else {
                                 valid = false;
                                 break;
@@ -2745,7 +2825,7 @@ impl ModPipelines {
                                 binding: spec.binding,
                                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                     buffer: buf,
-                                    offset,
+                                    offset: texel_base + offset,
                                     size: wgpu::BufferSize::new(size),
                                 }),
                             });
@@ -2771,7 +2851,7 @@ impl ModPipelines {
                 }
                 if valid && let Some((pc_binding, _)) = compiled.push_constant_slot {
                     let (offset, size) = inline_spans[inline_i];
-                    dynamic_offsets.push(offset);
+                    dynamic_offsets.push(inline_base + offset);
                     if let Some(buf) = inline_buf.as_ref() {
                         bg_entries.push(wgpu::BindGroupEntry {
                             binding: pc_binding,
@@ -2810,7 +2890,23 @@ impl ModPipelines {
                 modifier_stack: cmd.modifier_stack,
                 topology: compiled.state.topology,
                 draw: cmd.draw.clone(),
-                source: cmd.source.clone(),
+                source: match &cmd.source {
+                    PipelineDrawSource::Transient {
+                        vertex_ranges,
+                        index_range,
+                    } => PipelineDrawSource::Transient {
+                        vertex_ranges: vertex_ranges
+                            .iter()
+                            .map(|(binding, range)| {
+                                (*binding, range.start + vertex_base..range.end + vertex_base)
+                            })
+                            .collect(),
+                        index_range: index_range.as_ref().map(|(format, range)| {
+                            (*format, range.start + index_base..range.end + index_base)
+                        }),
+                    },
+                    retained => retained.clone(),
+                },
                 set1_bind_group,
             });
         }
