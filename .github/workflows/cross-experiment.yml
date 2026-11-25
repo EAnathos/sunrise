@@ -131,7 +131,7 @@ jobs:
             --message-format short > /tmp/game-build.log 2>&1 || echo "BUILD FAILED"
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           grep -E "^error|undefined|ld: |fatal error|unable to find" /tmp/game-build.log | sort | uniq -c | head -30 || true
-          tail -5 /tmp/game-build.log | cut -c1-300
+          grep -v "^ *Compiling\|^ *Fresh" /tmp/game-build.log | cut -c1-1500 | tail -40
           B="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
           mkdir -p /keep/mac-out && for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/mac-out/ 2>/dev/null || echo "missing $f"; done
           cp -f /keep/mac-out/sunrise-official /keep/mac-out/sunrise-client 2>/dev/null || true
@@ -173,10 +173,10 @@ jobs:
           set -x
           cargo run --locked -p xtask -- package /keep/mac-out/sunrise-client /tmp/pkg/sunrise-macos-arm64 2>&1 | tail -5
           (cd /tmp/pkg && zip -qr sunrise-macos-arm64.zip sunrise-macos-arm64) && ls -l /tmp/pkg/sunrise-macos-arm64.zip
-          rm -rf /tmp/pkg /keep/mac-out "$CARGO_TARGET_DIR"; rm -rf /keep/cross-target-game
+          rm -rf /tmp/pkg
   sdk:
     needs: macos
-    if: always()
+    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
