@@ -524,7 +524,7 @@ jobs:
   verify:
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.heavy == 'true') }}
-    # Stopgap for sunrise#5839 on the next line: verify alone on dyna-xlarge, back to dyna-large once the gate's peak line shows the sunrise-client lib-test compile at or under 12 GiB.
+    # Stopgap for sunrise#5839 on the next line: verify alone on dyna-xlarge, back to dyna-large once the gate's processes' peak line ("Memory after the test build") shows the test build at or under 12 GiB.
     runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && 'dyna-xlarge' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
     timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && 50 || 45 }}
     # GPU device tests belong in the daily on lavapipe, not in verify. Hide Vulkan and disallow GL so that
@@ -652,7 +652,18 @@ jobs:
           export SUNRISE_TEST_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
           export RUSTC_WRAPPER="$GITHUB_WORKSPACE/tools/ci/test-compile-lock.sh"
           build_log=$(mktemp)
-          trap 'rm -f "$build_log"' EXIT
+          # The processes' memory (memory.stat anon), sampled every second, its highest value kept for "Memory after the
+          # test build": memory.peak counts page cache too, which fills any runner by the end of the build.
+          sampler=
+          if [ -r /sys/fs/cgroup/memory.stat ]; then
+            (peak=0; while :; do
+              anon=$(awk '/^anon / {print $2}' /sys/fs/cgroup/memory.stat)
+              if [ "$anon" -gt "$peak" ]; then peak=$anon; echo "$peak" > "$RUNNER_TEMP/anon-peak"; fi
+              sleep 1
+            done) &
+            sampler=$!
+          fi
+          trap '[ -z "$sampler" ] || kill "$sampler"; rm -f "$build_log"' EXIT
           if cargo test $JOBS --profile test --workspace --lib --bins --tests --no-run --timings 2>&1 | tee "$build_log"; then
             exit 0
           fi
@@ -679,6 +690,8 @@ jobs:
         continue-on-error: true
         run: |
           echo "memory.max $(cat /sys/fs/cgroup/memory.max) memory.peak $(cat /sys/fs/cgroup/memory.peak)" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The number that says how close the build came to the limit: page cache is given back before a kill.
+          echo "processes' peak (anon, sampled each second) during the test build: $(awk '{printf "%.1f GiB", $1 / 2^30}' "$RUNNER_TEMP/anon-peak")" | tee -a "$GITHUB_STEP_SUMMARY"
           grep '^oom_kill ' /sys/fs/cgroup/memory.events | tee -a "$GITHUB_STEP_SUMMARY"
           grep -E '^(anon|file|shmem|file_dirty|file_writeback) ' /sys/fs/cgroup/memory.stat | tee -a "$GITHUB_STEP_SUMMARY"
       # What bounds the build: the slowest compile units, from the report --timings writes.
