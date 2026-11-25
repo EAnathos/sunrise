@@ -42,12 +42,15 @@ impl StationData {
         let sources =
             crate::crafting::ResolvedSources::load_collecting(root, items, overlay, context)?;
         let recipes = crate::crafting::Recipes::from_resolved(root, items, overlay, &sources)?;
+        let providers = crate::providers::Providers::load_with(root, overlay)?;
+        let loot = sunrise_world::loot::LootData::load(root, overlay, defaults)?;
         Self::from_sources(
             root,
             items,
             overlay,
             crate::banner::Banners::load(root, defaults),
             (&sources, &recipes),
+            (&providers, &loot),
         )
     }
     /// The tables of one load whose recipes are `sources`.
@@ -57,6 +60,7 @@ impl StationData {
         overlay: &PackOverlay,
         banners: crate::banner::Banners,
         (sources, recipes): (&crate::crafting::ResolvedSources, &crate::crafting::Recipes),
+        (providers, loot): (&crate::providers::Providers, &sunrise_world::loot::LootData),
     ) -> crate::Result<Self> {
         Ok(Self {
             enchantments: std::sync::Arc::clone(&items.enchantments),
@@ -70,7 +74,7 @@ impl StationData {
                 brewing.inputs.extend(added("brewing_input").cloned());
                 brewing
             },
-            trades: crate::merchant::Trades::load(root, overlay)?,
+            trades: crate::merchant::Trades::load(root, overlay, items, providers, loot)?,
             professions: Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
             banners,
             recipe_index: crate::recipe_book::RecipeIndex::from_recipes(recipes),
@@ -2261,13 +2265,17 @@ mod tests {
                 >= 10
         );
         // Trades: every profession level set yields offers.
-        let ctx = crate::merchant::TradeContext {
-            items: &items,
-            enchantments: e,
-            variant: "minecraft:plains",
-            origin: [0.0; 3],
-            maps: None,
-        };
+        let providers = crate::providers::Providers::load_with(&root, &PackOverlay::NONE).unwrap();
+        let loot =
+            sunrise_world::loot::LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let ctx = crate::merchant::TradeContext::new(
+            &items,
+            &providers,
+            &loot,
+            Some("minecraft:plains"),
+            [0.0; 3],
+            None,
+        );
         for p in crate::mobs::villager::profession_table()
             .entries()
             .iter()

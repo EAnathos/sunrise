@@ -186,7 +186,7 @@ impl Game<'_> {
         let loot = self.server_loot.get();
         let brusher = self.killer_loot_entity(None);
         let luck = self.acting_luck();
-        let tool = self.stack_in(slot).map(super::creatures::to_loot);
+        let tool = self.stack_in(slot).map(|stack| stack.to_loot());
         let caller = self.caller_loot(Some(pos.map(|c| f64::from(c) + 0.5)), tool);
         caller.with(|| {
             decorated_pot::unpack_loot(

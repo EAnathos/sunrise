@@ -1,0 +1,4 @@
+sunrise-client merchant::trade_tests::a_pack_trade_offer_runs_its_providers_predicate_and_modifier lib daily resources
+sunrise-client merchant::trade_tests::a_pack_trade_with_an_unknown_function_type_fails_the_load lib daily resources
+sunrise-client merchant::trade_tests::every_vanilla_trade_and_set_loads lib daily resources
+sunrise-client merchant::trade_tests::pack_potion_and_trade_tags_bind_like_tag_loader lib daily resources

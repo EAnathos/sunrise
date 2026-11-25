@@ -409,9 +409,11 @@ impl Game<'_> {
             made: Default::default(),
             next_id: std::cell::Cell::new(next_map),
         };
+        let trade_loot = self.server_loot.get();
         let trade_env = merchant::TradeEnv {
             trades: &self.stations().trades,
-            enchantments: &self.stations().enchantments,
+            providers: self.active_providers(),
+            loot: trade_loot.as_deref(),
             // A level-up offer can locate and record a structure even on a detached menu.
             maps: if matches!(run, MerchantRun::Probe) {
                 None
@@ -1416,9 +1418,11 @@ mod tests {
                 .take()
                 .unwrap();
             let items = game.items();
+            let trade_loot = game.server_loot.get();
             let trade_env = merchant::TradeEnv {
                 trades: &game.stations().trades,
-                enchantments: &game.stations().enchantments,
+                providers: game.active_providers(),
+                loot: trade_loot.as_deref(),
                 maps: None,
             };
             let session = &mut gm.merchant.session;

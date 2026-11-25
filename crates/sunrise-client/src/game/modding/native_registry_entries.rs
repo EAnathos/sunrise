@@ -11,6 +11,8 @@ enum LocalRegistry<'a> {
     Advancements(&'a sunrise_client::advancements::Tree),
     Rules(&'a sunrise_client::gamerules::RuleRegistry),
     Json(&'a BTreeMap<String, serde_json::Value>),
+    TradeSets(&'a BTreeMap<String, sunrise_client::merchant::TradeSet>),
+    VillagerTrades(&'a BTreeMap<String, sunrise_client::merchant::VillagerTrade>),
     Loot(&'a sunrise_client::items::Items),
     Recipes(&'a sunrise_client::crafting::Recipes),
     Professions(&'a sunrise_client::mobs::villager::ResolvedProfessions),
@@ -22,6 +24,8 @@ impl LocalRegistry<'_> {
             Self::Rules(table) => table.position(id).is_some(),
             Self::Advancements(table) => table.by_id.contains_key(id),
             Self::Json(table) => table.contains_key(id),
+            Self::TradeSets(table) => table.contains_key(id),
+            Self::VillagerTrades(table) => table.contains_key(id),
             Self::Loot(table) => table.has_loot_table(id),
             Self::Professions(table) => table.registry_contains(id),
             Self::Recipes(table) => table.registry_contains(id),
@@ -33,6 +37,8 @@ impl LocalRegistry<'_> {
             Self::Advancements(table) => table.by_id.keys().map(String::as_str).try_for_each(visit),
             Self::Rules(table) => table.registry_ids().try_for_each(visit),
             Self::Json(table) => table.keys().map(String::as_str).try_for_each(visit),
+            Self::TradeSets(table) => table.keys().map(String::as_str).try_for_each(visit),
+            Self::VillagerTrades(table) => table.keys().map(String::as_str).try_for_each(visit),
             Self::Loot(table) => table.loot_table_ids().try_for_each(visit),
             Self::Professions(table) => table.registry_ids().try_for_each(visit),
             Self::Recipes(table) => table.registry_ids().try_for_each(visit),
@@ -60,8 +66,10 @@ impl Game<'_> {
             "minecraft:slot_source" => LocalRegistry::Json(&self.fns.store.slot_sources),
             "minecraft:loot_table" => LocalRegistry::Loot(self.items()),
             "minecraft:recipe" => LocalRegistry::Recipes(self.recipes()),
-            "minecraft:trade_set" => LocalRegistry::Json(&self.stations().trades.sets),
-            "minecraft:villager_trade" => LocalRegistry::Json(&self.stations().trades.trades),
+            "minecraft:trade_set" => LocalRegistry::TradeSets(&self.stations().trades.sets),
+            "minecraft:villager_trade" => {
+                LocalRegistry::VillagerTrades(&self.stations().trades.trades)
+            }
             "minecraft:villager_profession" => {
                 LocalRegistry::Professions(&self.stations().professions)
             }

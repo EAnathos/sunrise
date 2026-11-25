@@ -185,6 +185,22 @@ impl Providers {
         }
         Ok(Self(Arc::new(providers)))
     }
+    /// `ContextIntProviders.CODEC` / `ContextFloatProviders.CODEC` (`RegistryCodecs.holder`) of a
+    /// field in another record: a reference to a registered entry of `registry`, or an inline
+    /// provider (`DIRECT_CODEC`) that the registry files' own check accepts.
+    pub fn validate_holder(&self, registry: &str, value: &Value) -> Result<(), String> {
+        let (table, types) = match registry {
+            "minecraft:context_int_provider" => (&self.0.ints, INT_PROVIDER_TYPES),
+            "minecraft:context_float_provider" => (&self.0.floats, FLOAT_PROVIDER_TYPES),
+            _ => return Err(format!("{registry} is not a number provider registry")),
+        };
+        if let Value::String(id) = value {
+            return evaluation::lookup(table, id)
+                .map(|_| ())
+                .ok_or_else(|| format!("unknown {registry} entry {id:?}"));
+        }
+        validate(value, types)
+    }
     /// The accepted definitions used by provider evaluation, never a resource-file inventory.
     pub fn registry(&self, registry: &str) -> Option<&BTreeMap<String, Value>> {
         match registry {

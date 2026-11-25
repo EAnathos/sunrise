@@ -10326,43 +10326,6 @@ fn bucketable(species: Species) -> Option<(&'static str, &'static str)> {
     })
 }
 pub(super) use sunrise_client::health::{damage_type, melee, source_damage_type};
-/// A live item as a loot stack: ordinary enchantments and the complete saved
-/// component patch, including removals. The TOOL getter resolves its prototype.
-pub(in crate::game) fn to_loot(stack: &ItemStack) -> sunrise_world::loot::LootStack {
-    let components = match sunrise_client::item_data::component_snapshot(stack) {
-        Some(sunrise_core::nbt::Tag::Compound(patch)) => patch
-            .into_iter()
-            .map(|(id, value)| {
-                let id = id.to_string_lossy();
-                if let Some(base) = id.strip_prefix('!') {
-                    (base.to_owned(), None)
-                } else {
-                    (id, Some(value))
-                }
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    sunrise_world::loot::LootStack {
-        item: stack.item.to_string(),
-        count: stack.count as i32,
-        damage: stack.damage as i32,
-        enchantments: stack
-            .data()
-            .map(|data| data.enchantments.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .map(|(e, l)| (e.to_string(), *l as i32))
-            .collect(),
-        potion: None,
-        map: false,
-        exploration: None,
-        ominous_amplifier: None,
-        stew_effects: Vec::new(),
-        names: Vec::new(),
-        components,
-    }
-}
 /// A generated loot stack as a Sunrise item stack.
 pub(super) fn from_loot(stack: &sunrise_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {

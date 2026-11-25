@@ -213,7 +213,7 @@ impl Game<'_> {
         let player = self.acting_uuid();
         let eject = VaultEject {
             player: self.killer_loot_entity(None),
-            tool: super::creatures::to_loot(&stack),
+            tool: stack.to_loot(),
             luck: self.acting_luck(),
         };
         let used = self.with_vault(

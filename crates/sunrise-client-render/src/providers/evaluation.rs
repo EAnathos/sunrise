@@ -5,10 +5,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
 };
-use sunrise_core::{
-    java_number::float_to_string,
-    random::{LevelRandom, RandomSource},
-};
+use sunrise_core::{java_number::float_to_string, random::RandomSource};
 use sunrise_items::item_data::cooking_fuel::{CookingFuel, Resolvable};
 
 type Arith = String;
@@ -16,11 +13,12 @@ type Node<'v> = Cow<'v, Value>;
 type ResultValue = Result<Scalar, Arith>;
 type Args<'v> = SmallVec<[(Kind, Option<Node<'v>>); 2]>;
 
-/// The same numeric evaluation for commands and container processes. The
-/// caller supplies the level's random source and its loot-condition context.
-pub struct Evaluation<'a> {
+/// The same numeric evaluation for commands, container processes and villager
+/// trades. The caller supplies the random source of its context (the level's, or a
+/// trade set's sequence) and its loot-condition context.
+pub struct Evaluation<'a, R> {
     providers: &'a Providers,
-    random: &'a mut LevelRandom,
+    random: &'a mut R,
 }
 
 pub trait ConditionContext<'v> {
@@ -56,7 +54,7 @@ impl<F: FnMut(&Value) -> bool> ConditionContext<'_> for F {
     }
 }
 
-fn lookup<'a>(table: &'a BTreeMap<String, Value>, id: &str) -> Option<&'a Value> {
+pub(super) fn lookup<'a>(table: &'a BTreeMap<String, Value>, id: &str) -> Option<&'a Value> {
     if let Some(path) = id.strip_prefix(':') {
         table.get(&format!("minecraft:{path}"))
     } else if id.contains(':') {
@@ -173,8 +171,8 @@ impl Holders {
     }
 }
 
-impl<'a> Evaluation<'a> {
-    pub fn new(providers: &'a Providers, random: &'a mut LevelRandom) -> Self {
+impl<'a, R: RandomSource> Evaluation<'a, R> {
+    pub fn new(providers: &'a Providers, random: &'a mut R) -> Self {
         Self { providers, random }
     }
 
@@ -591,7 +589,7 @@ impl Op {
         Some((op, args))
     }
 
-    fn apply(self, values: &[Scalar], random: &mut LevelRandom) -> ResultValue {
+    fn apply(self, values: &[Scalar], random: &mut impl RandomSource) -> ResultValue {
         let int = |i: usize| values[i].int();
         let float = |i: usize| values[i].float();
         let ints = || values.iter().copied().map(Scalar::int);
@@ -727,7 +725,7 @@ mod tests {
     use crate::providers::Definitions;
     use serde_json::json;
     use std::sync::Arc;
-    use sunrise_core::random::LegacyRandom;
+    use sunrise_core::random::{LegacyRandom, LevelRandom};
 
     #[test]
     fn cooking_fuel_suspends_deep_arithmetic_and_chance_holders() {
