@@ -1585,28 +1585,6 @@ pub(super) fn emit<'a>(
                         ),
                     }
                 }
-            } else if matches!(name, "level_tick_pre" | "level_tick_post") {
-                // Only the server Host owns a journal. The client side still uses invoke
-                // for panic/phase refusal handling, as do the client Load and Unload hooks.
-                let (host, _) = host.as_ref().unwrap();
-                format!(
-                    "match {host}.reborrow() {{\
-                        HostSide::Server({host}) => {{\
-                            use super::item::transaction::{{HostTransaction, TransactionError}};\
-                            match HostTransaction::transaction({host}, |{host}, _| -> Result<(), core::convert::Infallible> {{\
-                                let mut {host} = HostSide::Server({host});\
-                                {expression}; Ok(())\
-                            }}) {{\
-                                Ok(()) => {{}}\
-                                Err(TransactionError::Aborted(never)) => match never {{}},\
-                                Err(error @ (TransactionError::InvalidContext | TransactionError::Unavailable | TransactionError::CommitRefused)) => {{\
-                                    log::warn!(\"mod {{}}: {name} callback refused: {{error:?}}\", {mod_id_expr});\
-                                }}\
-                            }}\
-                        }}\
-                        mut {host} => {expression},\
-                    }}"
-                )
             } else {
                 expression
             }

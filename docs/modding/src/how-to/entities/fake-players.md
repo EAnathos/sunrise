@@ -57,6 +57,9 @@ read what is left after. The answer says what happened:
 | `InvalidTarget` | The entity is the fake itself or is not in its level. |
 | `InvalidStack(StackWriteError)` | The supplied stack is rejected before player state is swapped or the action runs. |
 
+A machine acts from its tick: `level_tick_pre`, `level_tick_post` or `server_tick`, as a NeoForge machine does from
+`LevelTickEvent`. An action can't be undone, so inside your own `host.transaction` it answers `Busy`.
+
 
 ## Scoped actions
 

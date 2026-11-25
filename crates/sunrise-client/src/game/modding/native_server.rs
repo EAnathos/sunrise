@@ -7506,6 +7506,73 @@ pub(super) mod fake_action_tests {
         );
     }
 
+    /// A level-tick listener drives a fake as a machine does from `LevelTickEvent` in NeoForge:
+    /// the action runs (no `Busy`) and its break lands in the level.
+    #[test]
+    #[ignore = "daily"]
+    fn a_level_tick_listener_drives_a_scoped_fake_action() {
+        use mod_api::{Hooks, HostSide, LevelTickPostEvent, PlayerActionSetup};
+        use std::sync::{Arc, Mutex};
+        type Answer = Option<Result<ActionOutcome, ActionRefused>>;
+        struct Machine {
+            player: Arc<Mutex<Option<PlayerRef>>>,
+            answer: Arc<Mutex<Answer>>,
+        }
+        #[mod_api::sunrise_mod]
+        impl Hooks for Machine {
+            fn level_tick_post(&self, host: HostSide, _: &mut LevelTickPostEvent) {
+                let (HostSide::Server(host), Some(player)) = (host, *self.player.lock().unwrap())
+                else {
+                    return;
+                };
+                let setup = PlayerActionSetup::new(
+                    Some(crate::game::api_values::test_snapshot(&ItemStack::new(
+                        "minecraft:diamond_pickaxe",
+                        1,
+                    ))),
+                    [0.5, 64.0 + f64::from(1.62_f32), 0.5],
+                    0.0,
+                    90.0,
+                    false,
+                );
+                let answer = player
+                    .perform_action_scoped(
+                        host,
+                        PlayerAction::BreakBlock { pos: [1, 63, 0] },
+                        setup,
+                    )
+                    .map(|result| result.outcome);
+                *self.answer.lock().unwrap() = Some(answer);
+            }
+        }
+        let player = Arc::new(Mutex::new(None));
+        let answer = Arc::new(Mutex::new(None));
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new(
+                "machine",
+                Box::new(Machine {
+                    player: player.clone(),
+                    answer: answer.clone(),
+                }),
+            )]
+            .into(),
+            || {
+                super::super::native_entity_refs::tests::with_game(|game| {
+                    let (fake_player, ..) = fake(game, None, 0);
+                    *player.lock().unwrap() = Some(fake_player);
+                    let level = game.level(game.dim.id()).unwrap();
+                    game.native_level_tick_post(level);
+                    assert_eq!(*answer.lock().unwrap(), Some(Ok(ActionOutcome::Consumed)));
+                    assert_eq!(
+                        game.level_block(level, [1, 63, 0])
+                            .and_then(mod_api::__private::block_key_id),
+                        Some("minecraft:air")
+                    );
+                });
+            },
+        );
+    }
+
     #[test]
     #[ignore = "daily"]
     fn mob_target_setters_refuse_persistent_and_acting_fakes() {
