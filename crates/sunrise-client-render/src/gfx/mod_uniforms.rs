@@ -26,10 +26,8 @@ struct ModUniformBuffer {
 
 struct CachedDynamicTexture {
     view_id: u64,
-    size: [u32; 2],
-    pixel_revision: u64,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    /// The [`dynamic_textures::Store`](crate::hud::dynamic_textures::Store) texture's revision this id was given for.
+    revision: u64,
 }
 
 struct CachedStandaloneTexture {
@@ -195,45 +193,23 @@ impl ModUniformBuffers {
         Ok((buf.generation, buf.buffer.clone(), buf.byte_len))
     }
 
-    /// Resolve or lazily upload a standalone GPU texture for a live dynamic texture (`id`,
-    /// `size`, `rgba`, `pixel_revision`), returning `(unique_view_id, view)`.
+    /// The unique view id of the live dynamic texture `id`, whose GPU texture is the HUD store's `view` of
+    /// `revision`: a new id each time the texture is made again, so bind groups built for the old one go stale.
     pub fn resolve_dynamic_texture(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         id: &Identifier,
-        size: [u32; 2],
-        rgba: &[u8],
-        pixel_revision: u64,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
-        if size[0] == 0 || size[1] == 0 || rgba.len() != (size[0] as usize) * (size[1] as usize) * 4
+        revision: u64,
+        view: wgpu::TextureView,
+    ) -> (u64, wgpu::TextureView) {
+        if let Some(cached) = self.dynamic_textures.get(id)
+            && cached.revision == revision
         {
-            return Err(PipelineDrawError::InvalidBinding);
+            return (cached.view_id, view);
         }
-        if let Some(cached) = self.dynamic_textures.get_mut(id)
-            && cached.size == size
-        {
-            if cached.pixel_revision != pixel_revision {
-                upload_rgba_texture(queue, &cached.texture, size, rgba);
-                cached.pixel_revision = pixel_revision;
-            }
-            return Ok((cached.view_id, cached.view.clone()));
-        }
-        let max_dim = device.limits().max_texture_dimension_2d;
-        if size[0] > max_dim || size[1] > max_dim {
-            return Err(PipelineDrawError::InvalidBinding);
-        }
-        let (texture, view) = create_rgba_texture(device, queue, "Mod dynamic texture", size, rgba);
         let view_id = self.alloc_view_id();
-        let entry = CachedDynamicTexture {
-            view_id,
-            size,
-            pixel_revision,
-            texture,
-            view: view.clone(),
-        };
-        self.dynamic_textures.insert(id.clone(), entry);
-        Ok((view_id, view))
+        self.dynamic_textures
+            .insert(id.clone(), CachedDynamicTexture { view_id, revision });
+        (view_id, view)
     }
 
     /// Resolve or lazily decode+upload a standalone PNG texture asset (`id`), using `read_png`
@@ -430,18 +406,23 @@ impl super::Renderer {
             .resolve(owner, handle, min_size)
     }
 
-    /// Resolve or lazily upload a standalone GPU texture for a live dynamic texture.
+    /// The standalone GPU texture of a live dynamic texture: the HUD store's texture `handle`, made again
+    /// (a new view id) whenever its owner creates or resizes it.
     pub fn resolve_mod_dynamic_texture(
         &self,
         id: &Identifier,
-        size: [u32; 2],
-        rgba: &[u8],
-        pixel_revision: u64,
+        handle: u64,
     ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
-        self.mod_uniforms
+        let (view, revision) = self
+            .hud
+            .dynamic()
+            .view(handle)
+            .ok_or(PipelineDrawError::InvalidBinding)?;
+        Ok(self
+            .mod_uniforms
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_dynamic_texture(&self.device, &self.queue, id, size, rgba, pixel_revision)
+            .resolve_dynamic_texture(id, revision, view))
     }
 
     /// Resolve or lazily decode+upload a standalone PNG texture asset.

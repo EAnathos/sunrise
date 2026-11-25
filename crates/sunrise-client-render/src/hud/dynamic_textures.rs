@@ -320,6 +320,13 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The view and revision of texture `handle`, or `None` when it no longer exists.
+    pub fn view(&self, handle: u64) -> Option<(wgpu::TextureView, u64)> {
+        self.lock()
+            .get(&handle)
+            .map(|gpu| (gpu.view.clone(), gpu.revision))
+    }
+
     /// Under one lock, for each of `drawn` that has no bind group in `held` of its current
     /// revision, push it to `out` with its view and revision, or with `None` when it no longer
     /// exists. A view is cloned only for a bind group that must be made again.
