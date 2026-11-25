@@ -9,7 +9,6 @@ env:
 
 jobs:
   macos:
-    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -80,93 +79,104 @@ jobs:
           E
           sed -i 's/^          //' .cross-shims/*
           chmod +x .cross-shims/*
-      - name: "Without the SDK: the game's six packages, zig cc only (expected to stop at hidapi)"
+      # The Apple SDK, placed once by hand in this repository's /keep on the runner host and never in the image, an
+      # artifact, a cache or a log. A missing or different archive stops the job and names the file.
+      - name: Apple SDK from /keep
+        env:
+          APPLE_SDK: MacOSX15.5.sdk
+          APPLE_SDK_SHA256: 60b9c5dc87ab7bf226eb0041d0b8e7b9f383b57e1cba56100fa1eebdbf9e995c
+        run: |
+          set -euo pipefail
+          archive="$DYNA_CI_KEEP/apple-sdk/$APPLE_SDK.tar.xz"
+          if [ ! -f "$archive" ]; then
+            echo "::error::$archive is missing: the Apple SDK is placed there by hand (sha256 $APPLE_SDK_SHA256)"
+            exit 1
+          fi
+          if ! echo "$APPLE_SDK_SHA256  $archive" | sha256sum -c --status -; then
+            echo "::error::$archive does not have sha256 $APPLE_SDK_SHA256"
+            exit 1
+          fi
+          tar --warning=no-unknown-keyword -C "$RUNNER_TEMP" -xf "$archive"
+          echo "SDKROOT=$RUNNER_TEMP/$APPLE_SDK" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+      - name: Compiler and linker shims now that the SDK is there (zig cc with the SDK's headers, frameworks and libraries)
+        run: |
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 -isysroot "$SDKROOT" -iframework "$SDKROOT/System/Library/Frameworks" $args
+          E
+          cat > .cross-shims/zld-mac <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 -F"$SDKROOT/System/Library/Frameworks" -L"$SDKROOT/usr/lib" $args
+          E
+          sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld-mac
+          chmod +x .cross-shims/*
+      - name: Release build of the game leg as game-build.yml builds it, linked by zig against the SDK (cold, no sccache)
         continue-on-error: true
         env:
           CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
-          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-        run: |
-          cargo check --locked --keep-going --target aarch64-apple-darwin \
-            -p sunrise-official -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack
-      - name: cargo check, the five packages that need no Apple header
-        env:
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
-          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-        run: |
-          cargo check --locked --target aarch64-apple-darwin \
-            -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack
-      - name: cargo check, everything (game and SDK crates), hidapi's C stubbed out
-        continue-on-error: true
-        env:
-          RUSTC_WRAPPER: ""
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
-          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-        run: |
-          cargo check --locked --target aarch64-apple-darwin \
-            -p sunrise-official -p sunrise-mod-host --features sunrise-mod-host/system-allocator
-          grep FAILED .cross-shims/failed.log | head || true
-      - name: shim diagnostics
-        run: |
-          grep -a FAILED .cross-shims/failed.log | cut -c1-300 || true
-      - name: Release build and link with zig, the five packages that need no Apple header
-        continue-on-error: true
-        env:
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
-          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-        run: |
-          cargo zigbuild --release --locked --target aarch64-apple-darwin \
-            -p sunrise-client-lib --bin sunrise-ctl -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
-            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack
-      - name: Sign a Mach-O built on Linux (ad hoc; a throwaway certificate with Apple's timestamp over http and https)
-        continue-on-error: true
-        run: |
-          mkdir -p /tmp/sg && cd /tmp/sg
-          env | grep -i '^https\?_proxy=' | sed 's/=.*@/=***@/' || true
-          export HTTPS_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
-          printf '#include <stdio.h>\nint main(){puts("hi");return 0;}\n' > h.c
-          zig cc -target aarch64-macos.11.0 -O2 -o sunrise-client h.c
-          cp "$GITHUB_WORKSPACE/packaging/macos/game-entitlements.plist" ent.plist
-          sed -i 's#</dict>#<key>com.apple.security.cs.allow-jit</key><true/></dict>#' ent.plist
-          cp sunrise-client adhoc
-          rcodesign sign --binary-identifier dev.sunrise.client --code-signature-flags runtime -e ent.plist adhoc
-          rcodesign print-signature-info adhoc | grep -E "flags|identifier|allow-jit|audio"
-          rcodesign generate-self-signed-certificate --person-name T --p12-file t.p12 --p12-password pw
-          for url in https://timestamp.apple.com/ts01 http://timestamp.apple.com/ts01; do
-            echo "timestamp url $url"
-            cp sunrise-client real
-            rcodesign sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
-              --binary-identifier dev.sunrise.client real 2>&1 | tail -3 || true
-          done
-          curl -sS -m 20 -o /dev/null -w "https appstoreconnect.apple.com: %{http_code}\n" https://appstoreconnect.apple.com/ || true
-          curl -sS -m 20 -o /dev/null -w "https api.appstoreconnect.apple.com: %{http_code}\n" https://api.appstoreconnect.apple.com/ || true
-      - name: Release build of the whole game bin (compiles everything; the final link needs the Apple SDK)
-        continue-on-error: true
-        env:
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
           RUSTC_WRAPPER: ""
           CARGO_TARGET_DIR: /keep/cross-target-game
         run: |
           date +%s > /tmp/t0
-          cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official --message-format short 2>&1 | tail -15
+          cargo zigbuild --release --locked --target aarch64-apple-darwin \
+            -p sunrise-official --bin sunrise-official -p sunrise-client-lib --bin sunrise-ctl \
+            -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
+            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack \
+            --message-format short > /tmp/game-build.log 2>&1 || echo "BUILD FAILED"
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR"
-      - name: SDK build, tools/prebuilt_game.py build with the target overridden (the link needs the Apple SDK)
+          grep -E "^error|undefined|ld: |fatal error|unable to find" /tmp/game-build.log | sort | uniq -c | head -30 || true
+          tail -5 /tmp/game-build.log | cut -c1-300
+          B="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
+          mkdir -p /keep/mac-out && for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/mac-out/ 2>/dev/null || echo "missing $f"; done
+          cp -f /keep/mac-out/sunrise-official /keep/mac-out/sunrise-client 2>/dev/null || true
+      - name: The macOS checks of game-build.yml that run on Linux, and ad hoc signatures
+        continue-on-error: true
+        run: |
+          set -x
+          B=/keep/mac-out
+          for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do file $B/$f; done
+          # otool -P equivalent: the embedded Info.plist section
+          grep -a -c NSMicrophoneUsageDescription $B/sunrise-client
+          # otool -L equivalent: the dylibs each program loads
+          python3 - "$B"/sunrise-client "$B"/sunrise-server <<'PY'
+          import struct, sys
+          for path in sys.argv[1:]:
+              d = open(path, 'rb').read()
+              magic, cpu, sub, ft, n, size, fl, _ = struct.unpack_from('<IiiIIIII', d, 0)
+              off = 32; libs = []
+              for _ in range(n):
+                  cmd, cs = struct.unpack_from('<II', d, off)
+                  if cmd in (0xC, 0x8000000C, 0x18, 0x80000018, 0x1F):
+                      nm = d[off + struct.unpack_from('<I', d, off + 8)[0]: off + cs].split(b'\0')[0].decode()
+                      libs.append(nm)
+                  off += cs
+              print(path.rsplit('/', 1)[1], 'cputype', hex(cpu), len(libs), 'libraries'); print('\n'.join('  ' + l for l in libs if not l.startswith(('/usr/lib/', '/System/Library/'))) or '  only system libraries')
+          PY
+          cp packaging/macos/game-entitlements.plist /tmp/ent.plist
+          for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do
+            ent=(); [ $f = sunrise-client ] && ent=(-e /tmp/ent.plist)
+            rcodesign sign --binary-identifier "dev.sunrise.${f#sunrise-}" --code-signature-flags runtime "${ent[@]}" $B/$f
+          done
+          rcodesign print-signature-info $B/sunrise-client | grep -E "flags|identifier|audio|jit" | head
+          rcodesign verify $B/sunrise-client 2>&1 | tail -3 || true
+      - name: Package the zip as game-build.yml does (xtask package)
         continue-on-error: true
         env:
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
-          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
-          CARGO_TARGET_DIR: /keep/cross-target-sdk
-          SUNRISE_PREBUILT_TARGET: aarch64-apple-darwin
-          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/.cross-shims/zld-mac
           RUSTC_WRAPPER: ""
         run: |
-          date +%s > /tmp/t0
-          python3 tools/prebuilt_game.py build /keep/cross-sdk-out 2>&1 | tail -25
-          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out
-
-  windows:
+          set -x
+          cargo run --locked -p xtask -- package /keep/mac-out/sunrise-client /tmp/pkg/sunrise-macos-arm64 2>&1 | tail -5
+          (cd /tmp/pkg && zip -qr sunrise-macos-arm64.zip sunrise-macos-arm64) && ls -l /tmp/pkg/sunrise-macos-arm64.zip
+          rm -rf /tmp/pkg /keep/mac-out "$CARGO_TARGET_DIR"; rm -rf /keep/cross-target-game
+  sdk:
+    needs: macos
+    if: always()
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -176,68 +186,116 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Tools (rustup, llvm-mingw)
+      - name: Tools (rustup, zig, cargo-zigbuild, rcodesign)
         run: |
           set -euxo pipefail
-          T=/keep/cross-tools/win1
-          if [ ! -d "$T/llvm-mingw" ]; then
+          T=/keep/cross-tools/v1
+          mkdir -p /keep/cross-tools
+          if [ ! -x "$T/zig/zig" ]; then
             rm -rf "$T.tmp"; mkdir -p "$T.tmp"; cd "$T.tmp"
-            curl -fsSL -o m.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
-            mkdir llvm-mingw && tar xf m.tar.xz -C llvm-mingw --strip-components=1 && rm m.tar.xz
+            curl -fsSL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            mkdir zig && tar xf zig.tar.xz -C zig --strip-components=1 && rm zig.tar.xz
+            curl -fsSL -o zb.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+            tar xf zb.tar.xz && rm zb.tar.xz
+            curl -fsSL -o rc.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+            echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tar.gz" | sha256sum -c -
+            tar xf rc.tar.gz && rm rc.tar.gz
             cd /keep/cross-tools && mv "$T.tmp" "$T"
           fi
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          fi
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
-          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal
-          rustup default "$(cat tools/ci/rust-version)"
-          rustup target add x86_64-pc-windows-gnu x86_64-pc-windows-msvc
-          echo "$T/llvm-mingw/bin" >> "$GITHUB_PATH"
+          rustup target add aarch64-apple-darwin
+          echo "$T/zig" >> "$GITHUB_PATH"
+          echo "$(echo $T/cargo-zigbuild-*)" >> "$GITHUB_PATH"
+          echo "$(echo $T/apple-codesign-*)" >> "$GITHUB_PATH"
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
-      - name: MSVC target, cargo check, no Microsoft CRT or SDK (expected to stop at the C build scripts)
-        continue-on-error: true
+          echo "SUNRISE_CC_SHIMS=$PWD/.cross-shims" >> "$GITHUB_ENV"
+      - name: zig cc shims for the C build scripts (no Apple SDK anywhere)
         run: |
-          cargo check --locked --keep-going --target x86_64-pc-windows-msvc \
-            -p sunrise-official -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack 2>&1 | grep -E "^error|fatal error|Finished" | sort | uniq -c
-      - name: windows-gnu (the SDK's target), cargo check
-        continue-on-error: true
-        run: cargo check --locked --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official
-      - name: windows-gnu SDK, tools/prebuilt_game.py build with the target overridden, llvm-mingw as linker
+          mkdir -p .cross-shims
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 $args
+          E
+          cat > .cross-shims/zar <<'E'
+          #!/bin/sh
+          exec zig ar "$@"
+          E
+          # Check-only: where the real compile fails for want of Apple SDK headers, emit an empty object.
+          cat > .cross-shims/zcc-lenient <<E
+          #!/bin/sh
+          out=""; prev=""; for a in "\$@"; do [ "\$prev" = -o ] && out="\$a"; prev="\$a"; done
+          $PWD/.cross-shims/zcc "\$@" 2>>$PWD/.cross-shims/failed.log
+          rc=\$?
+          [ -n "\$out" ] || exit \$rc
+          case "\$*" in *" -E "*|*" -M"*) exit \$rc;; esac
+          if [ \$rc -ne 0 ] || [ ! -e "\$out" ]; then
+            echo "FAILED rc=\$rc: \$*" >> $PWD/.cross-shims/failed.log
+            echo "" > "\$out.c"
+            exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
+          fi
+          E
+          cat > .cross-shims/zld-mac <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 $args
+          E
+          sed -i 's/^          //' .cross-shims/*
+          chmod +x .cross-shims/*
+      # The Apple SDK, placed once by hand in this repository's /keep on the runner host and never in the image, an
+      # artifact, a cache or a log. A missing or different archive stops the job and names the file.
+      - name: Apple SDK from /keep
+        env:
+          APPLE_SDK: MacOSX15.5.sdk
+          APPLE_SDK_SHA256: 60b9c5dc87ab7bf226eb0041d0b8e7b9f383b57e1cba56100fa1eebdbf9e995c
+        run: |
+          set -euo pipefail
+          archive="$DYNA_CI_KEEP/apple-sdk/$APPLE_SDK.tar.xz"
+          if [ ! -f "$archive" ]; then
+            echo "::error::$archive is missing: the Apple SDK is placed there by hand (sha256 $APPLE_SDK_SHA256)"
+            exit 1
+          fi
+          if ! echo "$APPLE_SDK_SHA256  $archive" | sha256sum -c --status -; then
+            echo "::error::$archive does not have sha256 $APPLE_SDK_SHA256"
+            exit 1
+          fi
+          tar --warning=no-unknown-keyword -C "$RUNNER_TEMP" -xf "$archive"
+          echo "SDKROOT=$RUNNER_TEMP/$APPLE_SDK" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+      - name: Compiler and linker shims now that the SDK is there (zig cc with the SDK's headers, frameworks and libraries)
+        run: |
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*|-isysroot) [ "$1" = -isysroot ] && shift;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 -isysroot "$SDKROOT" -iframework "$SDKROOT/System/Library/Frameworks" $args
+          E
+          cat > .cross-shims/zld-mac <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 -F"$SDKROOT/System/Library/Frameworks" -L"$SDKROOT/usr/lib" $args
+          E
+          sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld-mac
+          chmod +x .cross-shims/*
+      - name: SDK build, tools/prebuilt_game.py build as prebuilt-game-build.yml runs it, target aarch64-apple-darwin (cold, no sccache)
         continue-on-error: true
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: /tmp/mingw-gcc
-          CARGO_TARGET_DIR: /keep/cross-target-sdk-win
-          SUNRISE_PREBUILT_TARGET: x86_64-pc-windows-gnu
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+          CARGO_TARGET_DIR: /keep/cross-target-sdk
+          SUNRISE_PREBUILT_TARGET: aarch64-apple-darwin
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/.cross-shims/zld-mac
           RUSTC_WRAPPER: ""
         run: |
-          # llvm-mingw has no libgcc: rustc's -lgcc and -lgcc_s resolve to empty archives (compiler-rt supplies the symbols)
-          mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && cp "$(dirname "$(command -v x86_64-w64-mingw32-clang)")/../x86_64-w64-mingw32/lib/libunwind.a" /tmp/stub/libgcc_eh.a
-          printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@" -lunwind\n' > /tmp/mingw-gcc; chmod +x /tmp/mingw-gcc
           date +%s > /tmp/t0
-          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out > /tmp/win-sdk.log 2>&1 || echo "build script failed"
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-out > /tmp/sdk.log 2>&1 || echo "build script failed"
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-          { grep -E 'undefined symbol|lld: error|^error' /tmp/win-sdk.log | sort | uniq -c | head -20; tail -6 /tmp/win-sdk.log | cut -c1-300; } || true
-          echo "dlls: $(find /keep/cross-sdk-win-out -name '*.dll' 2>/dev/null | wc -l)"
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out
-
-  sign-debug:
-    if: false
-    runs-on: dyna-small
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: rcodesign against Apple's timestamp server, verbosely
-        run: |
-          set -x
-          T=/keep/cross-tools/v1; [ -d "$T" ] || { echo no tools; exit 1; }
-          export PATH="$T/zig:$(echo $T/apple-codesign-*):$PATH"
-          cd /tmp; printf 'int main(){return 0;}\n' > h.c; zig cc -target aarch64-macos.11.0 -o b h.c
-          rcodesign generate-self-signed-certificate --person-name T --p12-file t.p12 --p12-password pw
-          env | grep -i proxy | sed 's/=.*@/=***@/'
-          for pr in "" "$https_proxy"; do
-            cp b b2
-            HTTPS_PROXY="$pr" ALL_PROXY="$pr" rcodesign -vv sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime \
-              --timestamp-url https://timestamp.apple.com/ts01 b2 2>&1 | tail -12 || true
-          done
-          curl -sv -m 20 -X POST -H 'Content-Type: application/timestamp-query' --data-binary @/dev/null https://timestamp.apple.com/ts01 -o /dev/null 2>&1 | tail -15 || true
+          { grep -E 'undefined|ld: |^error|Traceback|Error' /tmp/sdk.log | sort | uniq -c | head -30; tail -8 /tmp/sdk.log | cut -c1-300; } || true
+          find /keep/cross-sdk-out -name '*.dylib' 2>/dev/null | head -20 | while read f; do file "$f" | cut -c1-200; done
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out
