@@ -917,6 +917,52 @@ mod tests {
         );
     }
 
+    /// A set whose `example:spell` holds fire, ice and hail with `example:hot` bound out of
+    /// alphabetical order, as a tag loader that expanded a nested tag in place would hand it over.
+    fn tagged() -> DatapackRegistrySet {
+        let files = [
+            file("data/example/example/spell/fire.json", &[r#"{"power": 3}"#]),
+            file("data/example/example/spell/ice.json", &[r#"{"power": 4}"#]),
+            file("data/example/example/spell/hail.json", &[r#"{"power": 5}"#]),
+        ];
+        let mut candidate = candidate(&files);
+        candidate
+            .bind_tags(
+                "example:spell",
+                BTreeMap::from([(
+                    "example:hot".to_owned(),
+                    ["example:hail", "example:fire", "example:ice"]
+                        .map(String::from)
+                        .to_vec(),
+                )]),
+            )
+            .unwrap();
+        DatapackRegistrySet::from_candidate(candidate)
+    }
+
+    #[test]
+    fn tag_members_keep_the_bound_order() {
+        assert_eq!(
+            tagged().tag_members("example:spell", "example:hot"),
+            Some(&["example:hail", "example:fire", "example:ice"].map(String::from)[..])
+        );
+    }
+
+    #[test]
+    fn an_absent_tag_has_no_members_and_an_unknown_registry_is_none() {
+        let set = tagged();
+        assert_eq!(
+            set.tag_members("example:spell", "example:cold"),
+            Some(&[][..])
+        );
+        assert_eq!(set.tag_members("example:nothing", "example:hot"), None);
+        let untagged = DatapackRegistrySet::from_candidate(candidate(&[]));
+        assert_eq!(
+            untagged.tag_members("example:spell", "example:hot"),
+            Some(&[][..])
+        );
+    }
+
     /// A higher pack's file replaces a nested entry whole on reload.
     #[test]
     fn a_reload_replaces_a_nested_entry() {
