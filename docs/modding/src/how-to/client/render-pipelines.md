@@ -311,6 +311,15 @@ draws the pipeline through the mod's own shaders, exactly as `PackOverrideState:
 it, so the mod's fallback shader must be able to draw it. Like the state above, it reads the frame's
 snapshot during render callbacks.
 
+`host.render_assets().shader_pack_block_id(state)` gives the active `shaders/` pack's `block.properties`
+integer id (`mc_Entity`) for a block state: the id the engine's own terrain carries for it, which a
+mod writes into its vertices so waving, emissive, water or translucent blocks shade like terrain
+(Iris's `WorldRenderingSettings.getBlockStateIds`). It is `None` with no pack (the title screen
+included), under a native pack, when the pack gives the state no id and for a state the live
+block-state index lacks. The answer is valid for the current `ShaderPackState::generation`, so resolve
+it once per distinct state and again when the generation changes, not per vertex each frame. Item and
+entity ids (`item.properties`, `entity.properties`) are not part of it.
+
 ## Fixed-function state (`PipelineState`)
 
 Every `RenderPipeline` carries a `PipelineState` with vanilla's core rasterization, depth, blend,

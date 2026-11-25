@@ -432,6 +432,22 @@ pub trait RenderAssets {
         let _ = pipeline;
         unimplemented!("RenderAssets::pipeline_pack_bound")
     }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// The active `shaders/` pack's `block.properties` integer id (`mc_Entity`) for `state`, the
+    /// one the engine's own terrain carries for it (Iris's
+    /// `WorldRenderingSettings.getBlockStateIds`, which Voxy and Distant Horizons hand to their
+    /// model bakers). `None` when no pack is active (the title screen included), when the active
+    /// pack is not a `shaders/` pack, when the pack gives `state` no id, and when `state` is not
+    /// in the live block-state index.
+    ///
+    /// The answer is valid for the current [`ShaderPackState::generation`]: ask again when it
+    /// changes, and once per distinct state, not per vertex each frame. Item and entity ids are
+    /// not part of this read.
+    fn shader_pack_block_id(&self, state: BlockState) -> Option<i32> {
+        let _ = state;
+        unimplemented!("RenderAssets::shader_pack_block_id")
+    }
 }
 
 /// Client-side persistent copies of resolved models.

@@ -250,6 +250,9 @@ impl crate::RenderAssets for EmptyClientReloadServices {
     fn pipeline_pack_bound(&self, _: crate::RenderPipelineRef) -> bool {
         false
     }
+    fn shader_pack_block_id(&self, _: crate::BlockState) -> Option<i32> {
+        None
+    }
 }
 
 impl crate::InstanceGroups for EmptyClientReloadServices {
