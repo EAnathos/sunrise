@@ -317,12 +317,31 @@ impl PackIds {
     }
 }
 
+/// The id table is read only while a `shaders/` (Iris-format) pack is loaded and rendering:
+/// `pack_ids` outlives the panorama and is set before the pack's pipelines finish building.
+fn running_block_state_id(
+    active: bool,
+    kind: Option<&str>,
+    ids: Option<&PackIds>,
+    state_idx: usize,
+) -> Option<i32> {
+    if !active || kind != Some("iris") {
+        return None;
+    }
+    ids?.block_state_id(state_idx)
+}
+
 impl Game<'_> {
     /// `RenderAssets::shader_pack_block_id`: the running `shaders/` pack's `block.properties` id
     /// for the block state at registry index `state_idx`, or `None` while no pack runs (the
-    /// panorama included) or the pack gives it none.
+    /// panorama and a pack still loading included) or the pack gives it none.
     pub(in crate::game) fn active_block_state_id(&self, state_idx: usize) -> Option<i32> {
-        self.pack_ids.as_ref()?.block_state_id(state_idx)
+        running_block_state_id(
+            self.shader_pack_active(),
+            self.renderer.as_ref().and_then(|r| r.shader_pack_kind()),
+            self.pack_ids.as_ref(),
+            state_idx,
+        )
     }
 
     /// Loads the pack for the current dimension when it changed, and returns this frame's
@@ -1115,6 +1134,29 @@ mod terrain_source_tests {
         assert_eq!(signal.block_state_id(usize::MAX), None);
         assert_eq!(pack(&BlockIds::default()).block_state_id(1), None);
         assert_eq!(PackIds::default().block_state_id(1), None);
+    }
+
+    #[test]
+    fn running_block_state_id_needs_a_running_iris_pack() {
+        let ids = PackIds {
+            terrain_states: vec![-1, -1, 31, -1],
+            ..Default::default()
+        };
+        assert_eq!(
+            running_block_state_id(true, Some("iris"), Some(&ids), 1),
+            Some(31)
+        );
+        // Loaded but suppressed (title screen) or not yet rendering.
+        assert_eq!(
+            running_block_state_id(false, Some("iris"), Some(&ids), 1),
+            None
+        );
+        assert_eq!(running_block_state_id(true, None, Some(&ids), 1), None);
+        assert_eq!(
+            running_block_state_id(true, Some("native"), Some(&ids), 1),
+            None
+        );
+        assert_eq!(running_block_state_id(true, Some("iris"), None, 1), None);
     }
 }
 

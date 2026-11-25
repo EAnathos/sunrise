@@ -399,16 +399,17 @@ pub trait RenderAssets {
     }
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
-    /// The active `shaders/` pack's `block.properties` integer id (`mc_Entity`) for `state`, the
-    /// one the engine's own terrain carries for it (Iris's
-    /// `WorldRenderingSettings.getBlockStateIds`, which Voxy and Distant Horizons hand to their
-    /// model bakers). `None` when no pack is active (the title screen included), when the active
-    /// pack is not a `shaders/` pack, when the pack gives `state` no id, and when `state` is not
-    /// in the live block-state index.
+    /// The active `shaders/` pack's `block.properties` integer id (`mc_Entity`) for `state`, as
+    /// Sunrise's shader-pack loader maps it: the one the engine's own terrain carries for it.
+    /// `None` when no pack is active and rendering (the title screen and a pack still loading
+    /// included), when the active pack is not a `shaders/` pack, when the pack gives `state` no
+    /// id, and when `state` is not in the live block-state index.
     ///
-    /// The answer holds until the active pack is loaded, switched or turned off: ask once per
-    /// distinct state, and again after such a change, not per vertex each frame. Item and entity ids are
-    /// not part of this read.
+    /// The answer changes when the active pack is loaded, switched or turned off, and no signal
+    /// of such a change exists yet: nothing tells a mod when a pack reloads, and
+    /// `shader_pack_active()` stays `true` across a switch from one pack to another. A mod that
+    /// needs the current id asks again when it needs it; keep no cache that nothing invalidates.
+    /// Item and entity ids are not part of this read.
     fn shader_pack_block_id(&self, state: BlockState) -> Option<i32> {
         let _ = state;
         unimplemented!("RenderAssets::shader_pack_block_id")
