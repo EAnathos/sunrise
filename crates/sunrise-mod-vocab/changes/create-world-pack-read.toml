@@ -1,0 +1,3 @@
+ids = ["hook:data_pack_files", "hook:data_map_types"]
+why = "Create World's validation read of the chosen data packs loads them as vanilla's applyNewPackConfig does (WorldLoader.load), so data_pack_files and data_map_types are also asked in that read, with no world open, besides a world's first open and every /reload. The hooks' signatures and meaning (one ask per load of the data tables) are unchanged, so hook_version stays: the moment already exists in vanilla, and the docs now name it."
+migrate = "Nothing to migrate. A listener that recomputes its files or types per load needs no change; one that assumed a world is open when asked should compute from its config only."

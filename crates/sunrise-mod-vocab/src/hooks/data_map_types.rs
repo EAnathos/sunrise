@@ -2,7 +2,8 @@
 
 pub trait Hooks {
     /// The server is assembling its data tables, as for
-    /// `data_pack_files` (a world's first open and every `/reload`):
+    /// `data_pack_files` (a world's first open, every `/reload`, and Create
+    /// World's read that validates the chosen data packs, with no world open):
     /// push the data map types your mod registers (NeoForge's
     /// `RegisterDataMapTypesEvent`). A type is a namespaced `id`
     /// (`namespace:path`) for a `registry`: any the game names. Its values come

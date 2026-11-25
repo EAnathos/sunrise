@@ -1392,9 +1392,8 @@ mod creation_read_tests {
         .unwrap();
         game.build_registries();
 
-        let folder =
-            std::env::temp_dir().join(format!("sunrise-creation-read-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().to_path_buf();
         // Where Create World's Data Packs screen lists it: directly in the `mcworld-` folder.
         let pack = folder.join("bad_song");
         std::fs::create_dir_all(pack.join("data/test/jukebox_song")).unwrap();
@@ -1405,11 +1404,28 @@ mod creation_read_tests {
         .unwrap();
         std::fs::write(pack.join("data/test/jukebox_song/empty.json"), "{}").unwrap();
 
+        // A winning fill_layer feature with a negative height is refused by `validate_fill_layers`.
+        let layer = folder.join("bad_layer");
+        std::fs::create_dir_all(layer.join("data/test/worldgen/feature")).unwrap();
+        std::fs::write(
+            layer.join("pack.mcmeta"),
+            r#"{"pack":{"description":"fixture"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            layer.join("data/test/worldgen/feature/layer.json"),
+            r#"{"type":"minecraft:fill_layer","height":-1,"state":"minecraft:stone"}"#,
+        )
+        .unwrap();
+
         assert!(game.read_creation_packs(Some(&folder), &[]).is_ok());
+        assert!(
+            game.read_creation_packs(Some(&folder), &["file/bad_layer".to_owned()])
+                .is_err()
+        );
         assert!(
             game.read_creation_packs(Some(&folder), &["file/bad_song".to_owned()])
                 .is_err()
         );
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
