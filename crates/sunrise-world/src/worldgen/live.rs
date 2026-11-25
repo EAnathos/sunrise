@@ -211,18 +211,19 @@ impl LiveFeatures {
     pub fn registry_contains(&self, registry: &str, id: &str) -> Option<bool> {
         Some(self.registry_ids(registry)?.contains(id))
     }
-    pub fn registry_tag_contains(&self, registry: &str, id: &str, tag: &str) -> Option<bool> {
-        let ids = self.registry_ids(registry)?;
-        if !ids.contains(id) {
-            return None;
-        }
+    /// The bound tag table the registry's owner keeps, in tag order; None for a registry with no tags here.
+    fn registry_tags(
+        &self,
+        registry: &str,
+        ids: &BTreeSet<String>,
+    ) -> Option<&BTreeMap<String, Vec<String>>> {
         let resources = self
             .data
             .feature_resources
             .as_ref()
             .expect("live features have feature resources");
         let lookup = |name: &str, _| ids.contains(name).then(|| name.to_owned());
-        let tags = match registry {
+        Some(match registry {
             "minecraft:worldgen/placed_feature" => self.placed_tags.get_or_init(|| {
                 // The catalog uses source references to decode features. Only the
                 // decoded holders may bind the tag exposed by the registry owner.
@@ -238,11 +239,30 @@ impl LiveFeatures {
                     .map(|built| built.tags)
                     .unwrap_or_default()
             }),
-            _ => return Some(false),
+            _ => return None,
+        })
+    }
+    pub fn registry_tag_contains(&self, registry: &str, id: &str, tag: &str) -> Option<bool> {
+        let ids = self.registry_ids(registry)?;
+        if !ids.contains(id) {
+            return None;
+        }
+        let Some(tags) = self.registry_tags(registry, ids) else {
+            return Some(false);
         };
         Some(
             tags.get(tag)
                 .is_some_and(|members| members.iter().any(|member| member == id)),
+        )
+    }
+    /// A tag's members in the order `registry_tag_contains` reads them; an absent tag is empty,
+    /// a registry this bundle does not own is None.
+    pub fn registry_tag_members(&self, registry: &str, tag: &str) -> Option<&[String]> {
+        let ids = self.registry_ids(registry)?;
+        Some(
+            self.registry_tags(registry, ids)
+                .and_then(|tags| tags.get(tag))
+                .map_or(&[], Vec::as_slice),
         )
     }
     /// The structure templates and processor lists of this bundle, for the

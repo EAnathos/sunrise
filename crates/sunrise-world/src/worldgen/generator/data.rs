@@ -1108,13 +1108,19 @@ impl GeneratorData {
         }
         // Only biome tags are the generator's own; the owner of another
         // registry's tags answers for them.
+        Some(
+            self.registry_tag_members(registry, tag)?
+                .iter()
+                .any(|member| member == id),
+        )
+    }
+
+    /// A tag's members in the order `registry_tag_contains` reads them; an absent tag is empty,
+    /// a registry whose tags are not the generator's is None.
+    pub fn registry_tag_members(&self, registry: &str, tag: &str) -> Option<&[String]> {
         if registry != "minecraft:worldgen/biome" {
             return None;
         }
-        Some(
-            self.biome_tags
-                .get(tag)
-                .is_some_and(|members| members.iter().any(|member| member == id)),
-        )
+        Some(self.biome_tags.get(tag).map_or(&[], Vec::as_slice))
     }
 }

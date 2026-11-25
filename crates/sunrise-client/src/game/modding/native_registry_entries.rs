@@ -322,8 +322,9 @@ impl Game<'_> {
     }
 
     /// `HolderLookup.RegistryLookup.get(TagKey)`: the members of a tag in `HolderSet.Named` order,
-    /// from the same owners as `registry_entry_in_tag`. An absent tag is empty (`getTagOrEmpty`);
-    /// an unknown or unavailable registry is None.
+    /// from the same owners, in the same order, as `registry_entry_in_tag`. An absent tag is empty
+    /// (`getTagOrEmpty`), as is an available registry no owner holds a tag table for; an unknown or
+    /// unavailable registry is None.
     pub(super) fn registry_tag_members(
         &self,
         registry: &str,
@@ -334,26 +335,37 @@ impl Game<'_> {
             .visit_registry_entries(&registry, &mut |_| ControlFlow::Break(()))
             .ok()?;
         let tag = normalized(tag);
+        if registry == "minecraft:damage_type" && self.is_logical_server() {
+            return Some(identifiers(self.health_resources.damage.tag_members(&tag)));
+        }
         if let Some(set) = self.registry_datapacks(&registry)
             && let Some(members) = set.tag_members(&registry, &tag)
         {
-            return identifiers(members.iter().map(String::as_str));
+            return Some(identifiers(members.iter().map(String::as_str)));
         }
         if let Some(remote) = &self.remote {
-            return network_tag_members(
+            return Some(network_tag_members(
                 &remote.builtin,
                 &remote.registries,
                 &registry,
                 remote.registries.tag(&registry, &tag),
-            );
+            ));
+        }
+        if matches!(
+            registry.as_ref(),
+            "minecraft:enchantment" | "minecraft:entity_type"
+        ) {
+            return Some(self.sync_tag_members(&registry, &tag));
         }
         if registry == "minecraft:slot_source" {
             let members = self.fns.store.slot_source_tag(&tag).unwrap_or_default();
-            return identifiers(members.iter().map(String::as_str));
+            return Some(identifiers(members.iter().map(String::as_str)));
         }
         if registry == "minecraft:villager_trade" {
             let members = self.stations().trades.tags.get(tag.as_ref());
-            return identifiers(members.into_iter().flatten().map(String::as_str));
+            return Some(identifiers(
+                members.into_iter().flatten().map(String::as_str),
+            ));
         }
         let item_tags = match registry.as_ref() {
             "minecraft:block" => Some(sunrise_client::items::TagRegistry::Block),
@@ -363,14 +375,43 @@ impl Game<'_> {
         };
         if let Some(kind) = item_tags {
             let members = self.items().tag_members(kind, &tag).unwrap_or_default();
-            return identifiers(members.iter().map(String::as_str));
+            return Some(identifiers(members.iter().map(String::as_str)));
         }
-        let sync = self.registry_sync()?;
+        if let Some(members) = self
+            .res
+            .behaviours()
+            .live_features()
+            .and_then(|features| features.registry_tag_members(&registry, &tag))
+        {
+            return Some(identifiers(members.iter().map(String::as_str)));
+        }
+        if let Some(members) = self
+            .registry_generator_data()
+            .and_then(|data| data.registry_tag_members(&registry, &tag))
+        {
+            return Some(identifiers(members.iter().map(String::as_str)));
+        }
+        if let Some(tables) = &self.world_tables
+            && let Some(kind) = registry.strip_prefix("minecraft:")
+            && let Some(tags) = tables.pack_tags.get(kind)
+        {
+            let members = tags.get(tag.as_ref());
+            return Some(identifiers(
+                members.into_iter().flatten().map(String::as_str),
+            ));
+        }
+        Some(self.sync_tag_members(&registry, &tag))
+    }
+
+    fn sync_tag_members(&self, registry: &str, tag: &str) -> Vec<Identifier> {
+        let Some(sync) = self.registry_sync() else {
+            return Vec::new();
+        };
         network_tag_members(
             &sync.builtin,
             &sync.dynamic,
-            &registry,
-            sync_tag_ids(&sync.tags, &registry, &tag),
+            registry,
+            sync_tag_ids(&sync.tags, registry, tag),
         )
     }
 
@@ -408,6 +449,22 @@ fn network_id(builtin: &Builtin, dynamic: &Dynamic, registry: &str, id: &str) ->
                 .flatten()
         })
 }
+fn network_name<'a>(
+    builtin: &'a Builtin,
+    dynamic: &'a Dynamic,
+    registry: &str,
+    id: i32,
+) -> Option<&'a str> {
+    builtin
+        .get(registry)
+        .and_then(|entries| entries.name(id))
+        .or_else(|| dynamic.name(registry, id))
+        .or_else(|| {
+            (dynamic.custom_components && registry == "minecraft:data_component_type")
+                .then(|| sunrise_protocol::item::custom::name(id))
+                .flatten()
+        })
+}
 fn visit_network_entries(
     builtin: &Builtin,
     dynamic: &Dynamic,
@@ -441,33 +498,26 @@ fn visit_network_entries(
         .try_for_each(visit))
 }
 
-fn identifiers<'a>(entries: impl IntoIterator<Item = &'a str>) -> Option<Vec<Identifier>> {
-    Some(
-        entries
-            .into_iter()
-            .filter_map(|name| Identifier::parse(name).ok())
-            .collect(),
-    )
+fn identifiers<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<Identifier> {
+    entries
+        .into_iter()
+        .filter_map(|name| Identifier::parse(name).ok())
+        .collect()
 }
 
 /// A tag's members from a network tag table, in the order the table lists them (the order
-/// `TagNetworkSerialization` sent). An absent tag is empty; a registry neither table holds is None.
+/// `TagNetworkSerialization` sent). An absent tag is empty.
 fn network_tag_members(
     builtin: &Builtin,
     dynamic: &Dynamic,
     registry: &str,
     ids: Option<&[i32]>,
-) -> Option<Vec<Identifier>> {
-    if !builtin.registries.contains_key(registry) && !dynamic.registries.contains_key(registry) {
-        return None;
-    }
-    let name = |id: i32| {
-        builtin
-            .get(registry)
-            .and_then(|entries| entries.name(id))
-            .or_else(|| dynamic.name(registry, id))
-    };
-    identifiers(ids.into_iter().flatten().filter_map(|id| name(*id)))
+) -> Vec<Identifier> {
+    identifiers(
+        ids.into_iter()
+            .flatten()
+            .filter_map(|id| network_name(builtin, dynamic, registry, *id)),
+    )
 }
 
 /// One tag's ids in a server's `UpdateTags`, in the order it lists them.
@@ -573,8 +623,8 @@ mod tag_member_tests {
         }
     }
 
-    fn names(members: Option<Vec<sunrise_core::identifier::Identifier>>) -> Option<Vec<String>> {
-        members.map(|members| members.iter().map(ToString::to_string).collect())
+    fn names(members: Vec<sunrise_core::identifier::Identifier>) -> Vec<String> {
+        members.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -619,16 +669,14 @@ mod tag_member_tests {
                 ENCHANTMENT,
                 ids
             )),
-            Some(
-                ["minecraft:e", "minecraft:d", "minecraft:b", "minecraft:a"]
-                    .map(String::from)
-                    .to_vec()
-            )
+            ["minecraft:e", "minecraft:d", "minecraft:b", "minecraft:a"]
+                .map(String::from)
+                .to_vec()
         );
     }
 
     #[test]
-    fn an_absent_tag_is_empty_and_an_unknown_registry_is_none() {
+    fn an_absent_tag_is_empty() {
         let dynamic = enchantments();
         let tags = UpdateTags { registries: vec![] };
         let absent = sync_tag_ids(&tags, ENCHANTMENT, "minecraft:missing");
@@ -639,11 +687,7 @@ mod tag_member_tests {
                 ENCHANTMENT,
                 absent
             )),
-            Some(vec![])
-        );
-        assert_eq!(
-            network_tag_members(&Builtin::default(), &dynamic, "test:nothing", None),
-            None
+            Vec::<String>::new()
         );
     }
 }
