@@ -1903,6 +1903,7 @@ fn additive_particles_brighten_when_overlapping_without_writing_depth() {
         0.0,
         [SIZE; 2],
         &[255; 16 * 16 * 4],
+        0.0,
     )
     .expect("software Vulkan frame");
     let shader = frame
