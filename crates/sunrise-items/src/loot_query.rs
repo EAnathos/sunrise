@@ -144,6 +144,44 @@ impl<R: RandomSource> LootContext<'_, R> {
 }
 
 impl ItemStack {
+    /// A live item as a loot stack: ordinary enchantments and the complete saved
+    /// component patch, including removals. The TOOL getter resolves its prototype.
+    pub fn to_loot(&self) -> sunrise_world::loot::LootStack {
+        let stack = self;
+        let components = match crate::item_data::component_snapshot(stack) {
+            Some(sunrise_core::nbt::Tag::Compound(patch)) => patch
+                .into_iter()
+                .map(|(id, value)| {
+                    let id = id.to_string_lossy();
+                    if let Some(base) = id.strip_prefix('!') {
+                        (base.to_owned(), None)
+                    } else {
+                        (id, Some(value))
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        sunrise_world::loot::LootStack {
+            item: stack.item.to_string(),
+            count: stack.count as i32,
+            damage: stack.damage as i32,
+            enchantments: stack
+                .data()
+                .map(|data| data.enchantments.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|(e, l)| (e.to_string(), *l as i32))
+                .collect(),
+            potion: None,
+            map: false,
+            exploration: None,
+            ominous_amplifier: None,
+            stew_effects: Vec::new(),
+            names: Vec::new(),
+            components,
+        }
+    }
     /// Convert loot facts using the same component write path as native loot functions.
     /// Caller consumption: signed empty counts become zero without removing their list position.
     pub fn from_loot(value: &sunrise_world::loot::LootStack) -> Self {

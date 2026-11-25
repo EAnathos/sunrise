@@ -178,6 +178,23 @@ impl Types {
         .entry(value, false, path)
     }
 
+    /// Decode one inline loot condition or function field of another record (a villager
+    /// trade's `merchant_predicate` and `given_item_modifier`): an inline node, a list of
+    /// them, or a reference by id. `context_set` is the loot context type the field runs in.
+    pub fn validate_field(
+        &self,
+        value: &Value,
+        function: bool,
+        predicates: &HashMap<String, Value>,
+        modifiers: &HashMap<String, Value>,
+        context_set: &str,
+        path: &str,
+    ) -> io::Result<()> {
+        let mut walker = Walker::new(self, Tables::Map(HashMap::new()), predicates, modifiers);
+        walker.allowed = parameters::allowed(&Value::String(context_set.to_owned()));
+        walker.entry(value, function, path)
+    }
+
     /// Validate and decode raw tables, predicates and modifiers without retaining bindings.
     pub fn validate<'a>(
         &self,

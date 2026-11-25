@@ -85,6 +85,7 @@ impl LootData {
             open_water: None,
             entity,
             enchanted_level: None,
+            additional_cost_allowed: false,
         };
         let items = c.roll_root(Some(table), json);
         *random = c.random;

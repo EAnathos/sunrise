@@ -278,7 +278,7 @@ impl Game<'_> {
                         .zip(sunrise_world::loot::EQUIPMENT_SLOTS)
                         .filter_map(|(slot, name)| {
                             let stack = self.equipment_stack_for(target, slot)?;
-                            Some((name.to_owned(), super::creatures::to_loot(&stack.project())))
+                            Some((name.to_owned(), stack.project().to_loot()))
                         })
                         .collect();
                 }

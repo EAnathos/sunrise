@@ -682,6 +682,7 @@ impl Game<'_> {
                 banner_tags,
             ),
             (&sources, &recipes),
+            (&providers, &loot),
         )?;
         self.prepare_professions(root, &items, &overlay, &mut stations)?;
         // Use the same candidate's IDs and bound tags for data map targets.

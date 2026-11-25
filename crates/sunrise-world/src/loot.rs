@@ -323,6 +323,8 @@ pub struct LootEntity {
     pub frog_variant: Option<String>,
     /// A chicken's variant id (`minecraft:warm`).
     pub chicken_variant: Option<String>,
+    /// A villager's type id (`minecraft:plains`), its `villager/variant` component.
+    pub villager_variant: Option<String>,
     /// A charged creeper (`Creeper.isPowered`).
     pub powered: bool,
     /// Worn and held items by `EquipmentSlot` name (mainhand, offhand,
@@ -975,6 +977,7 @@ impl LootData {
             "fluid",
             "enchantment",
             "instrument",
+            "potion",
             "entity_type",
             "predicate",
             "item_modifier",
@@ -1145,6 +1148,7 @@ impl LootData {
             open_water: None,
             entity: Some(damage_params),
             enchanted_level: None,
+            additional_cost_allowed: false,
         };
         let mut chance = chance;
         c.equipment_drops(&params.this, "victim", &mut chance);
@@ -1246,6 +1250,7 @@ impl LootData {
             open_water: None,
             entity: Some(params.into()),
             enchanted_level,
+            additional_cost_allowed: false,
         };
         let items = c.roll_root(Some(table), json);
         *random = c.random;
@@ -1280,10 +1285,46 @@ impl LootData {
             open_water: None,
             entity: facts,
             enchanted_level: None,
+            additional_cost_allowed: false,
         };
         let holds = c.condition(condition);
         *random = c.random;
         holds
+    }
+    /// `LootItemFunction.apply` of a villager trade's `given_item_modifier` (one function,
+    /// a list of them or an `item_modifier` reference), each with its own conditions, in a
+    /// `villager_trade` context: `merchant` is `this_entity`, `place` holds the origin, and
+    /// `ADDITIONAL_COST_COMPONENT_ALLOWED` is present. `random` is advanced by the draws.
+    pub fn apply_trade_item_modifier<R: RandomSource + Clone>(
+        &self,
+        modifier: &Value,
+        stack: LootStack,
+        merchant: &LootEntity,
+        place: LootPlace,
+        random: &mut R,
+    ) -> LootStack {
+        let mut c = Context {
+            query: query::current_query(),
+            place: Some(Arc::new(place)),
+            data: self,
+            local_bindings: None,
+            random: random.clone(),
+            biome: None,
+            visited: Vec::new(),
+            luck: 0.0,
+            open_water: None,
+            entity: Some(EntityFacts {
+                this: merchant,
+                damage: None,
+                player: None,
+                attacker: None,
+            }),
+            enchanted_level: None,
+            additional_cost_allowed: true,
+        };
+        let stack = c.modify(modifier, stack);
+        *random = c.random;
+        stack
     }
     /// LootTable.getRandomItems with an empty context (a trial spawner's
     /// reward): the stacks after the stack splitter. `random` is the table's
@@ -1428,6 +1469,9 @@ struct Context<'a, R> {
     entity: Option<EntityFacts<'a>>,
     /// Asked for a death's enchantment levels; None for every other roll.
     enchanted_level: Option<&'a mut EnchantedLevel<'a, R>>,
+    /// `LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED`, which only a villager trade's
+    /// context has: `include_additional_cost_component` writes the component then.
+    additional_cost_allowed: bool,
 }
 /// A range predicate written as `{min?, max?}`, not as a single provider.
 /// `TimeCheck.test`'s ticks: the named clock's total in `place`'s level, modulo the condition's
@@ -1852,9 +1896,25 @@ impl<R: RandomSource> Context<'_, R> {
                     let e = &data.enchantments[options[pick]];
                     let level = next_int(&mut self.random, 1, e.max_level);
                     if book {
-                        stack.item = "minecraft:enchanted_book".into();
+                        // `new ItemStack(Items.ENCHANTED_BOOK)`.
+                        stack = LootStack::new("minecraft:enchanted_book");
                     }
                     enchant(&mut stack, &e.name, level);
+                    if f["include_additional_cost_component"].as_bool() == Some(true)
+                        && self.additional_cost_allowed
+                    {
+                        let cost = 2i32
+                            .wrapping_add(
+                                self.random
+                                    .next_int_bound(level.wrapping_mul(10).wrapping_add(5))
+                                    .unwrap_or(0),
+                            )
+                            .wrapping_add(level.wrapping_mul(3));
+                        stack.components.push((
+                            "minecraft:additional_trade_cost".to_owned(),
+                            Some(Tag::Int(cost)),
+                        ));
+                    }
                 }
             }
             "minecraft:enchant_with_levels" => {
@@ -1874,13 +1934,74 @@ impl<R: RandomSource> Context<'_, R> {
                 for (i, level) in chosen {
                     enchant(&mut stack, &data.enchantments[i].name, level);
                 }
+                if f["include_additional_cost_component"].as_bool() == Some(true)
+                    && self.additional_cost_allowed
+                    && !stack.is_empty()
+                    && cost > 0
+                {
+                    stack.components.push((
+                        "minecraft:additional_trade_cost".to_owned(),
+                        Some(Tag::Int(cost)),
+                    ));
+                }
             }
             "minecraft:set_enchantments" => {
                 if let Some(map) = f["enchantments"].as_object() {
-                    set_enchantments(&mut stack, map, |value| self.int(value));
+                    set_enchantments(&mut stack, map, f["add"].as_bool() == Some(true), |value| {
+                        self.int(value)
+                    });
                 }
             }
             "minecraft:set_potion" => stack.potion = f["id"].as_str().map(str::to_owned),
+            // SetRandomPotionFunction: one of the options, drawn with `getRandomElement`.
+            "minecraft:set_random_potion" => {
+                let options = data.holder_set("potion", &f["options"]);
+                if !options.is_empty() {
+                    let pick = self
+                        .random
+                        .next_int_bound(options.len() as i32)
+                        .unwrap_or(0) as usize;
+                    stack.potion = Some(options[pick].clone());
+                }
+            }
+            // SetRandomDyesFunction: `DyedItemColor.applyDyes` on one copy of the stack, over
+            // its `dyed_color` (the item's default when the stack has no patch for it).
+            "minecraft:set_random_dyes" => {
+                let rolls = self.int(&f["number_of_dyes"]);
+                if rolls > 0 {
+                    let id = "minecraft:dyed_color";
+                    let current = match stack
+                        .components
+                        .iter()
+                        .rev()
+                        .find(|(key, _)| key == id || key == "!minecraft:dyed_color")
+                    {
+                        Some((key, Some(Tag::Int(rgb)))) if key == id => Some(*rgb),
+                        Some(_) => None,
+                        None => match data
+                            .component_defaults
+                            .get(&stack.item)
+                            .and_then(|prototype| prototype.get(&id.into()))
+                        {
+                            Some(Tag::Int(rgb)) => Some(*rgb),
+                            _ => None,
+                        },
+                    };
+                    stack.count = 1;
+                    stack
+                        .components
+                        .retain(|(key, _)| key != id && key != "!minecraft:dyed_color");
+                    stack.components.push((
+                        id.to_owned(),
+                        // `Util.getRandom(DyeColor.VALUES, random)`, one draw per roll.
+                        Some(Tag::Int(crate::dyed_color::apply_dyes(
+                            current,
+                            (0..rolls)
+                                .map(|_| self.random.next_int_bound(16).unwrap_or(0) as usize),
+                        ))),
+                    ));
+                }
+            }
             "minecraft:set_stew_effect" => {
                 let effects = f["effects"].as_array().cloned().unwrap_or_default();
                 if stack.item == "minecraft:suspicious_stew" && !effects.is_empty() {
@@ -1965,7 +2086,11 @@ impl<R: RandomSource> Context<'_, R> {
             // (it drops the map when nothing is found, as the filtered
             // map_id check after it would).
             "minecraft:exploration_map" => {
-                stack.map = self.biome.is_some();
+                stack.map = self.biome.is_some()
+                    || self
+                        .place
+                        .as_deref()
+                        .is_some_and(|place| place.origin.is_some());
                 if stack.map {
                     stack.exploration = Some(Box::new(ExplorationMap::from_json(f)));
                 }
@@ -2514,13 +2639,22 @@ struct Choice<'v> {
 fn set_enchantments(
     stack: &mut LootStack,
     map: &serde_json::Map<String, serde_json::Value>,
+    add: bool,
     mut level: impl FnMut(&serde_json::Value) -> i32,
 ) {
     if stack.item == "minecraft:book" {
         stack.item = "minecraft:enchanted_book".into();
     }
     for (name, value) in map {
-        enchant(stack, name, level(value).max(0));
+        let base = match stack.enchantments.iter().find(|(n, _)| n == name) {
+            Some((_, current)) if add => *current,
+            _ => 0,
+        };
+        // `ItemEnchantments.Mutable.set` drops an enchantment set to level 0.
+        match base.wrapping_add(level(value)).clamp(0, 255) {
+            0 => stack.enchantments.retain(|(n, _)| n != name),
+            total => enchant(stack, name, total),
+        }
     }
 }
 
@@ -2663,7 +2797,7 @@ mod namespace_tests {
         stack.enchantments.push(("minecraft:sharpness".into(), 1));
         stack.enchantments.push(("minecraft:mending".into(), 1));
         let map = serde_json::json!({"minecraft:sharpness": 2, "minecraft:unbreaking": 3});
-        set_enchantments(&mut stack, map.as_object().unwrap(), |value| {
+        set_enchantments(&mut stack, map.as_object().unwrap(), false, |value| {
             value.as_i64().unwrap_or(0) as i32
         });
         assert_eq!(&*stack.item, "minecraft:enchanted_book");
@@ -2674,6 +2808,21 @@ mod namespace_tests {
                 ("minecraft:mending".to_owned(), 1),
                 ("minecraft:unbreaking".to_owned(), 3),
             ]
+        );
+    }
+
+    #[test]
+    fn set_enchantments_adds_clamps_and_drops_a_level_of_zero() {
+        let mut stack = LootStack::new("minecraft:diamond_sword");
+        stack.enchantments.push(("minecraft:sharpness".into(), 250));
+        stack.enchantments.push(("minecraft:mending".into(), 1));
+        let map = serde_json::json!({"minecraft:sharpness": 20, "minecraft:mending": -1});
+        set_enchantments(&mut stack, map.as_object().unwrap(), true, |value| {
+            value.as_i64().unwrap_or(0) as i32
+        });
+        assert_eq!(
+            stack.enchantments,
+            [("minecraft:sharpness".to_owned(), 255)]
         );
     }
 
@@ -4148,8 +4297,28 @@ impl LootData {
                 "minecraft:chicken/variant" => {
                     e.chicken_variant.is_some() && want.as_str() == e.chicken_variant.as_deref()
                 }
+                "minecraft:villager/variant" => {
+                    e.villager_variant.is_some() && want.as_str() == e.villager_variant.as_deref()
+                }
                 _ => false,
             }),
+            // `DataComponentMatchers.partial`: `VillagerTypePredicate` holds when the villager's
+            // type is in its holder set.
+            "minecraft:predicates" => {
+                v.as_object()
+                    .into_iter()
+                    .flatten()
+                    .all(|(name, want)| match name.as_str() {
+                        "minecraft:villager/variant" => {
+                            e.villager_variant.as_deref().is_some_and(|variant| {
+                                data.holder_set("villager_type", want)
+                                    .iter()
+                                    .any(|id| id == variant)
+                            })
+                        }
+                        _ => false,
+                    })
+            }
             "minecraft:type_specific/sheep" => e
                 .sheep
                 .as_ref()

@@ -36,28 +36,52 @@ pub fn matches(
             return false;
         }
     }
+    // `ItemDamagePredicate`-style presence checks: the component is set in the stack's patch.
+    if predicates.get("minecraft:dyed_color").is_some()
+        && !stack
+            .components()
+            .iter()
+            .rev()
+            .find(|(id, _)| id == "minecraft:dyed_color")
+            .is_some_and(|(_, value)| value.is_some())
+    {
+        return false;
+    }
+    // A book keeps its enchantments as stored ones.
+    let stored = stack.item_id() == "minecraft:enchanted_book";
     let enchantments = stack.enchantments();
-    predicates["minecraft:enchantments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .all(|entry| {
-            if entry["enchantments"].is_null() {
-                enchantments
-                    .iter()
-                    .any(|(_, level)| int_bounds(&entry["levels"], *level))
-            } else {
-                enchantments.iter().any(|(id, _)| {
-                    let level = enchantments
-                        .iter()
-                        .find(|(name, _)| name == id)
-                        .map_or(0, |(_, level)| *level);
-                    level != 0
-                        && in_set("enchantment", &entry["enchantments"], id, &contains_tag)
-                        && int_bounds(&entry["levels"], level)
-                })
-            }
-        })
+    let none: &[(String, i32)] = &[];
+    holds_all(
+        &predicates["minecraft:enchantments"],
+        enchantments,
+        &contains_tag,
+    ) && holds_all(
+        &predicates["minecraft:stored_enchantments"],
+        if stored { enchantments } else { none },
+        &contains_tag,
+    )
+}
+
+/// `EnchantmentsPredicate.matches`: every entry has an enchantment of `enchantments` in its set
+/// and level range (an entry naming no set takes any enchantment).
+fn holds_all(
+    entries: &Value,
+    enchantments: &[(String, i32)],
+    contains_tag: &impl Fn(&str, &str, &str) -> bool,
+) -> bool {
+    entries.as_array().into_iter().flatten().all(|entry| {
+        if entry["enchantments"].is_null() {
+            enchantments
+                .iter()
+                .any(|(_, level)| int_bounds(&entry["levels"], *level))
+        } else {
+            enchantments.iter().any(|(id, level)| {
+                *level != 0
+                    && in_set("enchantment", &entry["enchantments"], id, contains_tag)
+                    && int_bounds(&entry["levels"], *level)
+            })
+        }
+    })
 }
 
 fn in_set(

@@ -1,4 +1,4 @@
-use super::{Game, to_loot};
+use super::Game;
 
 impl Game<'_> {
     /// The killing player as a loot entity: their worn and held items, read
@@ -25,7 +25,7 @@ impl Game<'_> {
             ];
             for (slot, stack) in slots {
                 if let Some(stack) = stack {
-                    e.equipment.push((slot.into(), to_loot(stack)));
+                    e.equipment.push((slot.into(), stack.to_loot()));
                 }
             }
             if capture_nbt {

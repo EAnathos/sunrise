@@ -58,6 +58,10 @@ pub(super) fn load_world_rest(
         let recipes = startup::time("rest.recipes", || {
             Recipes::from_resolved(root, &items, overlay, &sources)
         })?;
+        let trade_providers =
+            Providers::load_with(root, overlay).map_err(|error| error.to_string())?;
+        let trade_loot =
+            sunrise_world::loot::LootData::load(root, overlay, resources.item_defaults())?;
         let stations = startup::time("rest.stations", || {
             sunrise_client::stations::StationData::from_sources(
                 root,
@@ -65,6 +69,7 @@ pub(super) fn load_world_rest(
                 overlay,
                 sunrise_client::banner::Banners::load(root, resources.item_defaults()),
                 (&sources, &recipes),
+                (&trade_providers, &trade_loot),
             )
         })?;
         Ok((items, recipes, stations))

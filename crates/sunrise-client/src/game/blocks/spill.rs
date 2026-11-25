@@ -2714,7 +2714,7 @@ mod tests {
             damage,
             extra,
         };
-        let snapshot = crate::game::creatures::to_loot(&tool);
+        let snapshot = tool.to_loot();
         assert!(snapshot.enchantments.is_empty());
         let prototype = [
             (

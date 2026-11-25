@@ -13,11 +13,12 @@ use sunrise_client::{
     merchant::{
         self, Event, ItemCost, MerchantOffer, Session, TradeContext, TradeEnv, Trader, Trades,
     },
+    providers::Providers,
     random_sequences::RandomSequences,
 };
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::{LegacyRandom, RandomSource};
-use sunrise_world::loot::PackOverlay;
+use sunrise_world::loot::{LootData, PackOverlay};
 
 const PLAYER: [i32; 4] = [0, 0x1234, 0, 0x5678];
 
@@ -100,7 +101,8 @@ fn stack(s: Option<&ItemStack>, items: &Items) -> String {
 
 struct World<'a> {
     items: &'a Items,
-    enchantments: &'a Enchantments,
+    providers: &'a Providers,
+    loot: &'a LootData,
     trades: &'a Trades,
     sequences: RandomSequences,
     seed: i64,
@@ -122,19 +124,13 @@ impl World<'_> {
         &mut self,
         offers: &mut Vec<MerchantOffer>,
         set: &str,
-        variant: &str,
+        variant: Option<&str>,
         origin: [f64; 3],
     ) {
         let Some(sequence) = self.trades.sequence(set) else {
             return;
         };
-        let ctx = TradeContext {
-            items: self.items,
-            enchantments: self.enchantments,
-            variant,
-            origin,
-            maps: None,
-        };
+        let ctx = TradeContext::new(self.items, self.providers, self.loot, variant, origin, None);
         let random = self.sequences.get(&sequence, self.seed);
         offers.extend(self.trades.offers_from_set(&ctx, set, random));
     }
@@ -145,7 +141,7 @@ impl World<'_> {
                 self.add_set(
                     &mut offers,
                     &format!("minecraft:wandering_trader/{set}"),
-                    "minecraft:plains",
+                    None,
                     origin,
                 );
             }
@@ -166,7 +162,7 @@ impl World<'_> {
         for level in 1..=max {
             let set = self.trades.set_for(&profession, level);
             if self.trades.sets.contains_key(&set) {
-                self.add_set(&mut offers, &set, &variant, origin);
+                self.add_set(&mut offers, &set, Some(&variant), origin);
             }
         }
         Merchant {
@@ -244,7 +240,9 @@ pub fn main() -> sunrise_client::Result<()> {
     let items = Items::catalog(root, &PackOverlay::NONE, &defaults)?;
     let enchantments = Enchantments::load(root, &defaults)?;
     let names = sunrise_client::creative::Names::default();
-    let trades = Trades::load(root, &PackOverlay::NONE)?;
+    let providers = Providers::load(root);
+    let loot = LootData::load(root, &PackOverlay::NONE, &defaults)?;
+    let trades = Trades::load(root, &PackOverlay::NONE, &items, &providers, &loot)?;
     let recipes = sunrise_client::crafting::Recipes::load(
         root,
         &items,
@@ -269,7 +267,8 @@ pub fn main() -> sunrise_client::Result<()> {
         .collect();
     let mut world = World {
         items: &items,
-        enchantments: &enchantments,
+        providers: &providers,
+        loot: &loot,
         trades: &trades,
         sequences: RandomSequences::default(),
         seed: 0,
@@ -419,7 +418,8 @@ pub fn main() -> sunrise_client::Result<()> {
             "trade" => {
                 let env_trade = TradeEnv {
                     trades: &trades,
-                    enchantments: &enchantments,
+                    providers: &providers,
+                    loot: Some(&loot),
                     maps: None,
                 };
                 let env = Env {

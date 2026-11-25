@@ -759,7 +759,7 @@ impl Game<'_> {
             let params = hook_params(luck, Some(self.killer_loot_entity(None)));
             let caller = self.caller_loot(
                 Some([hook.position.x, hook.position.y, hook.position.z]),
-                Some(super::creatures::to_loot(rod)),
+                Some(rod.to_loot()),
             );
             let items = caller.with(|| {
                 fishing_loot(

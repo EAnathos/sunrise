@@ -217,9 +217,13 @@ impl Game<'_> {
     fn offers_from_set(
         &mut self,
         set: &str,
-        variant: &str,
+        variant: Option<&str>,
         origin: [f64; 3],
     ) -> Vec<MerchantOffer> {
+        // A client rolls no loot: it never makes offers.
+        let Some(loot) = self.server_loot.get() else {
+            return Vec::new();
+        };
         let Some(sequence) = self.stations().trades.sequence(set) else {
             return Vec::new();
         };
@@ -233,13 +237,14 @@ impl Game<'_> {
             made: Default::default(),
             next_id: std::cell::Cell::new(next_map),
         };
-        let ctx = TradeContext {
-            items: self.items(),
-            enchantments: &self.stations().enchantments,
+        let ctx = TradeContext::new(
+            self.items(),
+            self.active_providers(),
+            &loot,
             variant,
             origin,
-            maps: Some(&maps),
-        };
+            Some(&maps),
+        );
         let offers = self
             .stations()
             .trades
@@ -279,7 +284,7 @@ impl Game<'_> {
                 for set in ["buying", "uncommon", "common"] {
                     v.extend(self.offers_from_set(
                         &format!("minecraft:wandering_trader/{set}"),
-                        &variant,
+                        None,
                         origin,
                     ));
                 }
@@ -289,7 +294,7 @@ impl Game<'_> {
                 let level = m.extra.villager_level.max(1);
                 let set = self.stations().trades.set_for(&profession, level);
                 if self.stations().trades.sets.contains_key(&set) {
-                    self.offers_from_set(&set, &variant, origin)
+                    self.offers_from_set(&set, Some(&variant), origin)
                 } else {
                     Vec::new()
                 }
@@ -450,7 +455,7 @@ impl Game<'_> {
         let mut offers = Vec::new();
         for l in 1..=level {
             let set = self.stations().trades.set_for(&profession, l);
-            offers.extend(self.offers_from_set(&set, &variant, origin));
+            offers.extend(self.offers_from_set(&set, Some(&variant), origin));
         }
         let mut session = merchant::Session::new(offers, true);
         session.profession = profession;

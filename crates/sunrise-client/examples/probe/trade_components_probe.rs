@@ -1,41 +1,43 @@
 //! Headless trade costs/modifiers: no game, window or server is started.
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, path::Path};
+use std::{fs, path::Path};
 use sunrise_client::{
-    enchant::Enchantments,
     items::{ItemStack, Items},
-    merchant::{TradeContext, Trades},
+    merchant::{Registries, TradeContext, VillagerTrade},
+    providers::Providers,
 };
 use sunrise_core::random::{LegacyRandom, RandomSource};
-use sunrise_world::loot::PackOverlay;
+use sunrise_world::loot::{LootData, PackOverlay};
 
 pub fn main() -> sunrise_client::Result<()> {
     let args: Vec<_> = crate::args().collect();
     let root = Path::new(&args[1]);
     let defaults = sunrise_world::item_defaults::read(root)?;
     let items = Items::catalog(root, &PackOverlay::NONE, &defaults)?;
-    let enchantments = Enchantments::load(root, &defaults)?;
-    let trades = Trades {
-        professions: std::sync::Arc::new(
-            sunrise_client::mobs::villager::ResolvedProfessions::vanilla(),
-        ),
-        trades: Default::default(),
-        tags: HashMap::new(),
-        sets: Default::default(),
-        potion_tags: HashMap::new(),
-    };
-    let ctx = TradeContext {
+    let providers = Providers::load(root);
+    let loot = LootData::load(root, &PackOverlay::NONE, &defaults)?;
+    let registries = Registries {
         items: &items,
-        enchantments: &enchantments,
-        variant: "minecraft:plains",
-        origin: [0.0; 3],
-        maps: None,
+        providers: &providers,
+        types: sunrise_world::loot::types::Types::capture(),
+        predicates: loot.predicates(),
+        modifiers: loot.modifiers(),
     };
+    let ctx = TradeContext::new(
+        &items,
+        &providers,
+        &loot,
+        Some("minecraft:plains"),
+        [0.0; 3],
+        None,
+    );
     let mut output = String::new();
     for line in fs::read_to_string(&args[2])?.lines() {
         let v: Value = serde_json::from_str(line)?;
         let mut random = LegacyRandom::new(v["seed"].as_i64().unwrap());
-        let o = trades.offer_from(&ctx, &v["trade"], &mut random);
+        let o = VillagerTrade::parse(&registries, &v["trade"])
+            .map_err(std::io::Error::other)?
+            .offer(&ctx, &mut random);
         let result = if let Some(o) = o {
             let mut levels = o.result.crafting_enchantments().to_vec();
             levels.sort_by(|a, b| a.0.cmp(&b.0));

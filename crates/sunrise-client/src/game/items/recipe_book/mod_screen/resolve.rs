@@ -148,7 +148,7 @@ fn dye_stack(target: &ItemStack, dye: usize) -> ItemStack {
     let mut stack = target.clone();
     stack.count = 1;
     let current = stack.data().and_then(|data| data.dyed_color);
-    stack.data_mut().dyed_color = Some(sunrise_client::crafting::apply_dyes(current, &[dye]));
+    stack.data_mut().dyed_color = Some(sunrise_client::crafting::apply_dyes(current, [dye]));
     stack
 }
 
