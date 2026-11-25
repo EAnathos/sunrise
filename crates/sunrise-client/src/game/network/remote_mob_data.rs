@@ -589,6 +589,8 @@ pub(in crate::game) mod tests {
         let species = match kind {
             "minecraft:cow" => Species::Cow,
             "minecraft:frog" => Species::Frog,
+            "minecraft:cat" => Species::Cat,
+            "minecraft:wolf" => Species::Wolf,
             "minecraft:axolotl" => Species::Axolotl,
             "minecraft:dolphin" => Species::Dolphin,
             "minecraft:cod" => Species::Cod,
@@ -1814,6 +1816,9 @@ mod frog_variant_meta_tests;
 #[cfg(test)]
 #[path = "remote_mob_data/pet_pose_meta_tests.rs"]
 mod pet_pose_meta_tests;
+#[cfg(test)]
+#[path = "remote_mob_data/pet_variant_meta_tests.rs"]
+mod pet_variant_meta_tests;
 #[cfg(test)]
 #[path = "remote_mob_data/witch_drink_meta_tests.rs"]
 mod witch_drink_meta_tests;
