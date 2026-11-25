@@ -109,8 +109,22 @@ jobs:
           E
           cat > .cross-shims/zld-mac <<'E'
           #!/bin/sh
-          args=""
-          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          # zig's linker has no -sectcreate: the game's Info.plist (packaging/macos/exe.rs) goes in as an object with that section
+          args=""; plist=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -arch) shift;;
+              -mmacosx-version-min=*|--target=*) ;;
+              -Xlinker) if [ "$2" = -sectcreate ]; then plist="$8"; shift 7; else args="$args '$1'"; fi;;
+              *) args="$args '$1'";;
+            esac; shift
+          done
+          if [ -n "$plist" ]; then
+            o=$(mktemp -d)/infoplist.o
+            printf '.section __TEXT,__info_plist\n.incbin "%s"\n' "$plist" > "$o.S"
+            zig cc -target aarch64-macos.11.0 -c "$o.S" -o "$o" || exit 1
+            args="$args '$o'"
+          fi
           eval exec zig cc -target aarch64-macos.11.0 -F"$SDKROOT/System/Library/Frameworks" -L"$SDKROOT/usr/lib" $args
           E
           sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld-mac
@@ -123,28 +137,16 @@ jobs:
           RUSTC_WRAPPER: ""
           CARGO_TARGET_DIR: /keep/cross-target-game
         run: |
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$GITHUB_WORKSPACE/.cross-shims/zld-mac"
           date +%s > /tmp/t0
-          cargo zigbuild --release --locked --target aarch64-apple-darwin \
+          cargo build --release --locked --target aarch64-apple-darwin \
             -p sunrise-official --bin sunrise-official -p sunrise-client-lib --bin sunrise-ctl \
             -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
             -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack \
             --message-format short > /tmp/game-build.log 2>&1 || echo "BUILD FAILED"
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           grep -E "^error|undefined|ld: |fatal error|unable to find" /tmp/game-build.log | sort | uniq -c | head -30 || true
-          grep -v "^ *Compiling\|^ *Fresh" /tmp/game-build.log | cut -c1-1500 | tail -40
-          if [ ! -f "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/sunrise-official" ]; then
-            # the same link through a logging wrapper, to see what the linker says
-            cat > /tmp/zld-log <<'E'
-          #!/bin/sh
-          "$SUNRISE_CC_SHIMS/zld-mac" "$@" 2> /tmp/ld.err
-          rc=$?
-          echo "zld rc=$rc" >&2; head -c 6000 /tmp/ld.err >&2
-          if [ $rc -ne 0 ]; then echo "--- verbose retry" >&2; "$SUNRISE_CC_SHIMS/zld-mac" "$@" -v 2>&1 | head -c 8000 >&2; fi
-          exit $rc
-          E
-            sed -i 's/^          //' /tmp/zld-log; chmod +x /tmp/zld-log
-            CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/tmp/zld-log cargo build --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official 2>&1 | grep -v "^ *Compiling\|warning" | cut -c1-3000 | tail -60
-          fi
+          grep -v "^ *Compiling\|^ *Fresh\|^warning" /tmp/game-build.log | cut -c1-1500 | tail -30
           B="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
           mkdir -p /keep/mac-out && for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/mac-out/ 2>/dev/null || echo "missing $f"; done
           cp -f /keep/mac-out/sunrise-official /keep/mac-out/sunrise-client 2>/dev/null || true
@@ -189,7 +191,7 @@ jobs:
           rm -rf /tmp/pkg
   sdk:
     needs: macos
-    if: false
+    if: always()
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -290,8 +292,22 @@ jobs:
           E
           cat > .cross-shims/zld-mac <<'E'
           #!/bin/sh
-          args=""
-          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          # zig's linker has no -sectcreate: the game's Info.plist (packaging/macos/exe.rs) goes in as an object with that section
+          args=""; plist=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -arch) shift;;
+              -mmacosx-version-min=*|--target=*) ;;
+              -Xlinker) if [ "$2" = -sectcreate ]; then plist="$8"; shift 7; else args="$args '$1'"; fi;;
+              *) args="$args '$1'";;
+            esac; shift
+          done
+          if [ -n "$plist" ]; then
+            o=$(mktemp -d)/infoplist.o
+            printf '.section __TEXT,__info_plist\n.incbin "%s"\n' "$plist" > "$o.S"
+            zig cc -target aarch64-macos.11.0 -c "$o.S" -o "$o" || exit 1
+            args="$args '$o'"
+          fi
           eval exec zig cc -target aarch64-macos.11.0 -F"$SDKROOT/System/Library/Frameworks" -L"$SDKROOT/usr/lib" $args
           E
           sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld-mac
@@ -311,4 +327,11 @@ jobs:
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           { grep -E 'undefined|ld: |^error|Traceback|Error' /tmp/sdk.log | sort | uniq -c | head -30; tail -8 /tmp/sdk.log | cut -c1-300; } || true
           find /keep/cross-sdk-out -name '*.dylib' 2>/dev/null | head -20 | while read f; do file "$f" | cut -c1-200; done
-          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out
+          date +%s > /tmp/t0
+          python3 tools/prebuilt_game.py pack /keep/cross-sdk-out /keep/cross-sdk-dist \
+            --stage-tool "$CARGO_TARGET_DIR/prebuilt/tools/release/sunrise-stage" > /tmp/pack.log 2>&1 || echo "pack failed"
+          echo "pack elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          tail -15 /tmp/pack.log | cut -c1-400
+          ls -l /keep/cross-sdk-dist 2>/dev/null | awk '{print $5, $9}'
+          mkdir -p /tmp/tool && tar -C /tmp/tool -xf /keep/cross-sdk-dist/tool-aarch64-apple-darwin.tar.xz 2>/dev/null && file /tmp/tool/cargo-sunrise-mod
+          du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out /keep/cross-sdk-dist
