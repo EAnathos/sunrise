@@ -51,6 +51,33 @@ fn id(value: &str) -> mod_api::Identifier {
     mod_api::Identifier::parse(value).unwrap()
 }
 
+/// `KeysHost::registry_tag_members` with the identifiers as text.
+fn tag_members(host: &dyn mod_api::Host, registry: &str, tag: &str) -> Option<Vec<String>> {
+    host.registry_tag_members(registry, tag)
+        .map(|members| members.iter().map(ToString::to_string).collect())
+}
+
+fn strings(values: &[&str]) -> Option<Vec<String>> {
+    Some(values.iter().map(|value| (*value).to_owned()).collect())
+}
+
+/// The prepared vanilla worldgen data as a published decoded owner (as the worldgen test does).
+fn publish_vanilla_worldgen(game: &mut super::Game<'_>) {
+    use sunrise_world::worldgen::{
+        generator::GeneratorData, live::LiveFeatures, overrides::WorldgenOverrides,
+    };
+    let data = GeneratorData::load_with(
+        &game.options.resources.join("worldgen"),
+        game.pack.assets.registry,
+        &WorldgenOverrides::default(),
+    )
+    .unwrap();
+    game.res
+        .behaviours()
+        .set_live_features(Arc::new(LiveFeatures::new(&data).unwrap().unwrap()));
+    game.end.set_locator(None);
+}
+
 fn registry_lists(host: &dyn mod_api::Host, registry: &str, expected: &str) -> bool {
     host.visit_registry_entries(registry, &mut |id| {
         if id == expected {
@@ -290,6 +317,15 @@ fn generic_entries_follow_real_server_tables_and_atomic_reload() {
                     host(game).registry_entry_in_tag(&held, "registry_entry_test:hot"),
                     Some(true)
                 );
+                assert_eq!(
+                    tag_members(
+                        host(game),
+                        "registry_entry_test:spell",
+                        "registry_entry_test:hot"
+                    ),
+                    strings(&["registry_entry_test:fire"]),
+                    "a mod datapack registry's tag"
+                );
                 assert!(
                     host(game)
                         .registry_entry("registry_entry_test:secret", "registry_entry_test:shadow")
@@ -333,6 +369,15 @@ fn generic_entries_follow_real_server_tables_and_atomic_reload() {
                 assert_eq!(
                     host(game).registry_entry_in_tag(&ice, "registry_entry_test:hot"),
                     Some(true)
+                );
+                assert_eq!(
+                    tag_members(
+                        host(game),
+                        "registry_entry_test:spell",
+                        "registry_entry_test:hot"
+                    ),
+                    strings(&["addon:ice"]),
+                    "the reloaded tag replaces the old members"
                 );
                 assert_eq!(
                     {
@@ -441,6 +486,12 @@ fn generic_client_entries_use_only_builtin_synced_and_negotiated_tables() {
                     host(game).registry_entry_in_tag(&step, "minecraft:vibrations"),
                     Some(true)
                 );
+                assert!(
+                    tag_members(host(game), "minecraft:game_event", "minecraft:vibrations")
+                        .unwrap()
+                        .contains(&"minecraft:step".to_owned()),
+                    "the client's synced tag table"
+                );
                 let fall = host(game)
                     .registry_entry("minecraft:damage_type", "minecraft:fall")
                     .unwrap();
@@ -517,6 +568,11 @@ fn generic_client_entries_use_only_builtin_synced_and_negotiated_tables() {
                     Some(true)
                 );
                 assert_eq!(
+                    tag_members(host(game), "registry_entry_test:spell", "addon:hot"),
+                    strings(&["addon:remote"]),
+                    "the received mod datapack registry's tag"
+                );
+                assert_eq!(
                     host(game)
                         .visit_registry_entries("registry_entry_test:secret", &mut |_| panic!(
                             "unavailable registry visited"
@@ -576,8 +632,18 @@ fn generic_client_entries_use_only_builtin_synced_and_negotiated_tables() {
                     h.registry_entry_in_tag(&step, "minecraft:vibrations"),
                     Some(false)
                 );
+                assert_eq!(
+                    tag_members(h, "minecraft:game_event", "minecraft:vibrations"),
+                    strings(&[]),
+                    "a tag the replaced client table lacks is empty"
+                );
                 game.remote.as_mut().unwrap().datapacks = Default::default();
                 assert_eq!(host(game).registry_entry_in_tag(&remote, "addon:hot"), None);
+                assert_eq!(
+                    tag_members(host(game), "registry_entry_test:spell", "addon:hot"),
+                    None,
+                    "the registry is unavailable without the received set"
+                );
             });
         },
     );
@@ -790,5 +856,160 @@ fn generic_worldgen_entries_use_published_decoded_owner_without_terrain_locator(
             host(game).registry_entry_in_tag(&replacement_entry, "registry_entry_test:missing"),
             Some(false)
         );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn tag_members_of_damage_type_follow_tag_file_order_with_nested_tags_expanded() {
+    let _publication = sunrise_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    with_game(|game| {
+        game.load_world(request(scratch.path())).unwrap();
+        // data/minecraft/tags/damage_type/is_fire.json
+        assert_eq!(
+            tag_members(host(game), "minecraft:damage_type", "minecraft:is_fire"),
+            strings(&[
+                "minecraft:in_fire",
+                "minecraft:campfire",
+                "minecraft:on_fire",
+                "minecraft:lava",
+                "minecraft:hot_floor",
+                "minecraft:sulfur_cube_hot",
+                "minecraft:unattributed_fireball",
+                "minecraft:fireball",
+            ])
+        );
+        // avoids_guardian_thorns.json: two values, then #minecraft:is_explosion expanded in place.
+        assert_eq!(
+            tag_members(
+                host(game),
+                "minecraft:damage_type",
+                "minecraft:avoids_guardian_thorns"
+            ),
+            strings(&[
+                "minecraft:magic",
+                "minecraft:thorns",
+                "minecraft:fireworks",
+                "minecraft:explosion",
+                "minecraft:player_explosion",
+                "minecraft:bad_respawn_point",
+            ])
+        );
+        assert_eq!(
+            tag_members(host(game), "minecraft:damage_type", "test:absent"),
+            strings(&[]),
+            "an absent tag is empty"
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn tag_members_of_biomes_come_from_the_generator_data_in_tag_file_order() {
+    let _publication = sunrise_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    with_game(|game| {
+        game.load_world(request(scratch.path())).unwrap();
+        publish_vanilla_worldgen(game);
+        // data/minecraft/tags/worldgen/biome/has_structure/ocean_ruin_cold.json
+        assert_eq!(
+            tag_members(
+                host(game),
+                "minecraft:worldgen/biome",
+                "minecraft:has_structure/ocean_ruin_cold"
+            ),
+            strings(&[
+                "minecraft:frozen_ocean",
+                "minecraft:cold_ocean",
+                "minecraft:ocean",
+                "minecraft:deep_frozen_ocean",
+                "minecraft:deep_cold_ocean",
+                "minecraft:deep_ocean",
+            ])
+        );
+        assert_eq!(
+            tag_members(host(game), "minecraft:worldgen/biome", "test:absent"),
+            strings(&[])
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn tag_members_of_configured_and_placed_features_come_from_the_live_features() {
+    let _publication = sunrise_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    with_game(|game| {
+        game.load_world(request(scratch.path())).unwrap();
+        publish_vanilla_worldgen(game);
+        // data/minecraft/tags/worldgen/feature/can_spawn_from_bone_meal.json
+        assert_eq!(
+            tag_members(
+                host(game),
+                "minecraft:worldgen/feature",
+                "minecraft:can_spawn_from_bone_meal"
+            ),
+            strings(&[
+                "minecraft:flower_default",
+                "minecraft:flower_flower_forest",
+                "minecraft:flower_swamp",
+                "minecraft:flower_plain",
+                "minecraft:flower_meadow",
+                "minecraft:flower_cherry",
+                "minecraft:wildflower",
+                "minecraft:flower_pale_garden",
+            ])
+        );
+        assert_eq!(
+            tag_members(
+                host(game),
+                "minecraft:worldgen/placed_feature",
+                "test:absent"
+            ),
+            strings(&[])
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn tag_members_of_pack_tag_registries_match_as_a_set() {
+    let _publication = sunrise_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    with_game(|game| {
+        game.load_world(request(scratch.path())).unwrap();
+        // data/minecraft/tags/worldgen/structure/mineshaft.json; the table is unordered storage.
+        let mut members = tag_members(
+            host(game),
+            "minecraft:worldgen/structure",
+            "minecraft:mineshaft",
+        )
+        .unwrap();
+        members.sort();
+        assert_eq!(
+            Some(members),
+            strings(&["minecraft:mineshaft", "minecraft:mineshaft_mesa"])
+        );
+        assert_eq!(
+            tag_members(host(game), "minecraft:worldgen/structure", "test:absent"),
+            strings(&[])
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn tag_members_of_a_registry_without_tags_are_empty_and_an_unknown_registry_is_none() {
+    let _publication = sunrise_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    with_game(|game| {
+        game.load_world(request(scratch.path())).unwrap();
+        assert_eq!(
+            tag_members(host(game), "minecraft:worldgen/noise", "minecraft:anything"),
+            strings(&[]),
+            "an available registry with no tag table"
+        );
+        assert_eq!(tag_members(host(game), "test:nothing", "test:tag"), None);
     });
 }
