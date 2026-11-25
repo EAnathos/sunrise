@@ -26,13 +26,49 @@ pub(in crate::worldgen) struct FeatureCodecContext<'a> {
 }
 
 impl FeatureCodecContext<'_> {
+    fn state_provider_bindings(
+        &self,
+        blocks: &super::super::generator_blocks::BlockBehavior,
+        biomes: Arc<super::super::biome_predicate::BiomePredicateBindings>,
+    ) -> Result<super::super::state_provider::StateProviderBindings<'static>, DecodeError> {
+        Ok(super::super::state_provider::StateProviderBindings::new(
+            self.registry,
+            self.integers.clone(),
+            self.block_tags,
+        )?
+        .with_block_properties(&blocks.properties)?
+        .with_fluid_tags(self.fluid_tags)?
+        .with_biomes(biomes))
+    }
+
+    /// `RegistryDataLoader` decodes every `worldgen/block_state_provider` entry at load:
+    /// the first that does not decode as a provider fails the load, named by its id.
+    pub fn check_state_providers(&self) -> Result<(), GeneratorError> {
+        let Some(blocks) = self.blocks else {
+            return Ok(());
+        };
+        let biomes = Arc::new(super::super::biome_predicate::BiomePredicateBindings::new(
+            self.biome_ids,
+            self.biome_tags,
+        )?);
+        let bindings = self.state_provider_bindings(blocks, biomes)?;
+        let catalog = super::super::state_provider::StateProviderCatalog::from_resources(
+            self.state_providers,
+        )?;
+        for (id, json) in self.state_providers {
+            catalog
+                .direct_provider(json, &bindings)
+                .map_err(|error| resource(format!("block_state_provider {id}: {error}")))?;
+        }
+        Ok(())
+    }
+
     pub fn bind(
         self,
         base: super::super::block_feature::FeatureBlockBindings<'static>,
     ) -> Result<super::super::block_feature::FeatureBlockBindings<'static>, DecodeError> {
         use super::super::{
-            biome_predicate::BiomePredicateBindings,
-            state_provider::{StateProviderBindings, StateProviderCatalog},
+            biome_predicate::BiomePredicateBindings, state_provider::StateProviderCatalog,
         };
         use crate::block_placement::BlockPlacementBindings;
         let biomes = Arc::new(BiomePredicateBindings::new(
@@ -49,14 +85,7 @@ impl FeatureCodecContext<'_> {
             bindings = bindings
                 .with_block_properties(&blocks.properties)?
                 .with_state_providers(
-                    StateProviderBindings::new(
-                        self.registry,
-                        self.integers.clone(),
-                        self.block_tags,
-                    )?
-                    .with_block_properties(&blocks.properties)?
-                    .with_fluid_tags(self.fluid_tags)?
-                    .with_biomes(biomes),
+                    self.state_provider_bindings(blocks, biomes)?,
                     StateProviderCatalog::from_resources(self.state_providers)?,
                     BlockPlacementBindings::new(
                         self.registry,
@@ -612,7 +641,7 @@ impl GeneratorData {
             _ => None,
         };
         let behaviours = joined(behaviours);
-        Ok(Arc::new(Self {
+        let data = Arc::new(Self {
             behaviours,
             structure_resources,
             structures,
@@ -648,7 +677,11 @@ impl GeneratorData {
             decorations: Mutex::new(Vec::new()),
             old_chunk_facts: OnceLock::new(),
             bound_block_tags: std::sync::OnceLock::new(),
-        }))
+        });
+        if let Some(resources) = &data.feature_resources {
+            data.codec_context(resources).check_state_providers()?;
+        }
+        Ok(data)
     }
     /// The concentric ring positions (strongholds) of the generator for
     /// `seed` and the dimension `generator` definition, shared by every
@@ -868,6 +901,11 @@ impl GeneratorData {
         &self,
         resources: &FeatureResources,
     ) -> Result<super::super::block_feature::FeatureBlockBindings<'static>, DecodeError> {
+        self.codec_context(resources)
+            .bind(self.feature_block_bindings()?)
+    }
+
+    fn codec_context<'a>(&'a self, resources: &'a FeatureResources) -> FeatureCodecContext<'a> {
         FeatureCodecContext {
             registry: self.registry,
             integers: &self.integers,
@@ -879,7 +917,6 @@ impl GeneratorData {
             blocks: resources.blocks.as_ref(),
             state_providers: &resources.state_providers,
         }
-        .bind(self.feature_block_bindings()?)
     }
 
     /// Feature block bindings over this data's blocks and block tags. The tags'
