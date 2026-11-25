@@ -9,6 +9,7 @@ env:
 
 jobs:
   macos:
+    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -166,8 +167,6 @@ jobs:
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out
 
   windows:
-    needs: macos
-    if: always()
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -205,15 +204,37 @@ jobs:
       - name: windows-gnu SDK, tools/prebuilt_game.py build with the target overridden, llvm-mingw as linker
         continue-on-error: true
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: /tmp/mingw-ld
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: /tmp/mingw-gcc
           CARGO_TARGET_DIR: /keep/cross-target-sdk-win
           SUNRISE_PREBUILT_TARGET: x86_64-pc-windows-gnu
           RUSTC_WRAPPER: ""
         run: |
           # llvm-mingw has no libgcc: rustc's -lgcc and -lgcc_s resolve to empty archives (compiler-rt supplies the symbols)
           mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && llvm-ar rc /tmp/stub/libgcc_eh.a
-          printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@"\n' > /tmp/mingw-ld; chmod +x /tmp/mingw-ld
+          printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@"\n' > /tmp/mingw-gcc; chmod +x /tmp/mingw-gcc
           date +%s > /tmp/t0
           python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out 2>&1 | tail -25
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out
+
+  sign-debug:
+    runs-on: dyna-small
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: rcodesign against Apple's timestamp server, verbosely
+        run: |
+          set -x
+          T=/keep/cross-tools/v1; [ -d "$T" ] || { echo no tools; exit 1; }
+          export PATH="$T/zig:$(echo $T/apple-codesign-*):$PATH"
+          cd /tmp; printf 'int main(){return 0;}\n' > h.c; zig cc -target aarch64-macos.11.0 -o b h.c
+          rcodesign generate-self-signed-certificate --person-name T --p12-file t.p12 --p12-password pw
+          env | grep -i proxy | sed 's/=.*@/=***@/'
+          for pr in "" "$https_proxy"; do
+            cp b b2
+            HTTPS_PROXY="$pr" ALL_PROXY="$pr" rcodesign -vv sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime \
+              --timestamp-url https://timestamp.apple.com/ts01 b2 2>&1 | tail -12 || true
+          done
+          curl -sv -m 20 -X POST -H 'Content-Type: application/timestamp-query' --data-binary @/dev/null https://timestamp.apple.com/ts01 -o /dev/null 2>&1 | tail -15 || true
