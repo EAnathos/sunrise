@@ -1,6 +1,6 @@
 //! Read-only client session and local-player status.
 
-use crate::{BlockPos, GameMode, Text, TextFormError};
+use crate::{BlockPos, GameMode, Text, TextFormError, Vec3};
 use core::ops::ControlFlow;
 
 /// Why a client-session read could not run.
@@ -139,4 +139,24 @@ pub trait ClientTabListEntry {
     /// the profile name with its team's prefix, suffix and colour; italic for a spectator.
     /// A conversion refusal affects only this copy; there is no plaintext fallback.
     fn copy_display(&self) -> Result<Text, TextFormError>;
+}
+
+/// The local player's fishing hook, read with `ClientSession::client_fishing_hook`:
+/// its position and whether a fish is biting.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct ClientFishingHook {
+    /// The bobber's position, as the client tracks it.
+    pub position: Vec3,
+    /// A fish is biting (`FishingHook.catchingFish`): the server's DATA_BITING on a
+    /// server, the local bite timer in a single-player world.
+    pub biting: bool,
+}
+
+impl ClientFishingHook {
+    /// A fishing hook from its parts.
+    pub fn new(position: Vec3, biting: bool) -> Self {
+        Self { position, biting }
+    }
 }
