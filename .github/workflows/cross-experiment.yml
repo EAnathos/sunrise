@@ -9,6 +9,7 @@ env:
 
 jobs:
   macos:
+    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -209,8 +210,7 @@ jobs:
           (cd /tmp/pkg && zip -qr sunrise-macos-arm64.zip sunrise-macos-arm64) && ls -l /tmp/pkg/sunrise-macos-arm64.zip
           rm -rf /tmp/pkg
   sdk:
-    needs: macos
-    if: always()
+    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -357,3 +357,189 @@ jobs:
           ls -l /keep/cross-sdk-dist 2>/dev/null | awk '{print $5, $9}'
           mkdir -p /tmp/tool && tar -C /tmp/tool -xf /keep/cross-sdk-dist/tool-aarch64-apple-darwin.tar.xz 2>/dev/null && file /tmp/tool/cargo-sunrise-mod
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out /keep/cross-sdk-dist
+
+  linux:
+    runs-on: dyna-large
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (rustup, zig, cargo-zigbuild, rcodesign)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/v1
+          mkdir -p /keep/cross-tools
+          if [ ! -x "$T/zig/zig" ]; then
+            rm -rf "$T.tmp"; mkdir -p "$T.tmp"; cd "$T.tmp"
+            curl -fsSL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            mkdir zig && tar xf zig.tar.xz -C zig --strip-components=1 && rm zig.tar.xz
+            curl -fsSL -o zb.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+            tar xf zb.tar.xz && rm zb.tar.xz
+            curl -fsSL -o rc.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+            echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tar.gz" | sha256sum -c -
+            tar xf rc.tar.gz && rm rc.tar.gz
+            cd /keep/cross-tools && mv "$T.tmp" "$T"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          fi
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          rustup target add aarch64-apple-darwin
+          echo "$T/zig" >> "$GITHUB_PATH"
+          echo "$(echo $T/cargo-zigbuild-*)" >> "$GITHUB_PATH"
+          echo "$(echo $T/apple-codesign-*)" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          echo "SUNRISE_CC_SHIMS=$PWD/.cross-shims" >> "$GITHUB_ENV"
+      - name: glibc 2.35 shims, zig cc as the C compiler and linker
+        run: |
+          dpkg -l libasound2-dev libudev-dev pkg-config binutils 2>&1 | awk '/^ii/{print $2, $3}'; ldd --version | head -1; command -v objdump readelf || true
+          mkdir -p .cross-shims
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          exec zig cc -target x86_64-linux-gnu.2.35 "$@"
+          E
+          cat > .cross-shims/zld <<'E'
+          #!/bin/sh
+          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined "$@"
+          E
+          sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld
+          chmod +x .cross-shims/*
+      - name: Release build of the Linux game leg, client programs (cold, no sccache), glibc 2.35 through zig
+        continue-on-error: true
+        env:
+          CC_x86_64_unknown_linux_gnu: ${{ github.workspace }}/.cross-shims/zcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ github.workspace }}/.cross-shims/zld
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-linux
+        run: |
+          date +%s > /tmp/t0
+          cargo build --release --locked --target x86_64-unknown-linux-gnu \
+            -p sunrise-official --bin sunrise-official -p sunrise-client-lib --bin sunrise-ctl \
+            -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
+            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack \
+            --message-format short > /tmp/client.log 2>&1 || echo "BUILD FAILED"
+          echo "client elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          grep -v "^ *Compiling\|^ *Fresh\|^warning" /tmp/client.log | cut -c1-1500 | tail -25
+          B="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
+          mkdir -p /keep/linux-out/client /keep/linux-out/server
+          for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/linux-out/client/ || echo "missing $f"; done
+          cp -f /keep/linux-out/client/sunrise-official /keep/linux-out/client/sunrise-client
+      - name: Release build of the Linux server build (sunrise-game --no-default-features), as game-build.yml's server step
+        continue-on-error: true
+        env:
+          CC_x86_64_unknown_linux_gnu: ${{ github.workspace }}/.cross-shims/zcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ github.workspace }}/.cross-shims/zld
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-linux
+        run: |
+          date +%s > /tmp/t0
+          cargo build --release --locked --target x86_64-unknown-linux-gnu -p sunrise-game --no-default-features --bin sunrise-client \
+            --message-format short > /tmp/server.log 2>&1 || echo "BUILD FAILED"
+          echo "server elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          grep -v "^ *Compiling\|^ *Fresh\|^warning" /tmp/server.log | cut -c1-1500 | tail -25
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/sunrise-client" /keep/linux-out/server/sunrise-engine
+      - name: The Linux checks of game-build.yml on the cross-built programs, and the highest glibc version
+        continue-on-error: true
+        run: |
+          set -x
+          C=/keep/linux-out/client; S=/keep/linux-out/server
+          file $C/sunrise-client $S/sunrise-engine | cut -c1-300
+          python3 tools/check_glibc.py $C/sunrise-client $C/sunrise-ctl $C/sunrise-perf $C/sunrise-prepare $C/sunrise-server $C/sunrise-port-pack $S/sunrise-engine
+          for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do python3 tools/check_imports.py $C/$f; done
+          python3 tools/check_imports.py --server $S/sunrise-engine
+          for f in $C/* $S/*; do echo "$(objdump -T $f | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1) $(basename $f)"; done
+          objdump -T $C/sunrise-client | grep -o 'GLIBC_[0-9.]*' | sort -V | uniq -c | tail -5
+          readelf -d $C/sunrise-client | grep NEEDED
+          readelf -d $S/sunrise-engine | grep NEEDED
+          $C/sunrise-client --help | grep -q -- '--resources' && echo "client starts"
+          $C/sunrise-ctl --help > /dev/null && echo "ctl starts"
+          $C/sunrise-perf --help | grep -q -- 'sunrise-perf summary' && echo "perf starts"
+          $C/sunrise-prepare --help | grep -q -- '--minecraft-dir' && echo "prepare starts"
+          $S/sunrise-engine --help | grep -q -- '--resources' && echo "engine starts"
+          rm -rf /keep/cross-target-linux
+
+  linux-sdk:
+    needs: linux
+    if: always()
+    runs-on: dyna-large
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (rustup, zig, cargo-zigbuild, rcodesign)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/v1
+          mkdir -p /keep/cross-tools
+          if [ ! -x "$T/zig/zig" ]; then
+            rm -rf "$T.tmp"; mkdir -p "$T.tmp"; cd "$T.tmp"
+            curl -fsSL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            mkdir zig && tar xf zig.tar.xz -C zig --strip-components=1 && rm zig.tar.xz
+            curl -fsSL -o zb.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+            tar xf zb.tar.xz && rm zb.tar.xz
+            curl -fsSL -o rc.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+            echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tar.gz" | sha256sum -c -
+            tar xf rc.tar.gz && rm rc.tar.gz
+            cd /keep/cross-tools && mv "$T.tmp" "$T"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          fi
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          rustup target add aarch64-apple-darwin
+          echo "$T/zig" >> "$GITHUB_PATH"
+          echo "$(echo $T/cargo-zigbuild-*)" >> "$GITHUB_PATH"
+          echo "$(echo $T/apple-codesign-*)" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          echo "SUNRISE_CC_SHIMS=$PWD/.cross-shims" >> "$GITHUB_ENV"
+      - name: glibc 2.35 shims, zig cc as the C compiler and linker
+        run: |
+          dpkg -l libasound2-dev libudev-dev pkg-config binutils 2>&1 | awk '/^ii/{print $2, $3}'; ldd --version | head -1; command -v objdump readelf || true
+          mkdir -p .cross-shims
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          exec zig cc -target x86_64-linux-gnu.2.35 "$@"
+          E
+          cat > .cross-shims/zld <<'E'
+          #!/bin/sh
+          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined "$@"
+          E
+          sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld
+          chmod +x .cross-shims/*
+      - name: SDK builds as prebuilt-game-build.yml's linux and linux-server legs, glibc 2.35 (cold, no sccache)
+        continue-on-error: true
+        env:
+          CC_x86_64_unknown_linux_gnu: ${{ github.workspace }}/.cross-shims/zcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ github.workspace }}/.cross-shims/zld
+          SUNRISE_PREBUILT_TARGET: x86_64-unknown-linux-gnu
+          RUSTC_WRAPPER: ""
+        run: |
+          for side in client server; do
+            export CARGO_TARGET_DIR=/keep/cross-target-sdk-$side
+            flag=""; [ $side = server ] && flag="--server"
+            date +%s > /tmp/t0
+            python3 tools/prebuilt_game.py build /keep/cross-sdk-out-$side $flag > /tmp/sdk-$side.log 2>&1 || echo "$side build failed"
+            echo "$side build elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+            { grep -E 'undefined|ld: |^error|Traceback|Error' /tmp/sdk-$side.log | sort | uniq -c | head -20; tail -4 /tmp/sdk-$side.log | cut -c1-300; } || true
+            date +%s > /tmp/t0
+            python3 tools/prebuilt_game.py pack /keep/cross-sdk-out-$side /keep/cross-sdk-dist-$side \
+              --stage-tool "$CARGO_TARGET_DIR/prebuilt/tools/release/sunrise-stage" > /tmp/pack-$side.log 2>&1 || echo "$side pack failed"
+            echo "$side pack elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+            tail -4 /tmp/pack-$side.log | cut -c1-400
+            ls -l /keep/cross-sdk-dist-$side 2>/dev/null | awk '{print $5, $9}'
+            echo "== glibc, highest per shipped file ($side)"
+            for f in $(find /keep/cross-sdk-out-$side/deps /keep/cross-sdk-out-$side/bin "$CARGO_TARGET_DIR/prebuilt/tools/release/sunrise-stage" "$CARGO_TARGET_DIR/release/cargo-sunrise-mod" "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/cargo-sunrise-mod" -maxdepth 1 -type f \( -name '*.so' -o -name 'sunrise-*' -o -name cargo-sunrise-mod \) 2>/dev/null); do
+              echo "$(objdump -T $f 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1) $(basename $f)"
+            done | sort -V | tail -8
+            python3 tools/check_glibc.py $(find /keep/cross-sdk-out-$side/deps /keep/cross-sdk-out-$side/bin -maxdepth 1 -type f -name '*.so' -o -maxdepth 1 -type f -name 'sunrise-client') 2>&1 | grep -vc "fit Ubuntu" || true
+            du -sh "$CARGO_TARGET_DIR" || true
+            rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out-$side /keep/cross-sdk-dist-$side
+          done
