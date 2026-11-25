@@ -5643,7 +5643,8 @@ pub(in crate::game) mod arrow_contents {
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.game_dir = Some(std::env::current_dir().unwrap());
+        let game_dir = tempfile::tempdir().unwrap();
+        options.game_dir = Some(game_dir.path().to_path_buf());
         options.execution_role = execution_role::ExecutionRole::IntegratedServer;
         let mut game = Game::new(
             &loaded.resources,

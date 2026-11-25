@@ -2985,7 +2985,8 @@ mod interaction_saved_defaults_tests {
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.game_dir = Some(std::env::current_dir().unwrap().join("game"));
+        let game_dir = tempfile::tempdir().unwrap();
+        options.game_dir = Some(game_dir.path().to_path_buf());
         options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         let mut game = Game::new(
             &loaded.resources,
@@ -5371,7 +5372,8 @@ mod camel_pose_saved_tests {
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.game_dir = Some(std::env::current_dir().unwrap().join("game"));
+        let game_dir = tempfile::tempdir().unwrap();
+        options.game_dir = Some(game_dir.path().to_path_buf());
         options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         let mut game = Game::new(
             &loaded.resources,

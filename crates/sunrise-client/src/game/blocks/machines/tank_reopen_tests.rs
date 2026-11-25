@@ -122,11 +122,8 @@ fn a_committed_mod_tank_survives_a_world_save_close_and_reopen() {
         .unwrap()
         .prepared()
         .to_path_buf();
-    let saves = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("tank-reopen-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&saves);
+    let temp = tempfile::tempdir().unwrap();
+    let saves = temp.path().to_path_buf();
     // A mod's own fluid and a vanilla one: the identity check covers both kinds of id.
     let expected = || {
         vec![

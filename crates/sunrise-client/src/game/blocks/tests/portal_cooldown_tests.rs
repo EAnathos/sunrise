@@ -33,7 +33,8 @@ pub(in crate::game) fn run_portal_contact_and_waiting_handoff_match_vanilla_coun
     let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
     options.resources = root.clone();
     options.headless = true;
-    options.game_dir = Some(std::env::current_dir().unwrap());
+    let game_dir = tempfile::tempdir().unwrap();
+    options.game_dir = Some(game_dir.path().to_path_buf());
     options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
     let mut game = Game::new(
         &loaded.resources,

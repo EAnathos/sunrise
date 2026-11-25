@@ -472,10 +472,8 @@ fn missing_original_at_reload_preserves_the_published_data_and_reports_its_owner
     let root = if let Some(root) = std::env::var_os(MODE) {
         std::path::PathBuf::from(root)
     } else {
-        let root = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("server-reload-jar-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
         std::fs::create_dir_all(&root).unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args(["--ignored", "--exact", "game::server_reload::tests::missing_original_at_reload_preserves_the_published_data_and_reports_its_owners", "--nocapture"])
@@ -585,11 +583,8 @@ fn missing_original_at_reload_preserves_the_published_data_and_reports_its_owner
 #[test]
 #[ignore = "daily"]
 fn server_reload_delivers_mod_files_overrides_and_preserves_all_data_on_failure() {
-    let root = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("server-reload-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let manifest = "id = \"reload_test\"\nname = \"Reload Test\"\nversion = \"0.1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n";
     let package = root.join("reload_test.smod");
@@ -766,11 +761,8 @@ fn server_reload_skips_unparsable_files_and_delivers_the_rest() {
                 .unwrap();
         }
     }
-    let root = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("server-reload-skip-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let manifest = "id = \"reload_test\"\nname = \"Reload Test\"\nversion = \"0.1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n";
     let package = root.join("reload_test.smod");
@@ -908,11 +900,8 @@ fn server_reload_registration_failure_stops_world_open_and_quiet_mods_never_list
             event.listeners.add_dependency(b, a).unwrap();
         }
     }
-    let root = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("server-reload-open-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_path_buf();
     mod_platform::testing::with_mods(vec![ModEntry::new("quiet", Box::new(Quiet))].into(), || {
         with_game(|game| {
             // A mod that doesn't implement the hook is never subscribed, so
@@ -1047,11 +1036,8 @@ impl Hooks for RetainedData {
 #[test]
 #[ignore = "daily"]
 fn server_reload_retains_listeners_for_other_hooks() {
-    let root = std::env::current_dir()
-        .unwrap()
-        .join("target")
-        .join(format!("server-reload-retained-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let manifest = "id = \"reload_test\"\nname = \"Reload Test\"\nversion = \"0.1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n";
     let package = root.join("reload_test.smod");
@@ -1165,7 +1151,8 @@ fn server_completion_reads_published_data_without_world_access_on_first_open() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
-            let root = std::env::current_dir().unwrap().join("published-world");
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("published-world");
             game.load_world(request(&root)).unwrap();
             game.native_tags_updated(TagsUpdateCause::ServerDataLoad { reload: true });
             assert_eq!(

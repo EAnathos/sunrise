@@ -129,12 +129,8 @@ mod connected_statistics_save_tests {
         game.options.execution_role = ExecutionRole::DedicatedServer;
         // The command's dedicated-only guard also checks the launch mode.
         game.options.dedicated = Some(Vec::new());
-        let dir = std::env::current_dir().unwrap().join(if stale {
-            "stats-stale"
-        } else {
-            "stats-missing"
-        });
-        fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         game.world_root = dir.clone();
         game.save = Arc::new(sunrise_client::save::SaveDir::new(
             dir.clone(),
@@ -238,8 +234,8 @@ mod connected_statistics_save_exclusion_tests {
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let _rx = super::super::world_spawn_sync_tests::host_for(&mut game);
-        game.world_root = std::env::current_dir().unwrap().join("stats-excluded");
-        std::fs::create_dir_all(&game.world_root).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        game.world_root = temp.path().to_path_buf();
         let path = super::super::super::stats::player_json(&game.world_root, "stats", [0, 0, 0, 1]);
         let mut host = game.lan.take().unwrap();
         host.play

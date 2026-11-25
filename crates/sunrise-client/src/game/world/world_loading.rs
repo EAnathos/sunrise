@@ -1938,11 +1938,8 @@ mod tests {
             ..Default::default()
         };
         assert!(create.rules.set("example:enabled", Value::Bool(false)));
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("creation-rules-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         with_game(|game| {
             let request = WorldRequest {
                 owner: None,
@@ -2314,11 +2311,8 @@ mod tests {
                 assert_eq!(event.resolved()[0].resolver, "mismatch_test");
             }
         }
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("mod-mismatch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         sunrise_client::logging::init(&dir, "main");
         let record = |id: &str, version: &str| ModRecord {
@@ -2808,7 +2802,8 @@ mod unused_feature_startup_tests {
         options.resources = resources;
         options.execution_role = execution_role::ExecutionRole::IntegratedServer;
         for (case, height) in [("valid", 0), ("invalid", -1)] {
-            let root = std::env::current_dir().unwrap().join(case);
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join(case);
             let pack = root.join("datapacks/h259");
             std::fs::create_dir_all(pack.join("data/h259/worldgen/feature")).unwrap();
             std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":"H259 unused feature","min_format":[121,0],"max_format":[121,0]}}"#).unwrap();
@@ -2915,7 +2910,8 @@ mod unused_feature_preservation_tests {
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = resources;
         options.execution_role = execution_role::ExecutionRole::IntegratedServer;
-        let root = std::env::current_dir().unwrap().join("preservation");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("preservation");
         let pack = root.join("datapacks/h259");
         let entries = pack.join("data/controls/worldgen/feature");
         std::fs::create_dir_all(&entries).unwrap();
