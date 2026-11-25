@@ -70,7 +70,14 @@ impl StationData {
                 brewing.inputs.extend(added("brewing_input").cloned());
                 brewing
             },
-            trades: crate::merchant::Trades::load(root, overlay)?,
+            trades: crate::merchant::Trades::load(
+                root,
+                overlay,
+                &crate::merchant::Known {
+                    item: &|id| items.get(id).is_some(),
+                    enchantment: &|id| items.enchantments.get(id).is_some(),
+                },
+            )?,
             professions: Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
             banners,
             recipe_index: crate::recipe_book::RecipeIndex::from_recipes(recipes),

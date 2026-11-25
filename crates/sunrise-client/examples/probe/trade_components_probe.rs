@@ -4,7 +4,7 @@ use std::{collections::HashMap, fs, path::Path};
 use sunrise_client::{
     enchant::Enchantments,
     items::{ItemStack, Items},
-    merchant::{TradeContext, Trades},
+    merchant::{Known, Trade, TradeContext, Trades},
 };
 use sunrise_core::random::{LegacyRandom, RandomSource};
 use sunrise_world::loot::PackOverlay;
@@ -35,7 +35,13 @@ pub fn main() -> sunrise_client::Result<()> {
     for line in fs::read_to_string(&args[2])?.lines() {
         let v: Value = serde_json::from_str(line)?;
         let mut random = LegacyRandom::new(v["seed"].as_i64().unwrap());
-        let o = trades.offer_from(&ctx, &v["trade"], &mut random);
+        let known = Known {
+            item: &|id| items.get(id).is_some(),
+            enchantment: &|id| enchantments.get(id).is_some(),
+        };
+        let o = Trade::decode(&v["trade"], &known)
+            .ok()
+            .and_then(|trade| trades.offer_from(&ctx, &trade, &mut random));
         let result = if let Some(o) = o {
             let mut levels = o.result.crafting_enchantments().to_vec();
             levels.sort_by(|a, b| a.0.cmp(&b.0));

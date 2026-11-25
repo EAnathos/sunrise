@@ -168,6 +168,19 @@ pub const REGISTRY_KINDS: &[RegistryKind] = &[
     },
 ];
 
+/// The text of a refused world registry load: every failing entry under its registry, each with
+/// its file and reason (`RegistryDataLoader.load`'s collected errors).
+pub fn refusal_report(errors: BTreeMap<&'static str, BTreeMap<String, String>>) -> String {
+    let mut report = String::from("failed to load world registry definitions:");
+    for (registry, entries) in errors {
+        report.push_str(&format!("\n{registry}:"));
+        for (id, error) in entries {
+            report.push_str(&format!("\n  {id}: {error}"));
+        }
+    }
+    report
+}
+
 /// The registry `ChatType` entries live in (`RegistryRef<ChatType>`).
 pub enum ChatType {}
 
@@ -658,14 +671,7 @@ impl PackRegistryDefinitions {
         if errors.is_empty() {
             return (definitions, Ok(()));
         }
-        let mut report = String::from("failed to load world registry definitions:");
-        for (registry, entries) in errors {
-            report.push_str(&format!("\n{registry}:"));
-            for (id, error) in entries {
-                report.push_str(&format!("\n  {id}: {error}"));
-            }
-        }
-        (definitions, Err(report))
+        (definitions, Err(refusal_report(errors)))
     }
 
     pub(super) fn discard_replaced(

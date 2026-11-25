@@ -10,6 +10,7 @@ use crate::{
 use sunrise_core::random::{RandomSource, XoroshiroRandom, mix_stafford13, seed_from_hash};
 use sunrise_world::loot::PackOverlay;
 mod offer;
+mod trade;
 pub use offer::{ItemCost, MerchantOffer};
 use serde_json::Value;
 use std::{
@@ -17,6 +18,8 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use trade::{Cost, HolderSet, Modifier};
+pub use trade::{Known, Trade, TradeSet};
 
 /// `VillagerData.NEXT_LEVEL_XP_THRESHOLDS`.
 pub const LEVEL_XP: [i32; 5] = [0, 10, 70, 150, 250];
@@ -440,52 +443,117 @@ pub fn trade_update_pitch(
         .then(|| (random.next_float() - random.next_float()) * 0.2 + 1.0)
 }
 
-/// The trade registries.
+/// The trade registries, decoded when the world loads.
 pub struct Trades {
     pub professions: std::sync::Arc<crate::mobs::villager::ResolvedProfessions>,
-    pub trades: BTreeMap<String, Value>,
+    pub trades: BTreeMap<String, Trade>,
     /// villager_trade tags, ordered.
     pub tags: HashMap<String, Vec<String>>,
-    pub sets: BTreeMap<String, Value>,
+    pub sets: BTreeMap<String, TradeSet>,
     /// potion tags, ordered (`set_random_potion` options).
     pub potion_tags: HashMap<String, Vec<String>>,
 }
-/// The `.json` files under `dir` as `minecraft:<path>` ids, through `json_folder` (from the
-/// prepared data file when there is one); a file that doesn't parse is left out.
-fn walk(dir: &Path) -> BTreeMap<String, Value> {
-    let Ok(folder) = sunrise_world::json_folder::read(dir) else {
-        return BTreeMap::new();
-    };
-    folder
-        .files
-        .iter()
-        .filter(|file| sunrise_world::json_folder::valid_resource_path("minecraft", &file.name))
-        .filter_map(|file| {
-            let value = serde_json::from_slice(file.bytes().unwrap_or_default()).ok()?;
-            Some((format!("minecraft:{}", file.name), value))
-        })
-        .collect()
+/// The file an entry of a registry kind is read from, for an error.
+fn file_of(kind: &str, id: &str) -> String {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    format!("data/{namespace}/{kind}/{path}.json")
 }
 impl Trades {
     /// Load from a resource root; `overlay` (the world's data packs'
     /// content files) merges over it, the way a pack stack layers
-    /// (`SimpleJsonResourceReloadListener`, `TagLoader`).
-    pub fn load(root: &Path, overlay: &sunrise_world::loot::PackOverlay) -> std::io::Result<Self> {
+    /// (`SimpleJsonResourceReloadListener`, `TagLoader`). Every winning
+    /// `villager_trade` and `trade_set` is decoded here, and one that fails
+    /// refuses the load with its file named (`RegistryDataLoader.load`).
+    pub fn load(
+        root: &Path,
+        overlay: &sunrise_world::loot::PackOverlay,
+        known: &Known<'_>,
+    ) -> crate::Result<Self> {
         let data = root.join("data/minecraft");
-        let mut trades = walk(&data.join("villager_trade"));
-        let mut sets = walk(&data.join("trade_set"));
-        // The packs' trade files: a trade or set's top pack file replaces
-        // the game's own (`SimpleJsonResourceReloadListener` sees one
-        // resource per id).
-        for (id, files) in overlay.kind("villager_trade") {
-            if let Ok(v) = serde_json::from_slice(PackOverlay::top(files)) {
-                trades.insert(id.to_owned(), v);
+        let mut errors = BTreeMap::<&'static str, BTreeMap<String, String>>::new();
+        let mut winners = [BTreeMap::new(), BTreeMap::new()];
+        let kinds = [
+            ("minecraft:villager_trade", "villager_trade"),
+            ("minecraft:trade_set", "trade_set"),
+        ];
+        for (winners, (registry, kind)) in winners.iter_mut().zip(kinds) {
+            let failed = errors.entry(registry).or_default();
+            if let Ok(folder) = sunrise_world::json_folder::read(&data.join(kind)) {
+                for file in folder.files.iter().filter(|file| {
+                    sunrise_world::json_folder::valid_resource_path("minecraft", &file.name)
+                }) {
+                    let id = format!("minecraft:{}", file.name);
+                    match serde_json::from_slice(file.bytes().unwrap_or_default()) {
+                        Ok(value) => {
+                            winners.insert(id, value);
+                        }
+                        Err(error) => {
+                            failed.insert(id.clone(), format!("{}: {error}", file_of(kind, &id)));
+                        }
+                    }
+                }
+            }
+            // The packs' files: an id's top pack file replaces the game's own
+            // (`SimpleJsonResourceReloadListener` sees one resource per id), and
+            // one whose load conditions fail hides it without defining anything.
+            for (id, files) in overlay.kind(kind) {
+                let file = file_of(kind, id);
+                let read = serde_json::from_slice::<Value>(PackOverlay::top(files))
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        overlay
+                            .conditions
+                            .allows_file_isolated(&value, &file)
+                            .map(|allowed| allowed.then_some(value))
+                    });
+                winners.remove(id);
+                failed.remove(id);
+                match read {
+                    Ok(Some(value)) => {
+                        winners.insert(id.to_owned(), value);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        failed.insert(id.to_owned(), format!("{file}: {error}"));
+                    }
+                }
             }
         }
-        for (id, files) in overlay.kind("trade_set") {
-            if let Ok(v) = serde_json::from_slice(PackOverlay::top(files)) {
-                sets.insert(id.to_owned(), v);
+        let [trade_files, set_files] = winners;
+        let mut trades = BTreeMap::new();
+        for (id, value) in trade_files {
+            match Trade::decode(&value, known) {
+                Ok(trade) => {
+                    trades.insert(id, trade);
+                }
+                Err(error) => {
+                    errors
+                        .entry("minecraft:villager_trade")
+                        .or_default()
+                        .insert(
+                            id.clone(),
+                            format!("{}: {error}", file_of("villager_trade", &id)),
+                        );
+                }
             }
+        }
+        let mut sets = BTreeMap::new();
+        for (id, value) in set_files {
+            match TradeSet::decode(&value, &|trade| trades.contains_key(trade)) {
+                Ok(set) => {
+                    sets.insert(id, set);
+                }
+                Err(error) => {
+                    errors.entry("minecraft:trade_set").or_default().insert(
+                        id.clone(),
+                        format!("{}: {error}", file_of("trade_set", &id)),
+                    );
+                }
+            }
+        }
+        errors.retain(|_, failed| !failed.is_empty());
+        if !errors.is_empty() {
+            return Err(crate::lan::data::refusal_report(errors).into());
         }
         // Their tags bind through the one tag loader (`TagLoader.load` and `build`).
         let registries = sunrise_world::tag_layers::builtin_ids(root)?;
@@ -506,11 +574,7 @@ impl Trades {
     }
     /// The random sequence of a trade set (`TradeSet.randomSequence`).
     pub fn sequence(&self, set_id: &str) -> Option<String> {
-        self.sets
-            .get(set_id)?
-            .get("random_sequence")?
-            .as_str()
-            .map(str::to_owned)
+        self.sets.get(set_id)?.random_sequence.clone()
     }
     /// Every trade set's random sequence, sorted.
     pub fn sequences(&self) -> Vec<String> {
@@ -525,19 +589,6 @@ impl Trades {
             .unwrap_or("")
             .to_owned()
     }
-    fn trade_list(&self, spec: &Value) -> Vec<String> {
-        match spec {
-            Value::String(s) => match s.strip_prefix('#') {
-                Some(tag) => self.tags.get(tag).cloned().unwrap_or_default(),
-                None => vec![s.clone()],
-            },
-            Value::Array(a) => a
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect(),
-            _ => vec![],
-        }
-    }
     /// `AbstractVillager.addOffersFromTradeSet`.
     pub fn offers_from_set<R: RandomSource>(
         &self,
@@ -548,13 +599,15 @@ impl Trades {
         let Some(set) = self.sets.get(set_id) else {
             return vec![];
         };
-        let mut potential = self.trade_list(&set["trades"]);
-        let amount = int_provider(&set["amount"], random);
-        let duplicates = set["allow_duplicates"].as_bool().unwrap_or(false);
+        let mut potential = match &set.trades {
+            HolderSet::Tag(tag) => self.tags.get(tag).cloned().unwrap_or_default(),
+            HolderSet::Ids(ids) => ids.clone(),
+        };
+        let amount = set.amount.get(random);
         let mut out = Vec::new();
         while (out.len() as i32) < amount && !potential.is_empty() {
             let roll = random.next_int_bound(potential.len() as i32).unwrap_or(0) as usize;
-            let id = if duplicates {
+            let id = if set.allow_duplicates {
                 potential[roll].clone()
             } else {
                 potential.remove(roll)
@@ -565,7 +618,7 @@ impl Trades {
                 .and_then(|t| self.offer_from(ctx, t, random))
             {
                 Some(o) => out.push(o),
-                None if duplicates => {
+                None if set.allow_duplicates => {
                     potential.remove(roll);
                 }
                 None => {}
@@ -602,55 +655,6 @@ pub trait MapMaker {
 }
 /// An `exploration_map` function's settings.
 pub use sunrise_world::loot::ExplorationMap;
-fn int_provider<R: RandomSource>(v: &Value, random: &mut R) -> i32 {
-    match v {
-        Value::Number(n) => n.as_i64().unwrap_or(0) as i32,
-        Value::Object(o) => match o.get("type").and_then(Value::as_str).unwrap_or("") {
-            "minecraft:uniform" => {
-                let (min, max) = (
-                    o["min"].as_i64().unwrap_or(0) as i32,
-                    o["max"].as_i64().unwrap_or(0) as i32,
-                );
-                if min >= max {
-                    min
-                } else {
-                    min + random.next_int_bound(max - min + 1).unwrap_or(0)
-                }
-            }
-            "minecraft:constant" => o["value"].as_i64().unwrap_or(0) as i32,
-            // Sum: inputs in order, summed in a long and clamped.
-            "minecraft:add" => {
-                let mut total = 0i64;
-                for input in o["inputs"].as_array().into_iter().flatten() {
-                    total += i64::from(int_provider(input, random));
-                }
-                total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-            }
-            "minecraft:binomial" => {
-                let n = int_provider(&o["n"], random);
-                let p = float_provider(&o["p"], random);
-                (0..n).filter(|_| random.next_float() < p).count() as i32
-            }
-            _ => o.get("value").and_then(Value::as_i64).unwrap_or(0) as i32,
-        },
-        _ => 0,
-    }
-}
-fn float_provider<R: RandomSource>(v: &Value, random: &mut R) -> f32 {
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-        Value::Object(o) => match o.get("type").and_then(Value::as_str).unwrap_or("") {
-            "minecraft:uniform" => {
-                let min = float_provider(&o["min"], random);
-                let max = float_provider(&o["max"], random);
-                // Mth.randomBetween
-                random.next_float() * (max - min) + min
-            }
-            _ => o.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        },
-        _ => 0.0,
-    }
-}
 /// `MobEffect.isInstantaneous`.
 fn instantaneous(effect: &str) -> bool {
     matches!(
@@ -658,85 +662,54 @@ fn instantaneous(effect: &str) -> bool {
         "minecraft:saturation" | "minecraft:instant_health" | "minecraft:instant_damage"
     )
 }
-fn cost<R: RandomSource>(items: &Items, v: &Value, additional: i32, random: &mut R) -> ItemCost {
-    let id = v["id"].as_str().unwrap_or("minecraft:air");
-    let max = items.get(id).map_or(64, |i| i.max_stack) as i32;
+fn cost<R: RandomSource>(items: &Items, c: &Cost, additional: i32, random: &mut R) -> ItemCost {
+    let max = items.get(&c.item).map_or(64, |i| i.max_stack) as i32;
     // TradeCost.toItemCost evaluates the provider before adding the modifier's
     // price, including its random draws, then clamps to the item's stack size.
-    let count = v.get("count").map_or(1, |v| int_provider(v, random));
-    let count = count.wrapping_add(additional).clamp(0, max);
-    let mut stack = ItemStack::new(id, count as u32);
-    if let Some(potion) = v["components"]["minecraft:potion_contents"]["potion"].as_str() {
+    let count = c.count.get(random).wrapping_add(additional).clamp(0, max);
+    let mut stack = ItemStack::new(&c.item, count as u32);
+    if let Some(potion) = &c.potion {
         stack = stack.with_potion(potion);
     }
     ItemCost { stack }
-}
-fn variant_ok(pred: &Value, variant: &str) -> bool {
-    match &pred["predicate"]["minecraft:predicates"]["minecraft:villager/variant"] {
-        Value::String(s) => s == variant,
-        Value::Array(a) => a.iter().any(|x| x.as_str() == Some(variant)),
-        _ => true,
-    }
 }
 impl Trades {
     /// `VillagerTrade.getOffer`.
     pub fn offer_from<R: RandomSource>(
         &self,
         ctx: &TradeContext<'_>,
-        t: &Value,
+        t: &Trade,
         random: &mut R,
     ) -> Option<MerchantOffer> {
-        if let Some(p) = t.get("merchant_predicate")
-            && !variant_ok(p, ctx.variant)
+        if let Some(variants) = &t.merchant_variants
+            && !variants.iter().any(|v| v == ctx.variant)
         {
             return None;
         }
-        let gives = &t["gives"];
-        let mut result = ItemStack::new(
-            gives["id"].as_str()?,
-            gives["count"].as_u64().unwrap_or(1) as u32,
-        );
-        let mut additional = 0;
-        let modifiers: Vec<&Value> = match &t["given_item_modifier"] {
-            Value::Array(a) => a.iter().collect(),
-            v @ Value::Object(_) => vec![v],
-            _ => vec![],
-        };
-        for m in modifiers {
-            let (stack, extra) = self.apply_modifier(ctx, m, result, random)?;
-            result = stack;
-            additional += extra;
-        }
-        if let Some(Value::String(tag)) = t.get("double_trade_price_enchantments")
+        let (result, mut additional) =
+            self.apply_modifiers(ctx, &t.given_item_modifier, t.gives.clone(), random)?;
+        if let Some(set) = &t.double_trade_price_enchantments
             && result
                 .stored_enchantments()
                 .iter()
-                .any(|(e, _)| ctx.enchantments.in_tag(tag, e))
+                .any(|(e, _)| set.contains(ctx.enchantments, e))
         {
             additional *= 2;
         }
-        let a = cost(ctx.items, &t["wants"], additional, random);
+        let a = cost(ctx.items, &t.wants, additional, random);
         if a.stack.count < 1 {
             return None;
         }
         let b = t
-            .get("additional_wants")
+            .additional_wants
+            .as_ref()
             .map(|w| cost(ctx.items, w, 0, random));
         if b.as_ref().is_some_and(|b| b.stack.count < 1) {
             return None;
         }
-        let max_uses = match t.get("max_uses") {
-            Some(v) => int_provider(v, random),
-            None => 4,
-        };
-        let xp = match t.get("xp") {
-            Some(v) => int_provider(v, random),
-            None => 1,
-        };
-        let discount = match t.get("reputation_discount") {
-            Some(v) => float_provider(v, random),
-            None => 0.0,
-        };
+        let max_uses = t.max_uses.get(random);
+        let xp = t.xp.get(random);
+        let discount = t.reputation_discount.get(random);
         Some(MerchantOffer {
             base_cost_a: a,
             cost_b: b,
@@ -750,25 +723,40 @@ impl Trades {
             xp: xp.max(0),
         })
     }
-    /// The loot functions trades use; None discards the offer.
+    /// Loot functions in order, summing their additional trade cost; None discards the offer.
+    fn apply_modifiers<R: RandomSource>(
+        &self,
+        ctx: &TradeContext<'_>,
+        modifiers: &[Modifier],
+        mut stack: ItemStack,
+        random: &mut R,
+    ) -> Option<(ItemStack, i32)> {
+        let mut additional = 0;
+        for modifier in modifiers {
+            let (next, extra) = self.apply_modifier(ctx, modifier, stack, random)?;
+            stack = next;
+            additional += extra;
+        }
+        Some((stack, additional))
+    }
+    /// One loot function a trade uses; None discards the offer.
     fn apply_modifier<R: RandomSource>(
         &self,
         ctx: &TradeContext<'_>,
-        m: &Value,
+        m: &Modifier,
         stack: ItemStack,
         random: &mut R,
     ) -> Option<(ItemStack, i32)> {
         let e = ctx.enchantments;
-        let pool = |options: &Value| -> Vec<Arc<str>> {
+        let pool = |options: &Option<HolderSet>| -> Vec<Arc<str>> {
             match options {
-                Value::String(s) if s.starts_with('#') => e.tag(s).to_vec(),
-                Value::String(s) => vec![Arc::from(s.as_str())],
-                Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(Arc::from)).collect(),
-                _ => e.list.iter().map(|x| x.id.clone()).collect(),
+                Some(HolderSet::Tag(tag)) => e.tag(tag).to_vec(),
+                Some(HolderSet::Ids(ids)) => ids.iter().map(|id| Arc::from(id.as_str())).collect(),
+                None => e.list.iter().map(|x| x.id.clone()).collect(),
             }
         };
-        match m["type"].as_str().or(m["function"].as_str()).unwrap_or("") {
-            "minecraft:set_enchantments" => {
+        match m {
+            Modifier::SetEnchantments { enchantments, add } => {
                 // SetEnchantmentsFunction.run: transmute books with their
                 // count/components intact, then set (rather than upgrade) levels.
                 let mut out = if &*stack.item == "minecraft:book" {
@@ -777,10 +765,9 @@ impl Trades {
                     stack
                 };
                 let mut levels = out.crafting_enchantments().to_vec();
-                let add = m["add"].as_bool().unwrap_or(false);
-                for (id, provider) in m["enchantments"].as_object().into_iter().flatten() {
-                    let level = int_provider(provider, random);
-                    let previous = if add {
+                for (id, provider) in enchantments {
+                    let level = provider.get(random);
+                    let previous = if *add {
                         levels
                             .iter()
                             .find(|(e, _)| &**e == id)
@@ -797,10 +784,14 @@ impl Trades {
                 out.set_crafting_enchantments(levels);
                 Some((out, 0))
             }
-            "minecraft:enchant_with_levels" => {
-                let levels = int_provider(&m["levels"], random);
+            Modifier::EnchantWithLevels {
+                levels,
+                options,
+                additional_cost,
+            } => {
+                let levels = levels.get(random);
                 // EnchantmentHelper.enchantItem on the loot context's random.
-                let chosen = e.select(ctx.items, random, &stack, levels, &pool(&m["options"]));
+                let chosen = e.select(ctx.items, random, &stack, levels, &pool(options));
                 let mut out = if &*stack.item == "minecraft:book" {
                     ItemStack::new("minecraft:enchanted_book", stack.count)
                 } else {
@@ -809,24 +800,23 @@ impl Trades {
                 for (id, l) in chosen {
                     out.enchant(&id, l);
                 }
-                let extra = if m["include_additional_cost_component"]
-                    .as_bool()
-                    .unwrap_or(false)
-                    && levels > 0
-                {
+                let extra = if *additional_cost && levels > 0 {
                     levels
                 } else {
                     0
                 };
                 Some((out, extra))
             }
-            "minecraft:enchant_randomly" => {
+            Modifier::EnchantRandomly {
+                options,
+                only_compatible,
+                additional_cost,
+            } => {
                 let book = &*stack.item == "minecraft:book";
-                let only_compatible = m["only_compatible"].as_bool().unwrap_or(true);
-                let options: Vec<Arc<str>> = pool(&m["options"])
+                let options: Vec<Arc<str>> = pool(options)
                     .into_iter()
                     .filter(|id| {
-                        book || !only_compatible || e.can_enchant(ctx.items, id, &stack.item)
+                        book || !*only_compatible || e.can_enchant(ctx.items, id, &stack.item)
                     })
                     .collect();
                 if options.is_empty() {
@@ -846,47 +836,25 @@ impl Trades {
                     stack
                 };
                 out.enchant(&id, level as u32);
-                let extra = if m["include_additional_cost_component"]
-                    .as_bool()
-                    .unwrap_or(false)
-                {
+                let extra = if *additional_cost {
                     2 + random.next_int_bound(5 + level * 10).unwrap_or(0) + 3 * level
                 } else {
                     0
                 };
                 Some((out, extra))
             }
-            "minecraft:filtered" => {
-                let filter = &m["item_filter"];
-                let item_ok = filter["items"].as_str().is_none_or(|i| i == &*stack.item);
-                let needs = |key: &str, have: bool| filter["predicates"].get(key).is_none() || have;
-                let data = stack.data();
-                let ok = item_ok
-                    && needs("minecraft:enchantments", !stack.enchantments().is_empty())
-                    && needs(
-                        "minecraft:stored_enchantments",
-                        !stack.stored_enchantments().is_empty(),
-                    )
-                    && needs(
-                        "minecraft:dyed_color",
-                        data.is_some_and(|d| d.dyed_color.is_some()),
-                    )
-                    && needs("minecraft:map_id", data.is_some_and(|d| d.map_id.is_some()));
-                if ok {
-                    Some((stack, 0))
-                } else if m["on_fail"]["type"] == "minecraft:discard" {
-                    None
-                } else {
-                    Some((stack, 0))
-                }
+            Modifier::Filtered {
+                filter,
+                on_pass,
+                on_fail,
+            } => {
+                let ok = filter.test(ctx, &stack);
+                self.apply_modifiers(ctx, if ok { on_pass } else { on_fail }, stack, random)
             }
-            "minecraft:set_potion" => Some((
-                stack.with_potion(m["id"].as_str().unwrap_or("minecraft:water")),
-                0,
-            )),
-            "minecraft:discard" => None,
-            "minecraft:set_random_dyes" => {
-                let rolls = int_provider(&m["number_of_dyes"], random);
+            Modifier::SetPotion(potion) => Some((stack.with_potion(potion), 0)),
+            Modifier::Discard => None,
+            Modifier::SetRandomDyes(number_of_dyes) => {
+                let rolls = number_of_dyes.get(random);
                 if rolls <= 0 {
                     return Some((stack, 0));
                 }
@@ -899,17 +867,10 @@ impl Trades {
                 out.data_mut().dyed_color = Some(crate::crafting::apply_dyes(current, &dyes));
                 Some((out, 0))
             }
-            "minecraft:set_random_potion" => {
-                let options: Vec<String> = match &m["options"] {
-                    Value::String(s) => match s.strip_prefix('#') {
-                        Some(tag) => self.potion_tags.get(tag).cloned().unwrap_or_default(),
-                        None => vec![s.clone()],
-                    },
-                    Value::Array(a) => a
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect(),
-                    _ => vec![],
+            Modifier::SetRandomPotion(options) => {
+                let options: &[String] = match options {
+                    HolderSet::Tag(tag) => self.potion_tags.get(tag).map_or(&[], Vec::as_slice),
+                    HolderSet::Ids(ids) => ids,
                 };
                 if options.is_empty() {
                     return Some((stack, 0));
@@ -917,16 +878,14 @@ impl Trades {
                 let pick = random.next_int_bound(options.len() as i32).unwrap_or(0) as usize;
                 Some((stack.with_potion(&options[pick]), 0))
             }
-            "minecraft:set_stew_effect" => {
-                let effects = m["effects"].as_array().cloned().unwrap_or_default();
+            Modifier::SetStewEffect(effects) => {
                 if &*stack.item != "minecraft:suspicious_stew" || effects.is_empty() {
                     return Some((stack, 0));
                 }
-                let entry =
+                let (effect, duration) =
                     &effects[random.next_int_bound(effects.len() as i32).unwrap_or(0) as usize];
-                let effect = entry["type"].as_str().unwrap_or("").to_owned();
-                let mut duration = int_provider(&entry["duration"], random);
-                if !instantaneous(&effect) {
+                let mut duration = duration.get(random);
+                if !instantaneous(effect) {
                     duration *= 20;
                 }
                 let mut out = stack;
@@ -935,14 +894,12 @@ impl Trades {
                 d.stew_effects.push((Arc::from(effect.as_str()), duration));
                 Some((out, 0))
             }
-            "minecraft:exploration_map" => {
+            Modifier::ExplorationMap(map) => {
                 let Some(maps) = ctx.maps else {
                     return Some((stack, 0));
                 };
-                let map = ExplorationMap::from_json(m);
-                Some((maps.exploration_map(stack, &map, ctx.origin), 0))
+                Some((maps.exploration_map(stack, map, ctx.origin), 0))
             }
-            _ => Some((stack, 0)),
         }
     }
 }
@@ -954,6 +911,16 @@ mod tests {
 
     fn items() -> Items {
         Items::for_tests(HashMap::new())
+    }
+    fn yes(_: &str) -> bool {
+        true
+    }
+    /// A registry view in which every item and enchantment exists.
+    pub(super) fn any() -> Known<'static> {
+        Known {
+            item: &yes,
+            enchantment: &yes,
+        }
     }
     fn offer(cost: u32, b: Option<u32>) -> MerchantOffer {
         MerchantOffer {
@@ -1250,6 +1217,7 @@ mod tests {
         let items = items();
         let e = crate::enchant::tests::sample();
         let mut trades = BTreeMap::new();
+        let mut decoded = BTreeMap::new();
         trades.insert("minecraft:t/boots".into(), json!({"gives":{"id":"minecraft:iron_boots"},"max_uses":12,"reputation_discount":0.2,"wants":{"count":4,"id":"minecraft:emerald"}}));
         trades.insert("minecraft:t/helmet".into(), json!({"gives":{"id":"minecraft:iron_helmet"},"max_uses":12,"reputation_discount":0.2,"wants":{"count":5,"id":"minecraft:emerald"}}));
         trades.insert("minecraft:t/desert".into(), json!({"gives":{"id":"minecraft:sand"},"wants":{"id":"minecraft:emerald"},"merchant_predicate":{"entity":"this","predicate":{"minecraft:predicates":{"minecraft:villager/variant":"minecraft:desert"}},"type":"minecraft:entity_properties"}}));
@@ -1262,13 +1230,20 @@ mod tests {
                 "minecraft:t/desert".into(),
             ],
         );
+        for (id, trade) in trades {
+            decoded.insert(id, Trade::decode(&trade, &any()).unwrap());
+        }
         let mut sets = BTreeMap::new();
         sets.insert(
             "minecraft:t/level_1".into(),
-            json!({"amount": 5, "trades": "#minecraft:t/level_1"}),
+            TradeSet::decode(
+                &json!({"amount": 5, "trades": "#minecraft:t/level_1"}),
+                &|_| true,
+            )
+            .unwrap(),
         );
         let t = Trades {
-            trades,
+            trades: decoded,
             tags,
             professions: std::sync::Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
             sets,
@@ -1333,7 +1308,8 @@ mod tests {
             origin: [0.0; 3],
             maps: None,
         };
-        let trade = json!({"gives":{"id":"minecraft:book", "count":2}, "wants":{"id":"minecraft:emerald", "count":{"type":"minecraft:constant", "value":7}}, "additional_wants":{"id":"minecraft:book", "count":{"type":"minecraft:constant", "value":2}}, "given_item_modifier":[{"function":"minecraft:set_enchantments", "enchantments":{"minecraft:sharpness":3}}, {"function":"minecraft:set_enchantments", "enchantments":{"minecraft:sharpness":2}, "add":true}]});
+        let trade = json!({"gives":{"id":"minecraft:book", "count":2}, "wants":{"id":"minecraft:emerald", "count":{"type":"minecraft:constant", "value":7}}, "additional_wants":{"id":"minecraft:book", "count":{"type":"minecraft:constant", "value":2}}, "given_item_modifier":[{"type":"minecraft:set_enchantments", "enchantments":{"minecraft:sharpness":3}}, {"type":"minecraft:set_enchantments", "enchantments":{"minecraft:sharpness":2}, "add":true}]});
+        let trade = Trade::decode(&trade, &any()).unwrap();
         let o = t
             .offer_from(&ctx, &trade, &mut sequence_random(1, "x"))
             .unwrap();
@@ -1348,10 +1324,47 @@ mod tests {
         assert_eq!(o.base_cost_a.stack.count, 7);
         assert_eq!(o.cost_b.unwrap().stack.count, 2);
     }
+
+    #[test]
+    fn a_filter_with_item_levels_keeps_one_level_and_discards_the_rest() {
+        let items = items();
+        let e = crate::enchant::tests::sample();
+        let t = Trades {
+            trades: BTreeMap::new(),
+            tags: HashMap::new(),
+            professions: std::sync::Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
+            sets: BTreeMap::new(),
+            potion_tags: HashMap::new(),
+        };
+        let ctx = TradeContext {
+            items: &items,
+            enchantments: &e,
+            variant: "minecraft:plains",
+            origin: [0.0; 3],
+            maps: None,
+        };
+        let trade = |level: i32| {
+            Trade::decode(
+                &json!({"gives":{"id":"minecraft:iron_boots"}, "wants":{"id":"minecraft:emerald"},
+                "given_item_modifier":[
+                    {"type":"minecraft:set_enchantments", "enchantments":{"minecraft:sharpness":level}},
+                    {"type":"minecraft:filtered",
+                     "item_filter":{"items":"minecraft:iron_boots",
+                        "predicates":{"minecraft:enchantments":[{"levels":1}]}},
+                     "on_fail":{"type":"minecraft:discard"}}]}),
+                &any(),
+            )
+            .unwrap()
+        };
+        let offer = |level| t.offer_from(&ctx, &trade(level), &mut sequence_random(1, "x"));
+        assert!(offer(1).is_some());
+        assert!(offer(2).is_none());
+    }
 }
 
 #[cfg(test)]
 mod enchant_select_tests {
+    use super::tests;
     use super::*;
     use serde_json::json;
     use sunrise_core::random::{LegacyRandom, RandomSource};
@@ -1381,13 +1394,13 @@ mod enchant_select_tests {
             "!minecraft:enchantable",
             Some(sunrise_core::nbt::Tag::Compound(Default::default())),
         );
+        let trade = Trade::decode(
+            &json!({"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:book"},"given_item_modifier":{"type":"minecraft:enchant_with_levels","levels":30}}),
+            &tests::any(),
+        )
+        .unwrap();
         let (stack, _) = trades
-            .apply_modifier(
-                &ctx,
-                &json!({"function":"minecraft:enchant_with_levels","levels":30}),
-                stack,
-                &mut random,
-            )
+            .apply_modifiers(&ctx, &trade.given_item_modifier, stack, &mut random)
             .unwrap();
         assert!(stack.enchantments().is_empty());
         assert_eq!(random.next_long(), expected.next_long());
@@ -1408,7 +1421,10 @@ mod enchant_select_tests {
             r#"{"minecraft:potion":{"entries":{"minecraft:swiftness":{},"minecraft:strength":{},"minecraft:luck":{}}}}"#,
         )
         .unwrap();
-        write("villager_trade/offer.json", "{}");
+        write(
+            "villager_trade/offer.json",
+            r#"{"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:diamond"}}"#,
+        );
         write(
             "tags/potion/pool.json",
             r#"{"values":["minecraft:swiftness","minecraft:strength"]}"#,
@@ -1431,12 +1447,106 @@ mod enchant_select_tests {
                 vec![br##"{"values":[{"id":"minecraft:absent","required":false},"#minecraft:offers"]}"##.to_vec()],
             ),
         ];
-        let trades = Trades::load(root.path(), &PackOverlay::new(&files)).unwrap();
+        let trades = Trades::load(root.path(), &PackOverlay::new(&files), &tests::any())
+            .ok()
+            .unwrap();
         assert_eq!(
             trades.potion_tags["minecraft:pool"],
             ["minecraft:strength", "minecraft:luck"]
         );
         assert!(!trades.tags.contains_key("minecraft:offers"));
         assert!(!trades.tags.contains_key("minecraft:extra"));
+    }
+
+    /// Files of a world's data packs, as the overlay holds them.
+    fn pack(files: &[(&str, &str)]) -> Vec<(String, Vec<Vec<u8>>)> {
+        files
+            .iter()
+            .map(|(key, text)| ((*key).to_owned(), vec![text.as_bytes().to_vec()]))
+            .collect()
+    }
+
+    fn empty_root() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("registries.json"),
+            r#"{"minecraft:potion":{"entries":{}}}"#,
+        )
+        .unwrap();
+        root
+    }
+
+    /// A world pack's new trade and set decode at load and a villager is offered the trade.
+    #[test]
+    fn a_world_packs_new_trade_is_offered() {
+        let root = empty_root();
+        let files = pack(&[
+            (
+                "villager_trade/test:gem",
+                r#"{"wants":{"id":"minecraft:emerald","count":2},"gives":{"id":"minecraft:diamond","count":3},"max_uses":9}"#,
+            ),
+            (
+                "trade_set/test:gems",
+                r#"{"trades":["test:gem"],"amount":1,"random_sequence":"test:gems"}"#,
+            ),
+        ]);
+        let trades = Trades::load(root.path(), &PackOverlay::new(&files), &tests::any())
+            .ok()
+            .unwrap();
+        let items = Items::for_tests(HashMap::new());
+        let enchantments = crate::enchant::tests::sample();
+        let ctx = TradeContext {
+            items: &items,
+            enchantments: &enchantments,
+            variant: "minecraft:plains",
+            origin: [0.0; 3],
+            maps: None,
+        };
+        let offers = trades.offers_from_set(&ctx, "test:gems", &mut LegacyRandom::new(5));
+        assert_eq!(offers.len(), 1);
+        assert_eq!(
+            (&*offers[0].result.item, offers[0].result.count),
+            ("minecraft:diamond", 3)
+        );
+        assert_eq!(offers[0].base_cost_a.stack.count, 2);
+        assert_eq!(offers[0].max_uses, 9);
+        assert_eq!(trades.sequence("test:gems").as_deref(), Some("test:gems"));
+    }
+
+    /// A bad trade or set refuses the whole load, every bad file named once.
+    #[test]
+    fn a_bad_trade_file_refuses_the_load_naming_it() {
+        let root = empty_root();
+        let files = pack(&[
+            (
+                "villager_trade/test:no_result",
+                r#"{"wants":{"id":"minecraft:emerald"}}"#,
+            ),
+            (
+                "villager_trade/test:odd_provider",
+                r#"{"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:stick"},"xp":"nope"}"#,
+            ),
+            (
+                "villager_trade/test:fine",
+                r#"{"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:stick"}}"#,
+            ),
+            (
+                "trade_set/test:dangling",
+                r#"{"trades":["test:missing"],"amount":1}"#,
+            ),
+        ]);
+        let error = Trades::load(root.path(), &PackOverlay::new(&files), &tests::any())
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            error,
+            "failed to load world registry definitions:\n\
+             minecraft:trade_set:\n  \
+             test:dangling: data/test/trade_set/dangling.json: trades: unknown entry test:missing\n\
+             minecraft:villager_trade:\n  \
+             test:no_result: data/test/villager_trade/no_result.json: gives: missing field\n  \
+             test:odd_provider: data/test/villager_trade/odd_provider.json: xp: expected a number or a number provider"
+        );
     }
 }
