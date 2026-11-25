@@ -213,8 +213,10 @@ jobs:
           mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && cp "$(dirname "$(command -v x86_64-w64-mingw32-clang)")/../x86_64-w64-mingw32/lib/libunwind.a" /tmp/stub/libgcc_eh.a
           printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@" -lunwind\n' > /tmp/mingw-gcc; chmod +x /tmp/mingw-gcc
           date +%s > /tmp/t0
-          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out > /tmp/win-sdk.log 2>&1 || true; grep -E 'undefined symbol|lld: error' /tmp/win-sdk.log | sort | uniq -c | head -20; tail -8 /tmp/win-sdk.log | cut -c1-300
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out > /tmp/win-sdk.log 2>&1 || echo "build script failed"
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          { grep -E 'undefined symbol|lld: error|^error' /tmp/win-sdk.log | sort | uniq -c | head -20; tail -6 /tmp/win-sdk.log | cut -c1-300; } || true
+          echo "dlls: $(find /keep/cross-sdk-win-out -name '*.dll' 2>/dev/null | wc -l)"
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out
 
   sign-debug:
