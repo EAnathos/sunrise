@@ -287,6 +287,26 @@ shader (`PackOverrideState::UnboundPack`), or no pack is active (`PackOverrideSt
 and rendering the world (always `false` on the title screen, matching `IrisApi.isShaderPackInUse()`),
 call `host.shader_pack_active()`.
 
+### Your own vertex stage, and the main depth
+
+`PackBinding::program_mode(PackProgramMode::ModVertexPackFragment)` keeps your own vertex shader,
+with its `VertexFormat` and its set-1 bindings, and links it to the fragment stage of the pack's
+program for one of the pipeline's stems, so your geometry is shaded into the pack's `colortex*`
+buffers by the pack's own code. It works only when the pack ships such a program and its fragment
+inputs match what your vertex shader outputs (location, type and interpolation). When they do not,
+the pack has no such program, or the device cannot hold your bind groups after the pack's (the
+adapter's own `max_bind_groups`), the pipeline is unbound: `pipeline_pack_bound` reports `false`
+and your own shaders draw. Your bind groups go after the pack's, which are left as the pack
+declared them; a vertex shader that uses push constants is left unbound.
+
+`PackBinding::depth_target(PackDepthTarget::Main)` makes the pipeline draw into the pack's main
+depth (`depthtex0`) and lets its fragment stage write `gl_FragDepth` there. A pipeline whose
+depth is in another projection (far terrain) writes the depth the world's projection gives, so
+no copy of an auxiliary depth plane into the pack's depth is needed; the same works when the
+projections match. `PackDepthTarget::new(id)` is the auxiliary plane as before.
+
+A stencil test inside a pack pass is not part of this: the pack's main depth has no stencil plane.
+
 ### Shadow pass, clouds and pack changes
 
 `host.shader_pack_state()` returns `None` when no pack is active (the same rule as

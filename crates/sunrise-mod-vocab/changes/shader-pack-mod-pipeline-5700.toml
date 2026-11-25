@@ -1,0 +1,7 @@
+ids = [
+    "type:PackProgramMode",
+    "type:PackBinding.program_mode",
+    "type:PackDepthTarget",
+]
+why = "Adds PackProgramMode::ModVertexPackFragment, which keeps a pipeline's own vertex stage (with its vertex format and set-1 bindings) and links it to the fragment stage of the pack's matched program, falling back to the mod's own shaders when the interfaces do not match; and PackDepthTarget::Main, which lets a pipeline draw into the pack's main depth and write gl_FragDepth there (#5700). PackDepthTarget becomes an enum: the auxiliary plane is PackDepthTarget::Aux, still built with PackDepthTarget::new(id)."
+migrate = "PackDepthTarget is now an #[non_exhaustive] enum; code that read its id or sampler fields matches PackDepthTarget::Aux instead. PackBinding::new() and PackDepthTarget::new(id) are unchanged."
