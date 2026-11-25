@@ -37,12 +37,12 @@ jobs:
           if ! command -v rustup >/dev/null; then
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
           fi
-          . "$HOME/.cargo/env" || true
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           rustup target add aarch64-apple-darwin
           echo "$T/zig" >> "$GITHUB_PATH"
           echo "$(echo $T/cargo-zigbuild-*)" >> "$GITHUB_PATH"
           echo "$(echo $T/apple-codesign-*)" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
           echo "SUNRISE_CC_SHIMS=$PWD/.cross-shims" >> "$GITHUB_ENV"
       - name: zig cc shims for the C build scripts (no Apple SDK anywhere)
         run: |
