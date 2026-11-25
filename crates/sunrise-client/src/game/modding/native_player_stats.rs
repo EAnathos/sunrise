@@ -156,11 +156,9 @@ impl Game<'_> {
         if !self.is_logical_server() || self.remote.is_some() {
             return Err(AdvancementError::NotServer);
         }
-        if !self.native_player_writable(player) {
-            return Err(AdvancementError::PlayerUnavailable);
-        }
         let target = self
-            .native_entity_target(player.entity())
+            .player_handle_read(player)
+            .and_then(|_| self.native_entity_target(player.entity()))
             .ok_or(AdvancementError::PlayerUnavailable)?;
         let tree = self.advancement_tree();
         let Some(index) = tree.find_id(id.as_str()) else {
@@ -172,6 +170,8 @@ impl Game<'_> {
             return Err(AdvancementError::UnknownCriterion);
         }
         if self.transactions.last().is_some() {
+            // The acting player's progress loads lazily, as `for_player`'s path does below.
+            self.load_advancements();
             let progress = self
                 .native_player_advancements(player)
                 .ok_or(AdvancementError::PlayerUnavailable)?;
@@ -226,13 +226,13 @@ impl Game<'_> {
         criterion: Option<&str>,
         grant: bool,
     ) {
-        if !self.is_logical_server()
-            || self.remote.is_some()
-            || !self.native_player_writable(player)
-        {
+        if !self.is_logical_server() || self.remote.is_some() {
             return;
         }
-        let Some(target) = self.native_entity_target(player.entity()) else {
+        let Some(target) = self
+            .player_handle_read(player)
+            .and_then(|_| self.native_entity_target(player.entity()))
+        else {
             return;
         };
         let _ = self.for_player(target, |game| {

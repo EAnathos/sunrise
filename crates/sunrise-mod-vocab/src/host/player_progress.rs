@@ -62,7 +62,7 @@ pub trait PlayerProgressBackendMut {
     /// Returns `Ok(true)` when progress changed (or would change inside a transaction) and
     /// `Ok(false)` when nothing changed (such as an already-obtained criterion or an
     /// already-done advancement with `None`). Refuses clients (`NotServer`), stale, offline,
-    /// dead, displaced or unreachable players (`PlayerUnavailable`), unknown advancements
+    /// displaced or unreachable players (`PlayerUnavailable`), unknown advancements
     /// (`UnknownAdvancement`), and unknown criterion names (`UnknownCriterion`).
     fn player_award_advancement(
         &mut self,
@@ -87,7 +87,7 @@ pub trait PlayerProgressBackendMut {
     ///
     /// Returns `Ok(true)` when progress changed (or would change inside a transaction) and
     /// `Ok(false)` when nothing was obtained. Refuses clients (`NotServer`), stale, offline,
-    /// dead, displaced or unreachable players (`PlayerUnavailable`), unknown advancements
+    /// displaced or unreachable players (`PlayerUnavailable`), unknown advancements
     /// (`UnknownAdvancement`), and unknown criterion names (`UnknownCriterion`).
     fn player_revoke_advancement(
         &mut self,
