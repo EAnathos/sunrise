@@ -139,16 +139,6 @@ impl Game<'_> {
                 log::warn!("Sunrise: data packs for {folder}: {e}");
             }
         }
-        // IntegratedServer.initServer's line, which other launchers read in `latest.log` to
-        // offer the world again.
-        sunrise_client::logging::write_as(
-            "Server thread",
-            log::Level::Info,
-            &format!(
-                "Starting integrated minecraft server version {}",
-                sunrise_core::VANILLA_VERSION
-            ),
-        );
         self.open_integrated(folder, name, seed, creative, create)
     }
 
