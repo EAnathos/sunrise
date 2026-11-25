@@ -83,10 +83,13 @@ pub mod engine {
     }
 
     /// Replaces `path` with `text` in one step: a new sibling temporary file, synced, then renamed
-    /// over it, so a failure or an interruption leaves the old file whole.
+    /// over it, so a failure or an interruption leaves the old file whole. A symbolic link is
+    /// followed to the file it names, which is the one replaced (the link stays a link), and on
+    /// Unix the new file gets the old one's mode, so a private file stays private.
     pub fn replace(path: &Path, text: &str) -> io::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = &linked(path)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -98,6 +101,29 @@ pub mod engine {
         replace_through(path, text, names.take(16))
     }
 
+    /// The file `path` names once its symbolic links are followed (a link's relative target is
+    /// taken from the link's folder); `path` itself when it is no link or doesn't exist.
+    fn linked(path: &Path) -> io::Result<std::path::PathBuf> {
+        let mut at = path.to_path_buf();
+        // As many links as Linux follows before it gives up (ELOOP).
+        for _ in 0..40 {
+            match fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let target = fs::read_link(&at)?;
+                    at = match at.parent() {
+                        Some(folder) if target.is_relative() => folder.join(target),
+                        _ => target,
+                    };
+                }
+                _ => return Ok(at),
+            }
+        }
+        Err(io::Error::other(format!(
+            "{}: too many levels of symbolic links",
+            path.display()
+        )))
+    }
+
     /// `replace` through the first of `temps` that doesn't exist yet: one that does is left alone.
     pub(super) fn replace_through(
         path: &Path,
@@ -107,11 +133,7 @@ pub mod engine {
         use std::io::Write;
         let mut taken = io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary name");
         for temp in temps {
-            let mut file = match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-            {
+            let mut file = match open_temp(&temp, path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     taken = e;
@@ -119,8 +141,18 @@ pub mod engine {
                 }
                 Err(e) => return Err(e),
             };
-            let result = file
-                .write_all(text.as_bytes())
+            // The old file's mode exactly, before any of the text is in the new one: the umask
+            // may have left the new one tighter (Unix: elsewhere the new file takes its folder's
+            // permissions, as the old one did).
+            #[cfg(unix)]
+            let kept = match fs::metadata(path) {
+                Ok(old) => file.set_permissions(old.permissions()),
+                Err(_) => Ok(()),
+            };
+            #[cfg(not(unix))]
+            let kept = Ok(());
+            let result = kept
+                .and_then(|()| file.write_all(text.as_bytes()))
                 .and_then(|()| file.sync_all())
                 .and_then(|()| fs::rename(&temp, path));
             if result.is_err() {
@@ -129,6 +161,29 @@ pub mod engine {
             return result;
         }
         Err(taken)
+    }
+
+    /// A new temporary file for replacing `like`, made with `like`'s mode where it has one, so
+    /// it is never readable by anyone the old file wasn't (the umask can only take more away).
+    #[cfg(unix)]
+    pub(super) fn open_temp(temp: &Path, like: &Path) -> io::Result<fs::File> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        if let Ok(old) = fs::metadata(like) {
+            options.mode(old.permissions().mode() & 0o7777);
+        }
+        options.open(temp)
+    }
+
+    /// A new temporary file for replacing `like`: it takes its folder's permissions, as the old
+    /// one did.
+    #[cfg(not(unix))]
+    pub(super) fn open_temp(temp: &Path, _like: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(temp)
     }
 
     /// The keys of `text`'s `key:value` lines: what the stores wrote.
@@ -411,6 +466,151 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left, [std::ffi::OsString::from("sunrise-pad.txt")]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The names in `dir`, sorted: what a replace left there.
+    #[cfg(unix)]
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_linked_file_replaces_what_it_names_and_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("replace-link");
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("sunrise-pad.txt"), "rumble:false\n").unwrap();
+        let link = dir.join("sunrise-pad.txt");
+        symlink("real/sunrise-pad.txt", &link).unwrap();
+        engine::replace(&link, "rumble:true\n").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("real/sunrise-pad.txt")
+        );
+        assert_eq!(
+            fs::read_to_string(real.join("sunrise-pad.txt")).unwrap(),
+            "rumble:true\n"
+        );
+        // The temporary file was made beside the file, and is gone.
+        assert_eq!(names(&dir), ["real", "sunrise-pad.txt"]);
+        assert_eq!(names(&real), ["sunrise-pad.txt"]);
+        // A link to that link ends at the same file; one to a file not made yet makes it.
+        symlink("sunrise-pad.txt", dir.join("again.txt")).unwrap();
+        engine::replace(&dir.join("again.txt"), "rumble:false\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(real.join("sunrise-pad.txt")).unwrap(),
+            "rumble:false\n"
+        );
+        symlink("real/new.txt", dir.join("new.txt")).unwrap();
+        engine::replace(&dir.join("new.txt"), "zoom:true\n").unwrap();
+        assert!(
+            fs::symlink_metadata(dir.join("new.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(real.join("new.txt")).unwrap(),
+            "zoom:true\n"
+        );
+        // A loop of links is an error, and nothing is written.
+        symlink("loop-b.txt", dir.join("loop-a.txt")).unwrap();
+        symlink("loop-a.txt", dir.join("loop-b.txt")).unwrap();
+        assert!(engine::replace(&dir.join("loop-a.txt"), "x:1\n").is_err());
+        assert!(
+            fs::symlink_metadata(dir.join("loop-a.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_private_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("replace-mode");
+        let path = dir.join("sunrise-extras.txt");
+        for mode in [0o600, 0o640, 0o644] {
+            fs::write(&path, "zoom:false\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            engine::replace(&path, "zoom:true\n").unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "zoom:true\n");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The temporary file is made with the old file's mode, never looser, before a byte of the
+    /// text is in it.
+    #[cfg(unix)]
+    #[test]
+    fn the_temporary_file_is_never_looser_than_the_one_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("replace-temp-mode");
+        let path = dir.join("sunrise-extras.txt");
+        fs::write(&path, "zoom:false\n").unwrap();
+        for mode in [0o600, 0o640, 0o400] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let temp = dir.join(format!(".temp-{mode:o}"));
+            drop(engine::open_temp(&temp, &path).unwrap());
+            let made = fs::metadata(&temp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(made & !mode, 0, "{made:o} is looser than {mode:o}");
+            fs::remove_file(&temp).unwrap();
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A store's own file, saved by the engine: through a link, and private, it stays both.
+    #[cfg(unix)]
+    #[test]
+    fn a_stores_own_file_keeps_its_link_and_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = scratch("store-link-mode");
+        let real = dir.join("synced");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("sunrise-pad.txt"), "rumble:false\n").unwrap();
+        fs::set_permissions(
+            real.join("sunrise-pad.txt"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        symlink("synced/sunrise-pad.txt", dir.join("sunrise-pad.txt")).unwrap();
+        let pad = Switch::new("sunrise-pad.txt", "rumble");
+        pad.set(true);
+        let stores: [&dyn Store; 1] = [&pad];
+        save_files(&stores, &dir, &["sunrise-extras.txt"]);
+        assert!(
+            fs::symlink_metadata(dir.join("sunrise-pad.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let saved = real.join("sunrise-pad.txt");
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "rumble:true\n");
+        assert_eq!(
+            fs::metadata(&saved).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
