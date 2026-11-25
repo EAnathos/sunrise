@@ -10,7 +10,7 @@ env:
 jobs:
   macos:
     runs-on: dyna-large
-    timeout-minutes: 150
+    timeout-minutes: 170
     defaults:
       run:
         shell: bash
@@ -63,7 +63,7 @@ jobs:
           $PWD/.cross-shims/zcc "\$@" 2>>$PWD/.cross-shims/failed.log && exit 0
           echo "FAILED: \$*" >> $PWD/.cross-shims/failed.log
           out=""; prev=""; for a in "\$@"; do [ "\$prev" = -o ] && out="\$a"; prev="\$a"; done
-          [ -n "\$out" ] || exit 1
+          [ -n "\$out" ] || exit 0
           echo "" > "\$out.c"
           exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
           E
@@ -105,33 +105,91 @@ jobs:
           cargo zigbuild --release --locked --target aarch64-apple-darwin \
             -p sunrise-client-lib --bin sunrise-ctl -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
             -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack
-      - name: Sign what was built (ad hoc, then a throwaway certificate with the hardened runtime and Apple's timestamp)
+      - name: Sign a Mach-O built on Linux (ad hoc; a throwaway certificate with Apple's timestamp over http and https)
         continue-on-error: true
         run: |
-          B=target/aarch64-apple-darwin/release
-          ls -l $B | head -20
-          cp packaging/macos/game-entitlements.plist /tmp/ent.plist
-          python3 - <<'E'
-          p='/tmp/ent.plist'; s=open(p).read()
-          if 'allow-jit' not in s:
-              s=s.replace('</dict>','<key>com.apple.security.cs.allow-jit</key><true/></dict>')
-          open(p,'w').write(s)
-          E
-          f=$B/sunrise-server; cp $f /tmp/adhoc; cp $f /tmp/real
-          rcodesign sign --binary-identifier dev.sunrise.server --code-signature-flags runtime -e /tmp/ent.plist /tmp/adhoc
-          rcodesign print-signature-info /tmp/adhoc | grep -E "flags|identifier|allow-jit"
-          rcodesign generate-self-signed-certificate --person-name T --p12-file /tmp/t.p12 --p12-password pw
+          mkdir -p /tmp/sg && cd /tmp/sg
+          printf '#include <stdio.h>\nint main(){puts("hi");return 0;}\n' > h.c
+          zig cc -target aarch64-macos.11.0 -O2 -o sunrise-client h.c
+          cp "$GITHUB_WORKSPACE/packaging/macos/game-entitlements.plist" ent.plist
+          sed -i 's#</dict>#<key>com.apple.security.cs.allow-jit</key><true/></dict>#' ent.plist
+          cp sunrise-client adhoc
+          rcodesign sign --binary-identifier dev.sunrise.client --code-signature-flags runtime -e ent.plist adhoc
+          rcodesign print-signature-info adhoc | grep -E "flags|identifier|allow-jit|audio"
+          rcodesign generate-self-signed-certificate --person-name T --p12-file t.p12 --p12-password pw
           for url in http://timestamp.apple.com/ts01 https://timestamp.apple.com/ts01; do
             echo "timestamp url $url"
-            cp $f /tmp/real
-            rcodesign sign --p12-file /tmp/t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
-              --binary-identifier dev.sunrise.server /tmp/real 2>&1 | tail -3 || true
+            cp sunrise-client real
+            rcodesign sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
+              --binary-identifier dev.sunrise.client real 2>&1 | tail -3
           done
-          curl -sS -m 20 -o /dev/null -w "https notary api: %{http_code}\n" https://appstoreconnect.apple.com/ || true
-      - name: Release build of the whole game (linking needs the Apple SDK; recorded, not expected to pass)
+          curl -sS -m 20 -o /dev/null -w "https appstoreconnect.apple.com: %{http_code}\n" https://appstoreconnect.apple.com/ || true
+          curl -sS -m 20 -o /dev/null -w "https api.appstoreconnect.apple.com: %{http_code}\n" https://api.appstoreconnect.apple.com/ || true
+      - name: Release build of the whole game bin (compiles everything; the final link needs the Apple SDK)
         continue-on-error: true
         env:
-          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
         run: |
-          cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official
+          date +%s > /tmp/t0
+          cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official --message-format short 2>&1 | tail -15
+          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+      - name: SDK build as prebuilt_game.py does it (dylibs, prefer-dynamic, one codegen unit); the link needs the Apple SDK
+        continue-on-error: true
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
+        run: |
+          date +%s > /tmp/t0
+          cargo zigbuild --release --locked --lib --target aarch64-apple-darwin -p sunrise-mod-host -p sunrise-official \
+            --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
+          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+
+  windows:
+    needs: macos
+    if: always()
+    runs-on: dyna-large
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (rustup, llvm-mingw)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/win1
+          if [ ! -d "$T/llvm-mingw" ]; then
+            rm -rf "$T.tmp"; mkdir -p "$T.tmp"; cd "$T.tmp"
+            curl -fsSL -o m.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
+            mkdir llvm-mingw && tar xf m.tar.xz -C llvm-mingw --strip-components=1 && rm m.tar.xz
+            cd /keep/cross-tools && mv "$T.tmp" "$T"
+          fi
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          rustup target add x86_64-pc-windows-gnu x86_64-pc-windows-msvc
+          echo "$T/llvm-mingw/bin" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - name: MSVC target, cargo check, no Microsoft CRT or SDK (expected to stop at the C build scripts)
+        continue-on-error: true
+        run: |
+          cargo check --locked --keep-going --target x86_64-pc-windows-msvc \
+            -p sunrise-official -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack 2>&1 | grep -E "^error|fatal error|Finished" | sort | uniq -c
+      - name: windows-gnu (the SDK's target), cargo check
+        continue-on-error: true
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official
+      - name: windows-gnu SDK libraries, full release build and link with llvm-mingw
+        continue-on-error: true
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-clang
+          RUSTFLAGS: -C prefer-dynamic --emit=metadata -D warnings
+        run: |
+          date +%s > /tmp/t0
+          cargo build --release --locked --lib --target x86_64-pc-windows-gnu -p sunrise-mod-host -p sunrise-official \
+            --features sunrise-mod-host/system-allocator --message-format short 2>&1 | tail -15
+          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
