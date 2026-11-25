@@ -122,7 +122,7 @@ pub const CORE_PACK: (&str, &str, &str) = ("minecraft", "core", sunrise_protocol
 mod pack_registries;
 use pack_registries::bind_dialog_tags;
 pub use pack_registries::{
-    ChatType, PackRegistryDefinitions, REGISTRY_KINDS, RegistryKind, RegistryRef,
+    ChatType, PackRegistryDefinitions, REGISTRY_KINDS, RegistryKind, RegistryRef, refusal_report,
 };
 
 /// Bind one registry's resource and pack tags to its actual holders. Shared by
