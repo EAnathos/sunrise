@@ -3410,8 +3410,8 @@ mod damage_type_registry_tests {
         )
         .unwrap();
 
-        let dir = std::path::PathBuf::from(std::env::var_os("SUNRISE_HOME").unwrap())
-            .join("damage-type-ids");
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("damage-type-ids");
         let pack = dir.join("datapacks/model");
         let types = pack.join("data/example/damage_type");
         std::fs::create_dir_all(&types).unwrap();
