@@ -206,9 +206,10 @@ pub trait ClientRenderClientHost {
     /// attachment), `mip_levels` against `1..=RenderTargetDescriptor::max_mip_levels(size)` and
     /// a requested storage access against the adapter ([`RenderCapabilities`]): all before any
     /// GPU call, and the allocation itself sits in error scopes, so a refusal is an `Err`.
-    /// Contents are retained across frames until cleared by an [`OffscreenPass`] or
-    /// reallocated by [`RenderTargetRef::resize`]. A target survives a resource reload and a
-    /// world close, and is freed by [`RenderTargetRef::release`] or when its mod unloads.
+    /// Contents are retained across frames until reallocated by [`RenderTargetRef::resize`]. A
+    /// target survives a resource reload and a world close, and is freed by
+    /// [`RenderTargetRef::release`] or when its mod unloads. A device refusal (out of memory or
+    /// a validation failure) is [`RenderTargetError::Device`].
     fn create_render_target(
         &self,
         desc: &RenderTargetDescriptor,

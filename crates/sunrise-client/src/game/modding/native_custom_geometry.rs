@@ -605,26 +605,13 @@ impl Game<'_> {
         renderer.render_target_release(mod_api::content::crash::current_native_mod(), target)
     }
     /// Validate and resolve per-draw set-1 [`mod_api::DrawBindings`] against pipeline `slot`'s
-    /// declared `BindGroupLayout` and `push_constant_size`.
+    /// declared `BindGroupLayout` and `push_constant_size`, refusing a mip level bound in ways one
+    /// pass cannot combine with [`PipelineDrawError::TargetReadWriteHazard`].
     fn resolve_draw_bindings(
         &self,
         draw: &mut WorldGeometry,
         slot: u32,
         bindings: &mod_api::DrawBindings<'_>,
-    ) -> Result<Option<sunrise_client::gfx::mod_pipelines::ResolvedDrawBindings>, PipelineDrawError>
-    {
-        self.resolve_draw_bindings_for_target(draw, slot, bindings, None)
-    }
-
-    /// Validate and resolve per-draw set-1 [`mod_api::DrawBindings`] for either the main world
-    /// pass (`active_target = None`) or an offscreen pass (`active_target = Some((target, mip_level))`),
-    /// refusing self-sampling with [`PipelineDrawError::TargetReadWriteHazard`].
-    pub(super) fn resolve_draw_bindings_for_target(
-        &self,
-        draw: &mut WorldGeometry,
-        slot: u32,
-        bindings: &mod_api::DrawBindings<'_>,
-        active_target: Option<(mod_api::RenderTargetRef, u32)>,
     ) -> Result<Option<sunrise_client::gfx::mod_pipelines::ResolvedDrawBindings>, PipelineDrawError>
     {
         let (layout, pc_size) = self
@@ -665,6 +652,7 @@ impl Game<'_> {
             Texture {
                 view_id: u64,
                 view: wgpu::TextureView,
+                mips: Option<sunrise_client::gfx::mod_render_targets::TargetMips>,
             },
             TexelBytes(Vec<u8>),
             Storage(sunrise_client::gfx::mod_storage::ResolvedStorageRange),
@@ -672,11 +660,10 @@ impl Game<'_> {
                 view_id: u64,
                 view: wgpu::TextureView,
                 format: wgpu::TextureFormat,
+                mips: sunrise_client::gfx::mod_render_targets::TargetMips,
             },
         }
         let mut staged = Vec::with_capacity(layout.entries.len());
-        let mut sampled_mips: Vec<mod_api::RenderTargetMipView> = Vec::new();
-        let mut written_images: Vec<mod_api::StorageImageBinding> = Vec::new();
         for decl in &layout.entries {
             let mut matches = bindings
                 .entries
@@ -717,6 +704,7 @@ impl Game<'_> {
                     mod_api::BindingKind::CombinedImageSampler { filter, .. },
                     mod_api::BindingValue::Texture(source),
                 ) => {
+                    let mut mips = None;
                     let (view_id, view) = match source {
                         mod_api::TextureSource::AtlasSprite(id) => {
                             let sprite_key = id
@@ -753,42 +741,34 @@ impl Game<'_> {
                         mod_api::TextureSource::Lightmap => renderer.mod_lightmap_texture_view(),
                         mod_api::TextureSource::RenderTargetColor(target, attachment) => {
                             let filterable = filter == mod_api::SamplerFilter::Linear;
-                            sampled_mips.push(mod_api::RenderTargetMipView::new(
-                                *target,
-                                *attachment,
-                                0,
-                                u32::MAX,
-                            ));
-                            renderer.resolve_mod_render_target_color(
-                                owner,
-                                active_target,
-                                *target,
-                                *attachment,
-                                filterable,
-                            )?
+                            let (id, view, target_mips) = renderer
+                                .resolve_mod_render_target_color(
+                                    owner,
+                                    *target,
+                                    *attachment,
+                                    filterable,
+                                )?;
+                            mips = Some(target_mips);
+                            (id, view)
                         }
                         mod_api::TextureSource::RenderTargetDepth(target) => {
                             let filterable = filter == mod_api::SamplerFilter::Linear;
-                            renderer.resolve_mod_render_target_depth(
-                                owner,
-                                active_target,
-                                *target,
-                                filterable,
-                            )?
+                            renderer.resolve_mod_render_target_depth(owner, *target, filterable)?
                         }
                         mod_api::TextureSource::RenderTargetColorMip(view) => {
                             let filterable = filter == mod_api::SamplerFilter::Linear;
-                            sampled_mips.push(*view);
-                            renderer.resolve_mod_render_target_color_mips(
-                                owner,
-                                active_target,
-                                *view,
-                                filterable,
-                            )?
+                            let (id, view, target_mips) = renderer
+                                .resolve_mod_render_target_color_mips(owner, *view, filterable)?;
+                            mips = Some(target_mips);
+                            (id, view)
                         }
                         _ => return Err(PipelineDrawError::InvalidBinding),
                     };
-                    staged.push(StagedEntry::Texture { view_id, view });
+                    staged.push(StagedEntry::Texture {
+                        view_id,
+                        view,
+                        mips,
+                    });
                 }
                 (
                     mod_api::BindingKind::TexelBuffer { format },
@@ -835,27 +815,31 @@ impl Game<'_> {
                     mod_api::BindingKind::StorageImage { access },
                     mod_api::BindingValue::StorageImage(image),
                 ) => {
-                    let (view_id, view, format) =
-                        renderer.resolve_mod_storage_image(owner, active_target, access, *image)?;
-                    if access != mod_api::StorageImageAccess::ReadOnly {
-                        written_images.push(*image);
-                    }
+                    let (view_id, view, format, mips) =
+                        renderer.resolve_mod_storage_image(owner, access, *image)?;
                     staged.push(StagedEntry::StorageImage {
                         view_id,
                         view,
                         format,
+                        mips,
                     });
                 }
                 _ => return Err(PipelineDrawError::InvalidBinding),
             }
         }
-        // A mip level a draw writes as a storage image is not also sampled by it.
-        if written_images.iter().any(|image| {
-            sampled_mips.iter().any(|view| {
-                view.target == image.target
-                    && view.attachment == image.attachment
-                    && (view.base_mip..view.base_mip.saturating_add(view.mip_levels))
-                        .contains(&image.mip_level)
+        // One render pass gives a mip level one usage: a draw binds no level both as a storage
+        // image it writes and as anything else (a sampled view, or another storage access).
+        let mips_of = |entry: &StagedEntry<'_>| match entry {
+            StagedEntry::Texture { mips, .. } => *mips,
+            StagedEntry::StorageImage { mips, .. } => Some(*mips),
+            _ => None,
+        };
+        if staged.iter().enumerate().any(|(i, a)| {
+            mips_of(a).is_some_and(|a| {
+                staged[i + 1..]
+                    .iter()
+                    .filter_map(mips_of)
+                    .any(|b| a.conflicts_with(&b))
             })
         }) {
             return Err(PipelineDrawError::TargetReadWriteHazard);
@@ -900,11 +884,16 @@ impl Game<'_> {
                         },
                     );
                 }
-                StagedEntry::Texture { view_id, view } => {
+                StagedEntry::Texture {
+                    view_id,
+                    view,
+                    mips,
+                } => {
                     resolved_entries.push(
                         sunrise_client::gfx::mod_pipelines::ResolvedSet1Entry::Texture {
                             view_id,
                             view,
+                            mips,
                         },
                     );
                 }
@@ -922,12 +911,14 @@ impl Game<'_> {
                     view_id,
                     view,
                     format,
+                    mips,
                 } => {
                     resolved_entries.push(
                         sunrise_client::gfx::mod_pipelines::ResolvedSet1Entry::StorageImage {
                             view_id,
                             view,
                             format,
+                            mips,
                         },
                     );
                 }

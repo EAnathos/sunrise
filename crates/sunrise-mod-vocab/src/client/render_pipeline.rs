@@ -2442,9 +2442,9 @@ pub enum TextureSource<'a> {
     /// non-filtering [`SamplerFilter::Nearest`] sampler).
     RenderTargetDepth(RenderTargetRef),
     /// A mip range of a colour attachment of a mod-owned offscreen [`RenderTargetRef`]
-    /// (`GpuDevice.createTextureView(texture, baseMipLevel, mipLevels)`). Sampling the mips of a
-    /// target the active offscreen pass renders into is allowed as long as the range does not
-    /// contain the pass's [`OffscreenPass::mip_level`].
+    /// (`GpuDevice.createTextureView(texture, baseMipLevel, mipLevels)`). A draw that samples a
+    /// level is skipped when a draw in the same pass binds that level as a storage image it
+    /// writes.
     RenderTargetColorMip(RenderTargetMipView),
 }
 
@@ -2529,8 +2529,9 @@ pub struct RenderCapabilities {
     /// `R32Float` render target is bound with [`SamplerFilter::Nearest`] only.
     pub float32_filterable: bool,
     /// The render target colour formats that support [`StorageImageAccess::ReadWrite`] storage
-    /// images on this adapter. [`StorageImageAccess::WriteOnly`] and
-    /// [`StorageImageAccess::ReadOnly`] work for every [`RenderTargetFormat`].
+    /// images on this adapter. Whether a format supports [`StorageImageAccess::WriteOnly`] or
+    /// [`StorageImageAccess::ReadOnly`] is also the adapter's answer: creating the target
+    /// refuses with [`RenderTargetError::UnsupportedStorage`] when it does not.
     pub read_write_storage: Vec<RenderTargetFormat>,
 }
 
@@ -2541,8 +2542,8 @@ pub struct RenderCapabilities {
 pub enum RenderTargetError {
     /// No GPU renderer is available in this context.
     Unavailable,
-    /// The handle was destroyed, its owner mod was disabled, the world closed, or resources
-    /// reloaded. Retired handles never become valid again.
+    /// The handle was released or its owner mod was unloaded. Retired handles never become
+    /// valid again.
     Stale,
     /// The calling mod does not own this render target.
     NotOwned,
@@ -2552,9 +2553,7 @@ pub enum RenderTargetError {
     TooManyColorTargets,
     /// Both `color_targets` was empty and `depth` was [`RenderTargetDepth::None`].
     NoAttachments,
-    /// `mip_levels` was 0 or more than [`RenderTargetDescriptor::max_mip_levels`] of the size
-    /// (or more than 1 with a depth attachment), or a pass or view named a mip level the target
-    /// does not have.
+    /// `mip_levels` was 0 or more than [`RenderTargetDescriptor::max_mip_levels`] of the size.
     InvalidMipLevels,
     /// [`RenderTargetDescriptor::storage`] was set on a target with no colour attachment (depth
     /// attachments cannot be storage textures).
@@ -2562,13 +2561,15 @@ pub enum RenderTargetError {
     /// A colour format of the target does not support the requested storage access on this
     /// adapter ([`RenderCapabilities`]).
     UnsupportedStorage,
+    /// The GPU device refused the allocation (out of memory or a validation failure).
+    Device,
 }
 
 impl std::fmt::Display for RenderTargetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unavailable => "GPU renderer is unavailable",
-            Self::Stale => "render target handle is stale or destroyed",
+            Self::Stale => "render target handle is stale or released",
             Self::NotOwned => "render target handle is owned by another mod",
             Self::InvalidSize => {
                 "render target size must be >= 1 and <= device max texture dimension"
@@ -2582,6 +2583,7 @@ impl std::fmt::Display for RenderTargetError {
             Self::UnsupportedStorage => {
                 "this adapter does not support that storage access for the colour format"
             }
+            Self::Device => "the GPU device refused the render target allocation",
         })
     }
 }
@@ -2598,8 +2600,8 @@ impl crate::NoBackend for RenderTargetError {
 /// [`crate::prelude::ClientRenderClientHost::create_render_target`] (vanilla 26.3
 /// `com.mojang.blaze3d.resource.RenderTargetDescriptor` / `TextureTarget`).
 ///
-/// Mod-owned targets always retain their contents across frames until cleared by an
-/// [`OffscreenPass`] or reallocated by [`RenderTargetRef::resize`].
+/// Mod-owned targets retain their contents across frames until reallocated by
+/// [`RenderTargetRef::resize`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 // no wire: local client offscreen render target descriptor.
@@ -2612,12 +2614,13 @@ pub struct RenderTargetDescriptor {
     /// Optional depth/stencil attachment.
     pub depth: RenderTargetDepth,
     /// Mip levels of every colour attachment (vanilla's `mipLevels` of `createTexture`): at
-    /// least 1 and at most [`Self::max_mip_levels`] of `size`. Default 1. A target with more
-    /// than one mip level has no depth attachment, and a resize keeps the count.
+    /// least 1 and at most [`Self::max_mip_levels`] of `size`. Default 1. A depth attachment
+    /// always has a single level. A resize keeps the count.
     pub mip_levels: u32,
     /// The storage access the colour attachments are created for (`None`, the default, makes no
-    /// storage image possible). Refused with [`RenderTargetError::UnsupportedStorage`] when a
-    /// colour format does not support it on this adapter.
+    /// storage image possible). Refused with [`RenderTargetError::UnsupportedStorage`] unless
+    /// every colour format's `TextureFormatFeatures` on this adapter allow `STORAGE_BINDING`
+    /// and the matching `STORAGE_READ_ONLY`, `STORAGE_WRITE_ONLY` or `STORAGE_READ_WRITE` flag.
     pub storage: Option<StorageImageAccess>,
 }
 
@@ -2695,10 +2698,7 @@ impl RenderTargetDescriptor {
         if self.color_targets.is_empty() && self.depth == RenderTargetDepth::None {
             return Err(RenderTargetError::NoAttachments);
         }
-        if self.mip_levels == 0
-            || self.mip_levels > Self::max_mip_levels(self.size)
-            || (self.mip_levels > 1 && self.depth != RenderTargetDepth::None)
-        {
+        if self.mip_levels == 0 || self.mip_levels > Self::max_mip_levels(self.size) {
             return Err(RenderTargetError::InvalidMipLevels);
         }
         if self.storage.is_some() && self.color_targets.is_empty() {
@@ -2735,8 +2735,7 @@ impl<H: crate::ClientHost + ?Sized> RenderTargetContext for H {
 /// Generational handle to a mod-owned offscreen render target, created via
 /// [`crate::prelude::ClientRenderClientHost::create_render_target`].
 ///
-/// Targets always retain their contents across frames until cleared or resized. Handles are
-/// owner-checked. A target survives a resource reload and a world close, and is freed by
+/// Targets retain their contents across frames until resized. Handles are owner-checked. A target survives a resource reload and a world close, and is freed by
 /// [`Self::release`] or when its mod unloads.
 // no wire: process-local generational handle to a retained GPU render target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2798,97 +2797,6 @@ impl crate::__private::game::Fields for RenderTargetRef {
             generation: self.0,
             slot: self.1,
         }
-    }
-}
-
-/// Configuration for an offscreen render pass targeting a mod-owned [`RenderTargetRef`].
-///
-/// Used by `frame_graph_setup` for world offscreen passes and by picture-in-picture GUI
-/// renderers. Unset clear ops (`None`) preserve the target's existing contents (`LoadOp::Load`).
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-// no wire: local client offscreen render pass configuration.
-pub struct OffscreenPass {
-    /// Destination offscreen render target.
-    pub target: RenderTargetRef,
-    /// Per-colour-attachment clear values (`None` = preserve existing pixels, `Some(rgba)` =
-    /// clear to `rgba`). Entries beyond the target's attachment count are ignored; omitted
-    /// trailing entries preserve existing pixels.
-    pub clear_color: Vec<Option<[f32; 4]>>,
-    /// Depth clear value (`None` = preserve existing depth, `Some(d)` = clear to `d`, e.g.
-    /// `0.0` for reversed-Z).
-    pub clear_depth: Option<f32>,
-    /// Stencil clear value when the target has a stencil aspect (`None` = preserve).
-    pub clear_stencil: Option<u32>,
-    /// Optional column-major 4x4 projection matrix overriding `Projection.ProjMat` for this pass.
-    pub projection: Option<[f32; 16]>,
-    /// Optional column-major 4x4 model-view matrix overriding `DynamicTransforms.ModelViewMat`
-    /// for this pass.
-    pub view: Option<[f32; 16]>,
-    /// The mip level of the target's attachments the pass renders into (default 0), at that
-    /// level's size (`GpuTextureView.getWidth(mipLevel)`). Must be below the target's
-    /// [`RenderTargetDescriptor::mip_levels`].
-    pub mip_level: u32,
-}
-
-impl OffscreenPass {
-    /// Start an offscreen pass targeting `target` that preserves all existing attachment contents.
-    pub fn new(target: RenderTargetRef) -> Self {
-        Self {
-            target,
-            clear_color: Vec::new(),
-            clear_depth: None,
-            clear_stencil: None,
-            projection: None,
-            view: None,
-            mip_level: 0,
-        }
-    }
-
-    /// Render into mip level `mip_level` of the target (default 0).
-    pub fn mip_level(mut self, mip_level: u32) -> Self {
-        self.mip_level = mip_level;
-        self
-    }
-
-    /// Set per-attachment colour clear operations.
-    pub fn clear_color(mut self, clears: impl IntoIterator<Item = Option<[f32; 4]>>) -> Self {
-        self.clear_color = clears.into_iter().collect();
-        self
-    }
-
-    /// Clear colour attachment 0 to `rgba`.
-    pub fn clear_color_0(mut self, rgba: [f32; 4]) -> Self {
-        if self.clear_color.is_empty() {
-            self.clear_color.push(Some(rgba));
-        } else {
-            self.clear_color[0] = Some(rgba);
-        }
-        self
-    }
-
-    /// Clear the depth attachment to `depth`.
-    pub fn clear_depth(mut self, depth: f32) -> Self {
-        self.clear_depth = Some(depth);
-        self
-    }
-
-    /// Clear the stencil attachment to `stencil`.
-    pub fn clear_stencil(mut self, stencil: u32) -> Self {
-        self.clear_stencil = Some(stencil);
-        self
-    }
-
-    /// Override `Projection.ProjMat` (column-major 4x4) for draws inside this pass.
-    pub fn projection(mut self, matrix: [f32; 16]) -> Self {
-        self.projection = Some(matrix);
-        self
-    }
-
-    /// Override `DynamicTransforms.ModelViewMat` (column-major 4x4) for draws inside this pass.
-    pub fn view(mut self, matrix: [f32; 16]) -> Self {
-        self.view = Some(matrix);
-        self
     }
 }
 
@@ -3916,8 +3824,9 @@ pub enum PipelineDrawError {
     /// A retained [`UniformBufferRef`] in [`DrawBindings`] was stale, not owned, or unavailable.
     Buffer(BufferError),
     /// A [`TextureSource::RenderTargetColor`] or [`TextureSource::RenderTargetDepth`] in
-    /// [`DrawBindings`] references the same [`RenderTargetRef`] that the active offscreen pass is
-    /// writing to.
+    /// [`DrawBindings`] binds a mip level of a [`RenderTargetRef`] both as a storage image and
+    /// as something else the draw reads or writes (a sampled view, or a storage image of another
+    /// access), which one render pass cannot do.
     TargetReadWriteHazard,
 }
 
@@ -4930,19 +4839,6 @@ mod tests {
             vec!["size", "resize", "size", "release"]
         );
 
-        let pass = OffscreenPass::new(rt)
-            .clear_color_0([0.1, 0.2, 0.3, 1.0])
-            .clear_depth(0.0)
-            .clear_stencil(0)
-            .projection([1.0; 16])
-            .view([2.0; 16]);
-        assert_eq!(pass.target, rt);
-        assert_eq!(pass.clear_color, vec![Some([0.1, 0.2, 0.3, 1.0])]);
-        assert_eq!(pass.clear_depth, Some(0.0));
-        assert_eq!(pass.clear_stencil, Some(0));
-        assert_eq!(pass.projection, Some([1.0; 16]));
-        assert_eq!(pass.view, Some([2.0; 16]));
-
         let bindings = DrawBindings::new()
             .texture("uColor", TextureSource::RenderTargetColor(rt, 0))
             .texture("uDepth", TextureSource::RenderTargetDepth(rt));
@@ -4972,13 +4868,13 @@ mod tests {
             rgba([64, 64]).mip_levels(0).validate(8192),
             Err(RenderTargetError::InvalidMipLevels)
         );
-        // A mip chain has no depth attachment.
+        // The colour chain does not stop a depth attachment, which keeps a single level.
         assert_eq!(
             rgba([64, 64])
                 .depth(RenderTargetDepth::Depth32Float)
                 .mip_levels(2)
                 .validate(8192),
-            Err(RenderTargetError::InvalidMipLevels)
+            Ok(())
         );
         // Depth cannot be a storage texture.
         assert_eq!(
@@ -5015,7 +4911,5 @@ mod tests {
             bindings.entries[1],
             ("uNext", BindingValue::StorageImage(i)) if i == image
         ));
-        assert_eq!(OffscreenPass::new(rt).mip_level, 0);
-        assert_eq!(OffscreenPass::new(rt).mip_level(3).mip_level, 3);
     }
 }

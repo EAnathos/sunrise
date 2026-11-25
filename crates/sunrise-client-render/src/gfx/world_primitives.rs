@@ -761,6 +761,12 @@ impl WorldPrimitives {
         self.pipelines.forget_storage(released);
     }
 
+    /// Forget the warnings about released mod render target textures (see
+    /// [`mod_pipelines::ModPipelines::forget_render_targets`]).
+    pub fn forget_render_targets(&mut self, released: &[u64]) {
+        self.pipelines.forget_render_targets(released);
+    }
+
     /// Uploads this frame's `batch`, drawn with `view_proj` (camera-relative world to clip,
     /// jittered as the world is) into a frame `viewport` pixels big, sampling `atlas`. When
     /// `vanilla_blocks` is `Some`, mod GLSL pipelines bind those `core_lines::uniforms` blocks
@@ -1229,23 +1235,6 @@ impl WorldPrimitives {
         }
         self.pipelines
             .draw_excluding(pass, &self.indices, first, last, &self.bound_mod_slots);
-    }
-
-    /// Execute one mod-owned offscreen render pass (`OffscreenPass`) into `data.target`.
-    pub fn execute_offscreen_pass(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        data: &super::mod_pipelines::OffscreenPassData<'_>,
-    ) {
-        let upload: Upload<'_> = &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes);
-        let needed_quads = self.pipelines.offscreen_needed_quads(data.draws);
-        if needed_quads > 0 {
-            self.reserve_indices(device, upload, needed_quads);
-        }
-        self.pipelines
-            .execute_offscreen_pass(device, queue, encoder, &self.indices, data);
     }
 }
 

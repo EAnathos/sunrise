@@ -2,9 +2,9 @@
 //!
 //! Target dimensions are bounded strictly by `device.limits().max_texture_dimension_2d` and
 //! colour attachment counts by [`mod_api::MAX_COLOR_TARGETS`] (zero uncited per-mod cap).
-//! Targets always retain their contents across frames until cleared by an
-//! [`mod_api::OffscreenPass`] or reallocated by [`mod_api::RenderTargetRef::resize`]. Calling
-//! `resize` with the current dimensions is a no-op that preserves existing pixels.
+//! Targets retain their contents across frames until reallocated by
+//! [`mod_api::RenderTargetRef::resize`]. Calling `resize` with the current dimensions is a no-op
+//! that preserves existing pixels.
 //!
 //! Colour attachments can carry a mip chain (`mip_levels`, vanilla's `GpuTexture.getMipLevels`)
 //! and storage usage; each mip level has its own single-level view (`GpuTextureView` with
@@ -15,14 +15,73 @@
 
 use mod_api::__private::game::Fields;
 use mod_api::{
-    OffscreenPass, PipelineDrawError, RenderCapabilities, RenderTargetDepth,
-    RenderTargetDescriptor, RenderTargetError, RenderTargetFormat, RenderTargetRef,
-    StorageImageAccess, StorageImageBinding,
+    PipelineDrawError, RenderCapabilities, RenderTargetDepth, RenderTargetDescriptor,
+    RenderTargetError, RenderTargetFormat, RenderTargetRef, StorageImageAccess,
+    StorageImageBinding,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The pass a draw runs in: the render target it renders into and the mip level of it.
-pub type ActivePass = (RenderTargetRef, u32);
+/// How a draw binding uses a mip range of a render target colour attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetUse {
+    /// Sampled through a texture view.
+    Sampled,
+    /// A read-only storage image.
+    StorageReadOnly,
+    /// A write-only storage image.
+    StorageWriteOnly,
+    /// A read-write storage image.
+    StorageReadWrite,
+}
+
+impl TargetUse {
+    /// This use as one bit, for a set of the uses of one level.
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether this use writes the level.
+    pub const fn writes(self) -> bool {
+        matches!(self, Self::StorageWriteOnly | Self::StorageReadWrite)
+    }
+
+    /// Whether the uses in `bits` (see [`Self::bit`]) cannot share one render pass: wgpu gives
+    /// each texture subresource one usage per pass, and a write usage combines with no other
+    /// (read-only storage and sampling are both read-only usages and combine).
+    pub const fn conflict(bits: u8) -> bool {
+        let writes = Self::StorageWriteOnly.bit() | Self::StorageReadWrite.bit();
+        bits & writes != 0 && !bits.is_power_of_two()
+    }
+}
+
+/// The mip range of one colour attachment that a draw's binding uses, for the check that no
+/// render pass gives a level two usages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetMips {
+    /// Identifies the attachment's texture: unique per allocation, so a resize makes a new one.
+    pub texture: u64,
+    /// First mip level of the range.
+    pub base_mip: u32,
+    /// Number of mip levels from `base_mip`.
+    pub mip_levels: u32,
+    /// How the binding uses the range.
+    pub usage: TargetUse,
+}
+
+impl TargetMips {
+    /// The levels of the range.
+    pub fn levels(&self) -> std::ops::Range<u32> {
+        self.base_mip..self.base_mip + self.mip_levels
+    }
+
+    /// Whether `self` and `other` use a shared level in ways one render pass cannot combine.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        self.texture == other.texture
+            && self.levels().start < other.levels().end
+            && other.levels().start < self.levels().end
+            && TargetUse::conflict(self.usage.bit() | other.usage.bit())
+    }
+}
 
 /// Starting view ID for mod render target views, disjoint from [`super::mod_uniforms`] view IDs
 /// so `ModPipelines`' set-1 bind-group cache keys never collide.
@@ -46,18 +105,6 @@ pub fn wgpu_depth_format(depth: RenderTargetDepth) -> Option<wgpu::TextureFormat
         RenderTargetDepth::Depth24PlusStencil8 => Some(wgpu::TextureFormat::Depth24PlusStencil8),
         _ => None,
     }
-}
-
-/// Cloned texture views and format metadata for executing an [`OffscreenPass`] without holding
-/// the [`ModRenderTargets`] mutex across GPU pass recording.
-pub struct ResolvedOffscreenTarget {
-    pub handle: RenderTargetRef,
-    pub size: [u32; 2],
-    pub color_views: Vec<wgpu::TextureView>,
-    pub color_formats: Vec<wgpu::TextureFormat>,
-    pub depth_view: Option<wgpu::TextureView>,
-    pub depth_format: Option<wgpu::TextureFormat>,
-    pub has_stencil: bool,
 }
 
 struct ColorAttachment {
@@ -101,6 +148,8 @@ pub struct ModRenderTargets {
     next_generation: u64,
     slots: Vec<Option<ModRenderTarget>>,
     next_view_id: u64,
+    /// The textures of attachments freed since the last [`Self::take_released`].
+    released: Vec<u64>,
 }
 
 impl Default for ModRenderTargets {
@@ -109,6 +158,7 @@ impl Default for ModRenderTargets {
             next_generation: 0,
             slots: Vec::new(),
             next_view_id: FIRST_TARGET_VIEW_ID,
+            released: Vec::new(),
         }
     }
 }
@@ -214,9 +264,8 @@ impl ModRenderTargets {
         });
         let validation = pollster::block_on(validation.pop());
         let out_of_memory = pollster::block_on(out_of_memory.pop());
-        if let Some(error) = validation.or(out_of_memory) {
-            log::warn!("Sunrise: a mod render target was refused by the device: {error}");
-            return Err(RenderTargetError::InvalidSize);
+        if validation.or(out_of_memory).is_some() {
+            return Err(RenderTargetError::Device);
         }
         Ok((colors, depth))
     }
@@ -309,6 +358,8 @@ impl ModRenderTargets {
         let slot = handle.fields().slot as usize;
         if let Some(entry) = self.slots.get_mut(slot).and_then(Option::as_mut) {
             entry.size = size;
+            self.released
+                .extend(entry.colors.iter().map(|color| color.view_id));
             entry.colors = colors;
             entry.depth = depth;
         }
@@ -332,8 +383,16 @@ impl ModRenderTargets {
     ) -> Result<(), RenderTargetError> {
         self.get_owned(owner, handle)?;
         let slot = handle.fields().slot as usize;
-        self.slots[slot] = None;
+        if let Some(entry) = self.slots[slot].take() {
+            self.released
+                .extend(entry.colors.iter().map(|color| color.view_id));
+        }
         Ok(())
+    }
+
+    /// The textures (see [`TargetMips::texture`]) freed since the last call.
+    pub fn take_released(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.released)
     }
 
     /// Free every render target owned by a mod in `unloaded`.
@@ -342,31 +401,30 @@ impl ModRenderTargets {
             if slot
                 .as_ref()
                 .is_some_and(|rt| rt.owner.is_some_and(|id| unloaded.contains(id)))
+                && let Some(entry) = slot.take()
             {
-                *slot = None;
+                self.released
+                    .extend(entry.colors.iter().map(|color| color.view_id));
             }
         }
     }
 
     /// Resolve every mip level of a colour attachment for shader sampling
-    /// (`TextureSource::RenderTargetColor`), enforcing the self-sampling hazard check
-    /// (`PipelineDrawError::TargetReadWriteHazard`).
+    /// (`TextureSource::RenderTargetColor`).
     pub fn resolve_color(
         &mut self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         handle: RenderTargetRef,
         attachment: u8,
         filterable: bool,
         float32_filterable: bool,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, TargetMips), PipelineDrawError> {
         let mip_levels = self
             .get_owned(owner, handle)
             .map_err(|_| PipelineDrawError::InvalidBinding)?
             .mip_levels;
         self.resolve_color_mips(
             owner,
-            active,
             mod_api::RenderTargetMipView::new(handle, attachment, 0, mip_levels),
             filterable,
             float32_filterable,
@@ -375,61 +433,52 @@ impl ModRenderTargets {
 
     /// Resolve a mip range of a colour attachment for shader sampling
     /// (`TextureSource::RenderTargetColorMip`). Refused with
-    /// `PipelineDrawError::TargetReadWriteHazard` when the pass renders into a level of the
-    /// range, and with `PipelineDrawError::InvalidBinding` for a range outside the chain.
+    /// `PipelineDrawError::InvalidBinding` for a range outside the chain.
     pub fn resolve_color_mips(
         &mut self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         view: mod_api::RenderTargetMipView,
         filterable: bool,
         float32_filterable: bool,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, TargetMips), PipelineDrawError> {
         let (handle, base, count) = (view.target, view.base_mip, view.mip_levels);
-        let mip_levels = self
+        let entry = self
             .get_owned(owner, handle)
-            .map_err(|_| PipelineDrawError::InvalidBinding)?
-            .mip_levels;
+            .map_err(|_| PipelineDrawError::InvalidBinding)?;
+        let mip_levels = entry.mip_levels;
         let end = base
             .checked_add(count)
             .ok_or(PipelineDrawError::InvalidBinding)?;
         if count == 0 || end > mip_levels {
             return Err(PipelineDrawError::InvalidBinding);
         }
-        if let Some((active_target, active_mip)) = active
-            && active_target == handle
-            && (base..end).contains(&active_mip)
-        {
-            return Err(PipelineDrawError::TargetReadWriteHazard);
-        }
-        let needs_range_view = count > 1
-            && (base != 0 || count != mip_levels)
-            && self
-                .get_owned(owner, handle)
-                .ok()
-                .and_then(|entry| entry.colors.get(view.attachment as usize))
-                .is_some_and(|color| !color.ranges.contains_key(&(base, count)));
-        let new_id = needs_range_view.then(|| self.alloc_view_id());
-        let slot = handle.fields().slot as usize;
-        let entry = self
-            .slots
-            .get_mut(slot)
-            .and_then(Option::as_mut)
-            .ok_or(PipelineDrawError::InvalidBinding)?;
         let color = entry
             .colors
-            .get_mut(view.attachment as usize)
+            .get(view.attachment as usize)
             .ok_or(PipelineDrawError::InvalidBinding)?;
         if filterable && color.format == wgpu::TextureFormat::R32Float && !float32_filterable {
             return Err(PipelineDrawError::InvalidBinding);
         }
+        let mips = TargetMips {
+            texture: color.view_id,
+            base_mip: base,
+            mip_levels: count,
+            usage: TargetUse::Sampled,
+        };
         if count == 1 {
             let (id, view) = &color.mips[base as usize];
-            return Ok((*id, view.clone()));
+            return Ok((*id, view.clone(), mips));
         }
         if base == 0 && count == mip_levels {
-            return Ok((color.view_id, color.view.clone()));
+            return Ok((color.view_id, color.view.clone(), mips));
         }
+        let new_id = (!color.ranges.contains_key(&(base, count))).then(|| self.alloc_view_id());
+        let color = self
+            .slots
+            .get_mut(handle.fields().slot as usize)
+            .and_then(Option::as_mut)
+            .and_then(|entry| entry.colors.get_mut(view.attachment as usize))
+            .ok_or(PipelineDrawError::InvalidBinding)?;
         let texture = &color.texture;
         let (id, view) = color.ranges.entry((base, count)).or_insert_with(|| {
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -440,21 +489,19 @@ impl ModRenderTargets {
             });
             (new_id.unwrap_or_default(), view)
         });
-        Ok((*id, view.clone()))
+        Ok((*id, view.clone(), mips))
     }
 
     /// Resolve one mip level of a colour attachment as a storage image
     /// ([`mod_api::BindingKind::StorageImage`]) of `access`, with the format of its texture.
     /// Refused with `PipelineDrawError::InvalidBinding` when the target was not created for
-    /// `access` or the level does not exist, and with `PipelineDrawError::TargetReadWriteHazard`
-    /// when the pass renders into that level.
+    /// `access` or the level does not exist.
     pub fn resolve_storage_image(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         access: StorageImageAccess,
         image: StorageImageBinding,
-    ) -> Result<(u64, wgpu::TextureView, wgpu::TextureFormat), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, wgpu::TextureFormat, TargetMips), PipelineDrawError> {
         let entry = self
             .get_owned(owner, image.target)
             .map_err(|_| PipelineDrawError::InvalidBinding)?;
@@ -470,24 +517,26 @@ impl ModRenderTargets {
             .mips
             .get(image.mip_level as usize)
             .ok_or(PipelineDrawError::InvalidBinding)?;
-        if active == Some((image.target, image.mip_level)) {
-            return Err(PipelineDrawError::TargetReadWriteHazard);
-        }
-        Ok((*id, view.clone(), color.format))
+        let mips = TargetMips {
+            texture: color.view_id,
+            base_mip: image.mip_level,
+            mip_levels: 1,
+            usage: match access {
+                StorageImageAccess::ReadOnly => TargetUse::StorageReadOnly,
+                StorageImageAccess::WriteOnly => TargetUse::StorageWriteOnly,
+                _ => TargetUse::StorageReadWrite,
+            },
+        };
+        Ok((*id, view.clone(), color.format, mips))
     }
 
-    /// Resolve the depth aspect for shader sampling (`TextureSource::RenderTargetDepth`),
-    /// enforcing the self-sampling hazard check (`PipelineDrawError::TargetReadWriteHazard`).
+    /// Resolve the depth aspect for shader sampling (`TextureSource::RenderTargetDepth`).
     pub fn resolve_depth(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         handle: RenderTargetRef,
         filterable: bool,
     ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
-        if active.is_some_and(|(target, _)| target == handle) {
-            return Err(PipelineDrawError::TargetReadWriteHazard);
-        }
         if filterable {
             return Err(PipelineDrawError::InvalidBinding);
         }
@@ -499,37 +548,6 @@ impl ModRenderTargets {
             .as_ref()
             .ok_or(PipelineDrawError::InvalidBinding)?;
         Ok((depth.view_id, depth.sample_view.clone()))
-    }
-
-    /// Snapshot the views of mip level `mip_level` and format metadata for executing an
-    /// [`OffscreenPass`]; `size` is that level's size
-    /// (`GpuTextureView.getWidth(mipLevel)`, `getHeight(mipLevel)`).
-    pub fn resolve_target(
-        &self,
-        owner: Option<&'static str>,
-        handle: RenderTargetRef,
-        mip_level: u32,
-    ) -> Result<ResolvedOffscreenTarget, RenderTargetError> {
-        let entry = self.get_owned(owner, handle)?;
-        if mip_level >= entry.mip_levels {
-            return Err(RenderTargetError::InvalidMipLevels);
-        }
-        Ok(ResolvedOffscreenTarget {
-            handle,
-            size: [
-                (entry.size[0] >> mip_level).max(1),
-                (entry.size[1] >> mip_level).max(1),
-            ],
-            color_views: entry
-                .colors
-                .iter()
-                .map(|c| c.mips[mip_level as usize].1.clone())
-                .collect(),
-            color_formats: entry.colors.iter().map(|c| c.format).collect(),
-            depth_view: entry.depth.as_ref().map(|d| d.attachment_view.clone()),
-            depth_format: entry.depth.as_ref().map(|d| d.format),
-            has_stencil: entry.depth.as_ref().is_some_and(|d| d.has_stencil),
-        })
     }
 
     /// Access the underlying colour texture of `handle` (used by GPU readback tests).
@@ -595,21 +613,31 @@ impl super::Renderer {
     }
 
     /// Allocate a mod-owned offscreen [`RenderTargetRef`] on this renderer's device. A storage
-    /// access the adapter does not support for a colour format is refused before any GPU call.
+    /// access the adapter does not support for a colour format (`TextureFormatFeatures`
+    /// `allowed_usages` without `STORAGE_BINDING`, or `flags` without the access's
+    /// `STORAGE_READ_ONLY`, `STORAGE_WRITE_ONLY` or `STORAGE_READ_WRITE`) is refused before any
+    /// GPU call.
     pub fn create_render_target(
         &self,
         owner: Option<&'static str>,
         desc: &RenderTargetDescriptor,
     ) -> Result<RenderTargetRef, RenderTargetError> {
         if let Some(access) = desc.storage {
-            let capabilities = self.render_capabilities();
+            let flag = match access {
+                StorageImageAccess::ReadOnly => wgpu::TextureFormatFeatureFlags::STORAGE_READ_ONLY,
+                StorageImageAccess::WriteOnly => {
+                    wgpu::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY
+                }
+                _ => wgpu::TextureFormatFeatureFlags::STORAGE_READ_WRITE,
+            };
             let supported = |format: RenderTargetFormat| {
-                self.adapter
-                    .get_texture_format_features(wgpu_color_format(format))
+                let features = self
+                    .adapter
+                    .get_texture_format_features(wgpu_color_format(format));
+                features
                     .allowed_usages
                     .contains(wgpu::TextureUsages::STORAGE_BINDING)
-                    && (access != StorageImageAccess::ReadWrite
-                        || capabilities.read_write_storage.contains(&format))
+                    && features.flags.contains(flag)
             };
             if !desc.color_targets.iter().all(|&format| supported(format)) {
                 return Err(RenderTargetError::UnsupportedStorage);
@@ -670,11 +698,10 @@ impl super::Renderer {
     pub fn resolve_mod_render_target_color(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         target: RenderTargetRef,
         attachment: u8,
         filterable: bool,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, TargetMips), PipelineDrawError> {
         let float32_filterable = self
             .device
             .features()
@@ -682,24 +709,16 @@ impl super::Renderer {
         self.mod_render_targets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_color(
-                owner,
-                active,
-                target,
-                attachment,
-                filterable,
-                float32_filterable,
-            )
+            .resolve_color(owner, target, attachment, filterable, float32_filterable)
     }
 
     /// Resolve a mip range of a mod render target colour attachment for set-1 sampling.
     pub fn resolve_mod_render_target_color_mips(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         view: mod_api::RenderTargetMipView,
         filterable: bool,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, TargetMips), PipelineDrawError> {
         let float32_filterable = self
             .device
             .features()
@@ -707,115 +726,41 @@ impl super::Renderer {
         self.mod_render_targets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_color_mips(owner, active, view, filterable, float32_filterable)
+            .resolve_color_mips(owner, view, filterable, float32_filterable)
     }
 
     /// Resolve one mip level of a mod render target colour attachment as a set-1 storage image.
     pub fn resolve_mod_storage_image(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         access: StorageImageAccess,
         image: StorageImageBinding,
-    ) -> Result<(u64, wgpu::TextureView, wgpu::TextureFormat), PipelineDrawError> {
+    ) -> Result<(u64, wgpu::TextureView, wgpu::TextureFormat, TargetMips), PipelineDrawError> {
         self.mod_render_targets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_storage_image(owner, active, access, image)
+            .resolve_storage_image(owner, access, image)
     }
 
     /// Resolve a mod render target depth aspect for set-1 sampling.
     pub fn resolve_mod_render_target_depth(
         &self,
         owner: Option<&'static str>,
-        active: Option<ActivePass>,
         target: RenderTargetRef,
         filterable: bool,
     ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
         self.mod_render_targets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_depth(owner, active, target, filterable)
+            .resolve_depth(owner, target, filterable)
     }
 
-    /// Snapshot attachment views for executing an [`OffscreenPass`].
-    pub fn resolve_mod_render_target(
-        &self,
-        owner: Option<&'static str>,
-        target: RenderTargetRef,
-        mip_level: u32,
-    ) -> Result<ResolvedOffscreenTarget, RenderTargetError> {
+    /// The textures of render target attachments freed since the last call.
+    pub(super) fn take_released_mod_render_targets(&self) -> Vec<u64> {
         self.mod_render_targets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_target(owner, target, mip_level)
-    }
-
-    /// Record an offscreen pass into an active `CommandEncoder` (shared seam for
-    /// `frame_graph_setup` and picture-in-picture GUI renderers).
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_mod_offscreen_pass(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        owner: Option<&'static str>,
-        pass: &OffscreenPass,
-        draws: &[super::mod_pipelines::PipelineDraw],
-        transient_vertices: &[u8],
-        transient_indices: &[u8],
-        inline_uniforms: &[u8],
-        texel_data: &[u8],
-    ) -> Result<(), RenderTargetError> {
-        let target = self.resolve_mod_render_target(owner, pass.target, pass.mip_level)?;
-        let Some(primitives) = self.world_primitives.as_mut() else {
-            return Err(RenderTargetError::Unavailable);
-        };
-        primitives.execute_offscreen_pass(
-            &self.device,
-            &self.queue,
-            encoder,
-            &super::mod_pipelines::OffscreenPassData {
-                pass,
-                target: &target,
-                draws,
-                transient_vertices,
-                transient_indices,
-                inline_uniforms,
-                texel_data,
-            },
-        );
-        Ok(())
-    }
-
-    /// Execute and submit a standalone offscreen pass onto a mod-owned [`RenderTargetRef`]
-    /// (for picture-in-picture GUI renderers running outside the world frame encoder).
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_mod_offscreen_pass(
-        &mut self,
-        owner: Option<&'static str>,
-        pass: &OffscreenPass,
-        draws: &[super::mod_pipelines::PipelineDraw],
-        transient_vertices: &[u8],
-        transient_indices: &[u8],
-        inline_uniforms: &[u8],
-        texel_data: &[u8],
-    ) -> Result<(), RenderTargetError> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Mod offscreen render pass"),
-            });
-        self.record_mod_offscreen_pass(
-            &mut encoder,
-            owner,
-            pass,
-            draws,
-            transient_vertices,
-            transient_indices,
-            inline_uniforms,
-            texel_data,
-        )?;
-        self.queue.submit([encoder.finish()]);
-        Ok(())
+            .take_released()
     }
 }
 
@@ -828,16 +773,18 @@ mod tests {
     fn clear_and_read_first_texel(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        targets: &ModRenderTargets,
+        targets: &mut ModRenderTargets,
         rt: RenderTargetRef,
         mip: u32,
         value: f64,
     ) -> f32 {
-        let resolved = targets.resolve_target(None, rt, mip).unwrap();
+        let (_, view, _) = targets
+            .resolve_color_mips(None, View::single(rt, 0, mip), false, false)
+            .unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &resolved.color_views[0],
+                view: &view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -889,7 +836,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn a_mip_chain_renders_per_level_and_refuses_the_hazards_the_pass_would_hit() {
+    fn a_mip_chain_has_a_view_per_level_and_refuses_the_storage_images_it_was_not_made_for() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
@@ -901,25 +848,23 @@ mod tests {
             .storage(StorageImageAccess::WriteOnly);
         let rt = targets.create(&device, None, &desc).unwrap();
 
-        // Each level is rendered into at its own size and holds what was drawn into it.
+        // Each level has a view of its own that holds what was drawn into it.
         for mip in 0..7 {
-            let size = 64 >> mip;
-            assert_eq!(
-                targets.resolve_target(None, rt, mip).unwrap().size,
-                [size, size]
+            clear_and_read_first_texel(
+                &device,
+                &queue,
+                &mut targets,
+                rt,
+                mip,
+                f64::from(mip) / 8.0,
             );
-            clear_and_read_first_texel(&device, &queue, &targets, rt, mip, f64::from(mip) / 8.0);
         }
         assert_eq!(
-            targets.resolve_target(None, rt, 7).map(|t| t.size),
-            Err(RenderTargetError::InvalidMipLevels)
-        );
-        assert_eq!(
-            clear_and_read_first_texel(&device, &queue, &targets, rt, 2, 0.5),
+            clear_and_read_first_texel(&device, &queue, &mut targets, rt, 2, 0.5),
             0.5
         );
         assert_eq!(
-            clear_and_read_first_texel(&device, &queue, &targets, rt, 3, 0.25),
+            clear_and_read_first_texel(&device, &queue, &mut targets, rt, 3, 0.25),
             0.25
         );
 
@@ -927,8 +872,8 @@ mod tests {
         // the views the target made.
         let id = |targets: &mut ModRenderTargets, view| {
             targets
-                .resolve_color_mips(None, None, view, false, false)
-                .map(|(id, _)| id)
+                .resolve_color_mips(None, view, false, false)
+                .map(|(id, _, _)| id)
         };
         let range = id(&mut targets, View::new(rt, 0, 2, 3)).unwrap();
         assert_eq!(id(&mut targets, View::new(rt, 0, 2, 3)), Ok(range));
@@ -936,8 +881,8 @@ mod tests {
         assert_eq!(
             id(&mut targets, View::new(rt, 0, 0, 7)),
             targets
-                .resolve_color(None, None, rt, 0, false, false)
-                .map(|(id, _)| id)
+                .resolve_color(None, rt, 0, false, false)
+                .map(|(id, _, _)| id)
         );
         for bad in [
             View::new(rt, 0, 5, 3),
@@ -951,38 +896,11 @@ mod tests {
             );
         }
 
-        // Reading level 3 while rendering into level 4 is allowed; the pass's own level and a
-        // range that holds it are the hazard.
-        let pass = Some((rt, 4));
-        let sample = |targets: &mut ModRenderTargets, view| {
-            targets
-                .resolve_color_mips(None, pass, view, false, false)
-                .map(|_| ())
-        };
-        assert_eq!(sample(&mut targets, View::single(rt, 0, 3)), Ok(()));
-        assert_eq!(sample(&mut targets, View::new(rt, 0, 0, 4)), Ok(()));
-        for hazard in [
-            View::single(rt, 0, 4),
-            View::new(rt, 0, 3, 2),
-            View::new(rt, 0, 0, 7),
-        ] {
-            assert_eq!(
-                sample(&mut targets, hazard),
-                Err(PipelineDrawError::TargetReadWriteHazard),
-                "{hazard:?}"
-            );
-        }
         let image = |mip| StorageImageBinding::new(rt, 0, mip);
         assert!(
             targets
-                .resolve_storage_image(None, pass, StorageImageAccess::WriteOnly, image(5))
+                .resolve_storage_image(None, StorageImageAccess::WriteOnly, image(5))
                 .is_ok()
-        );
-        assert_eq!(
-            targets
-                .resolve_storage_image(None, pass, StorageImageAccess::WriteOnly, image(4))
-                .map(|_| ()),
-            Err(PipelineDrawError::TargetReadWriteHazard)
         );
 
         // The target was created for write-only storage: read-only or read-write use of it, a
@@ -998,7 +916,7 @@ mod tests {
         ] {
             assert_eq!(
                 targets
-                    .resolve_storage_image(None, None, refused.0, refused.1)
+                    .resolve_storage_image(None, refused.0, refused.1)
                     .map(|_| ()),
                 Err(PipelineDrawError::InvalidBinding),
                 "{refused:?}"
@@ -1015,7 +933,6 @@ mod tests {
             targets
                 .resolve_storage_image(
                     None,
-                    None,
                     StorageImageAccess::WriteOnly,
                     StorageImageBinding::new(plain, 0, 0)
                 )
@@ -1025,12 +942,14 @@ mod tests {
 
         // A resize keeps the chain while the new size has room for it, and refuses otherwise.
         targets.resize(&device, None, rt, [128, 128]).unwrap();
-        assert_eq!(targets.resolve_target(None, rt, 6).unwrap().size, [2, 2]);
+        assert_eq!(targets.size(None, rt), Ok([128, 128]));
         assert_eq!(
             targets.resize(&device, None, rt, [32, 32]),
             Err(RenderTargetError::InvalidMipLevels)
         );
         targets.release(None, rt).unwrap();
         assert_eq!(targets.size(None, rt), Err(RenderTargetError::Stale));
+        // The resize freed the first allocation's texture and the release the second's.
+        assert_eq!(targets.take_released().len(), 2);
     }
 }
