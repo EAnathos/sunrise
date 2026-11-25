@@ -425,6 +425,18 @@ enum StartFailure {
     Other(String),
 }
 
+impl StartFailure {
+    /// Classifies the error the server thread ended with.
+    fn of(error: &(dyn std::error::Error + 'static), safe_mode: bool) -> Self {
+        let message = error.to_string();
+        if error.is::<world_loading::DatapackLoadFailed>() {
+            Self::DataPacks { message, safe_mode }
+        } else {
+            Self::Other(message)
+        }
+    }
+}
+
 impl std::fmt::Display for StartFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -529,6 +541,16 @@ impl Game<'_> {
         safe_mode: bool,
     ) -> Result<()> {
         self.client_logging_out();
+        // IntegratedServer.initServer's line, which other launchers read in `latest.log` to
+        // offer the world again.
+        sunrise_client::logging::write_as(
+            "Server thread",
+            log::Level::Info,
+            &format!(
+                "Starting integrated minecraft server version {}",
+                sunrise_core::VANILLA_VERSION
+            ),
+        );
         sunrise_client::command::vanilla::set_sunrise_commands(
             self.options.pregen || self.settings.extras.pregen,
         );
@@ -632,15 +654,7 @@ impl Game<'_> {
             if let Err(e) = result {
                 log::error!("Sunrise: integrated server: {e}");
                 *server_flags.failure.lock().unwrap() = Some(e.to_string());
-                let failure = if e.is::<world_loading::DatapackLoadFailed>() {
-                    StartFailure::DataPacks {
-                        message: e.to_string(),
-                        safe_mode,
-                    }
-                } else {
-                    StartFailure::Other(e.to_string())
-                };
-                let _ = ready_tx.send(Err(failure));
+                let _ = ready_tx.send(Err(StartFailure::of(e.as_ref(), safe_mode)));
             }
         };
         // Production installations are process-wide. A test installation is scoped
@@ -1615,6 +1629,29 @@ impl Game<'_> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[test]
+    fn start_failure_classifies_datapack_errors() {
+        use super::{StartFailure, world_loading::DatapackLoadFailed};
+        for safe_mode in [false, true] {
+            let error = DatapackLoadFailed("broken pack".to_owned());
+            match StartFailure::of(&error, safe_mode) {
+                StartFailure::DataPacks {
+                    message,
+                    safe_mode: flagged,
+                } => {
+                    assert_eq!(message, "broken pack");
+                    assert_eq!(flagged, safe_mode);
+                }
+                StartFailure::Other(message) => panic!("classified as other: {message}"),
+            }
+        }
+        let error = std::io::Error::other("disk full");
+        assert!(matches!(
+            StartFailure::of(&error, true),
+            StartFailure::Other(message) if message == "disk full"
+        ));
+    }
+
     #[test]
     #[ignore = "daily"]
     fn integrated_quit_unloads_the_client_before_requesting_server_stop() {
