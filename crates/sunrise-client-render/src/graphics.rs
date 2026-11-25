@@ -657,12 +657,13 @@ impl GpuCullingMode {
             Self::Auto => "Auto",
         }
     }
-    fn parse(s: &str, default: Self) -> Self {
+    /// The value of either key in `sunrise-graphics.txt`, or of `sunrise-ctl gpu-culling`.
+    fn from_key(s: &str) -> Option<Self> {
         match s {
-            "true" | "on" => Self::On,
-            "false" | "off" => Self::Off,
-            "auto" => Self::Auto,
-            _ => default,
+            "true" | "on" => Some(Self::On),
+            "false" | "off" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            _ => None,
         }
     }
 }
@@ -808,9 +809,12 @@ pub struct Graphics {
     pub cave_culling: bool,
     /// Near solid terrain culled, and its draws listed, on the GPU (`gfx::gpu_culling`), where it
     /// is offered (`gpu_culling_offer`). Off by default (GPU Culling, Performance graphics); it
-    /// applies at once, and every preset sets it to Auto. Every save writes it, so a default
-    /// turned on later needs a new key, as `batchTranslucent` did. Auto turns it on only where
-    /// the CPU limits the frame and it makes the frame faster (`autotune`).
+    /// applies at once, and no preset sets it, nor does changing it leave the preset.
+    /// Every save writes it, so a default turned on later needs a new key, as `batchTranslucent`
+    /// did: it is `gpuCullingMode`, beside a `gpuCulling` with the same value for builds from
+    /// before it. A `gpuCulling` alone, or differing from it, is an older build's, whose presets
+    /// all set Auto: its Auto reads as Off (`Graphics::parse`). Auto turns it on only where the
+    /// CPU limits the frame and it makes the frame faster (`autotune`).
     pub gpu_culling: GpuCullingMode,
     /// Skip drawing entities hidden behind opaque terrain, synchronously or asynchronously.
     pub entity_culling: EntityCullingMode,
@@ -1057,6 +1061,8 @@ impl Graphics {
         let mut g = Self::default();
         // UI Brightness: `hdrUiNits`, else an older file's share of Paper White.
         let (mut ui_nits, mut ui_share) = (None, None);
+        // GPU Culling: `gpuCullingMode` and the `gpuCulling` beside it (`Graphics::gpu_culling`).
+        let (mut gpu_culling, mut gpu_culling_before) = (None, None);
         for line in text.lines() {
             let Some((key, value)) = line.split_once(':') else {
                 continue;
@@ -1080,7 +1086,11 @@ impl Graphics {
                     }
                 }
                 "caveCulling" => g.cave_culling = flag(g.cave_culling),
-                "gpuCulling" => g.gpu_culling = GpuCullingMode::parse(value, g.gpu_culling),
+                // A value neither key knows leaves the last one read.
+                "gpuCullingMode" => gpu_culling = GpuCullingMode::from_key(value).or(gpu_culling),
+                "gpuCulling" => {
+                    gpu_culling_before = GpuCullingMode::from_key(value).or(gpu_culling_before)
+                }
                 "entityCulling" => g.entity_culling = EntityCullingMode::parse(value),
                 "entityCullingPrecheck" => {
                     g.entity_culling_precheck = number(g.entity_culling_precheck).min(512)
@@ -1179,11 +1189,27 @@ impl Graphics {
             }
             _ => 0,
         });
+        // Every save writes `gpuCullingMode` and `gpuCulling` with the same value. A build from
+        // before the new key reads and writes only `gpuCulling`, and keeps the other line as it
+        // was. So where the two agree, the file is this build's; where they differ, an older
+        // build changed `gpuCulling` after this one saved, and that later choice wins. Read alone
+        // or when it wins, `gpuCulling` is an older build's, whose every preset set Auto: its Auto
+        // reads as Off (On and Off read as they were).
+        let older = |mode| match mode {
+            GpuCullingMode::Auto => GpuCullingMode::Off,
+            other => other,
+        };
+        g.gpu_culling = match (gpu_culling, gpu_culling_before) {
+            (Some(mode), Some(mirror)) if mirror == mode => mode,
+            (_, Some(before)) => older(before),
+            (Some(mode), None) => mode,
+            (None, None) => g.gpu_culling,
+        };
         g
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrLighting:{}\nbatteryMode:{}\nshadowCache:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\nhdrSmoothGradients:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrLighting:{}\nbatteryMode:{}\nshadowCache:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\nhdrSmoothGradients:{}\ngpuCulling:{}\ngpuCullingMode:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1236,6 +1262,7 @@ impl Graphics {
             bool_text(self.translucent_batching),
             bool_text(self.hdr_smooth_gradients),
             self.gpu_culling.key(),
+            self.gpu_culling.key(),
             self.parallel_tick.name(),
         );
         if let Some(driver) = &self.hdr_failed_start {
@@ -1244,8 +1271,18 @@ impl Graphics {
         text += &self.blue_map.serialize();
         text
     }
-    /// The settings stores of this file follow these lines (`sunrise_hooks::settings`).
+    /// The settings stores of this file follow these lines (`sunrise_hooks::settings`). The file
+    /// is replaced whole or not at all (`engine::replace`); a failed write leaves the old one.
     pub fn save(&self, dir: &Path) {
+        if let Err(e) = self.save_with(dir, sunrise_hooks::settings::engine::replace) {
+            log::warn!("Sunrise: {FILE} is not saved: {e}");
+        }
+    }
+    fn save_with(
+        &self,
+        dir: &Path,
+        replace: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         use sunrise_hooks::settings::engine;
         let mut text = self.serialize();
         let mut stores = String::new();
@@ -1260,7 +1297,7 @@ impl Graphics {
             }
         }
         text.push_str(&stores);
-        let _ = fs::write(dir.join(FILE), text);
+        replace(&dir.join(FILE), &text)
     }
     /// Paper white, in nits: the player's, or on Auto the desktop's SDR white as the
     /// system `reported` it for the renderer's display, else 203 (BT.2408's reference white).
@@ -1461,6 +1498,89 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// What a build from before `gpuCullingMode` does to this build's file: it sets `gpuCulling`
+    /// to `value` and writes the line it doesn't know after its own, as it was.
+    fn saved_by_an_older_build(text: &str, value: &str) -> String {
+        let mut own = String::new();
+        let mut kept = String::new();
+        for line in text.lines() {
+            match line.split_once(':') {
+                Some(("gpuCulling", _)) => own += &format!("gpuCulling:{value}\n"),
+                Some(("gpuCullingMode", _)) => kept += &format!("{line}\n"),
+                _ => own += &format!("{line}\n"),
+            }
+        }
+        own + &kept
+    }
+
+    #[test]
+    fn gpu_culling_keeps_the_newer_choice_across_a_downgrade() {
+        let saved = |mode| {
+            Graphics {
+                gpu_culling: mode,
+                ..Graphics::default()
+            }
+            .serialize()
+        };
+        let read = |text: &str| Graphics::parse(text).gpu_culling;
+        // Auto picked here, Off picked in an older build, then this build again: Off.
+        let text = saved_by_an_older_build(&saved(GpuCullingMode::Auto), "false");
+        assert!(text.contains("gpuCulling:false\n") && text.contains("gpuCullingMode:auto\n"));
+        assert_eq!(read(&text), GpuCullingMode::Off);
+        // On picked there over this build's Off: On.
+        assert_eq!(
+            read(&saved_by_an_older_build(
+                &saved(GpuCullingMode::Off),
+                "true"
+            )),
+            GpuCullingMode::On
+        );
+        // Saved again there unchanged: this build's Auto stays Auto.
+        assert_eq!(
+            read(&saved_by_an_older_build(
+                &saved(GpuCullingMode::Auto),
+                "auto"
+            )),
+            GpuCullingMode::Auto
+        );
+        // A preset applied there writes Auto over this build's Off: an older build's Auto, Off.
+        assert_eq!(
+            read(&saved_by_an_older_build(
+                &saved(GpuCullingMode::Off),
+                "auto"
+            )),
+            GpuCullingMode::Off
+        );
+        // Every value survives this build's own save and load.
+        for mode in GpuCullingMode::ALL {
+            assert_eq!(read(&saved(mode)), mode);
+        }
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_old_file_and_returns_its_error() {
+        let dir = scratch("graphics-failed-save");
+        let old = "gpuCulling:auto\nlodDistance:12\n";
+        fs::write(dir.join(FILE), old).unwrap();
+        let mut graphics = Graphics::load(&dir);
+        assert_eq!(graphics.gpu_culling, GpuCullingMode::Off);
+        graphics.lod_distance = 3;
+        let failed = graphics.save_with(&dir, |_, _| Err(std::io::Error::other("disk full")));
+        assert_eq!(failed.unwrap_err().to_string(), "disk full");
+        // The old file is as it was, so the next start reads its Auto as Off again.
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), old);
+        assert_eq!(Graphics::load(&dir).gpu_culling, GpuCullingMode::Off);
+        // A save that goes through replaces it whole; Auto picked after it stays Auto.
+        graphics.gpu_culling = GpuCullingMode::Auto;
+        graphics.save(&dir);
+        let loaded = Graphics::load(&dir);
+        assert_eq!(
+            (loaded.gpu_culling, loaded.lod_distance),
+            (GpuCullingMode::Auto, 3)
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1667,24 +1787,33 @@ mod tests {
         assert!(Graphics::parse("translucentBatching:false\n").translucent_batching);
         // GPU Culling is opt-in: only the file or its switch turns it on.
         assert_eq!(Graphics::default().gpu_culling, GpuCullingMode::Off);
+        let read = |text: &str| Graphics::parse(text).gpu_culling;
+        // This build's files hold both keys with one value, Auto a third one.
+        for (key, mode) in [
+            ("false", GpuCullingMode::Off),
+            ("true", GpuCullingMode::On),
+            ("auto", GpuCullingMode::Auto),
+        ] {
+            assert_eq!(
+                read(&format!("gpuCulling:{key}\ngpuCullingMode:{key}\n")),
+                mode
+            );
+        }
+        // A file from before the new key has only `gpuCulling`, whose Auto every preset wrote:
+        // read as Off. On and Off read as they were.
+        assert_eq!(read("gpuCulling:auto\n"), GpuCullingMode::Off);
+        assert_eq!(read("gpuCulling:true\n"), GpuCullingMode::On);
+        assert_eq!(read("gpuCulling:false\n"), GpuCullingMode::Off);
+        // A value neither key knows leaves the last one read.
         assert_eq!(
-            Graphics::parse("gpuCulling:true\n").gpu_culling,
+            read("gpuCullingMode:on\ngpuCullingMode:maybe\n"),
             GpuCullingMode::On
         );
-        // Auto is a third value of the same key. A file from before it reads as before, and an
-        // older Sunrise reading `auto` finds a value it doesn't know and keeps Off.
         assert_eq!(
-            Graphics::parse("gpuCulling:auto\n").gpu_culling,
-            GpuCullingMode::Auto
+            read("gpuCulling:true\ngpuCulling:maybe\n"),
+            GpuCullingMode::On
         );
-        assert_eq!(
-            Graphics::parse("gpuCulling:false\n").gpu_culling,
-            GpuCullingMode::Off
-        );
-        assert_eq!(
-            Graphics::parse("gpuCulling:maybe\n").gpu_culling,
-            GpuCullingMode::Off
-        );
+        assert_eq!(read("gpuCullingMode:maybe\n"), GpuCullingMode::Off);
         for mode in GpuCullingMode::ALL {
             let g = Graphics {
                 gpu_culling: mode,
@@ -1796,6 +1925,26 @@ mod tests {
                 LeafCullingMode::Off,
                 "{text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn presets_leave_gpu_culling_off_and_keep_the_players_choice() {
+        // Its picture isn't proven to be vanilla's, so no preset turns it on.
+        for preset in Preset::ALL {
+            let mut s = crate::settings::Settings::default();
+            apply_preset(preset, &mut s);
+            assert_eq!(s.sunrise.gpu_culling, GpuCullingMode::Off, "{preset:?}");
+        }
+        // A choice made in the options, saved Auto included, outlasts every preset.
+        for mode in GpuCullingMode::ALL {
+            for preset in Preset::ALL {
+                let mut s = crate::settings::Settings::default();
+                s.sunrise.gpu_culling = mode;
+                apply_preset(preset, &mut s);
+                assert_eq!(s.sunrise.gpu_culling, mode, "{preset:?}");
+                assert_eq!(Graphics::parse(&s.sunrise.serialize()).gpu_culling, mode);
+            }
         }
     }
 
