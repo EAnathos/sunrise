@@ -348,7 +348,7 @@ impl Game<'_> {
                 dir.entry_ids().iter().map(ToString::to_string).collect(),
             );
         }
-        let mut pack_tags: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+        let mut pack_tags = sunrise_client::lan::data::PackTags::new();
         let gameplay_tags = WorldTables::PACK_TAG_REGISTRIES
             .into_iter()
             .chain(sunrise_client::neoforge_mob_maps::MAPS.map(|definition| definition.directory))
@@ -374,7 +374,12 @@ impl Game<'_> {
                     .strip_prefix("minecraft:")
                     .and_then(|name| gameplay_tags.get(name))
                 {
-                    pack_tags.insert((*directory).to_owned(), tags.into_iter().collect());
+                    pack_tags.insert(
+                        (*directory).to_owned(),
+                        tags.into_iter()
+                            .map(|(tag, members)| (tag, members.into_iter().collect()))
+                            .collect(),
+                    );
                 }
                 Ok(())
             };
@@ -541,7 +546,7 @@ impl Game<'_> {
                 bind_tags(PLACED, &mut view)?;
             }
         }
-        let damage_tags: HashMap<String, Vec<String>> = health
+        let damage_tags: HashMap<String, indexmap::IndexSet<String>> = health
             .damage
             .tags()
             .map(|tag| {
@@ -574,7 +579,12 @@ impl Game<'_> {
                             .map(|(tag, _)| tag.clone())
                             .collect(),
                     );
-                    pack_tags.insert(dir.id().to_owned(), tags);
+                    pack_tags.insert(
+                        dir.id().to_owned(),
+                        tags.into_iter()
+                            .map(|(tag, members)| (tag, members.into_iter().collect()))
+                            .collect(),
+                    );
                 }
                 Err(e) => {
                     log::warn!(
@@ -707,18 +717,6 @@ impl Game<'_> {
             self.res.core.collision.clone(),
             &causes_suffocation,
         )?;
-        let pack_tag_sets: HashMap<&str, HashMap<String, HashSet<String>>> = pack_tags
-            .iter()
-            .filter(|(key, _)| !key.contains(':'))
-            .map(|(key, tags)| {
-                (
-                    key.as_str(),
-                    tags.iter()
-                        .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
-                        .collect(),
-                )
-            })
-            .collect();
         // Items already decoded the root's command export. Block-state-only
         // command metadata is not the registry universe, and professions and
         // biomes belong to the live world candidate rather than that export.
@@ -733,9 +731,13 @@ impl Game<'_> {
         let builtin = neoforge_mob_maps::load(
             &overlay,
             |directory| match directory {
-                "item" => Some(&items.item_tags),
-                "entity_type" => Some(items.entity_type_tags.members()),
-                _ => pack_tag_sets.get(directory),
+                "item" => Some(&items.item_tags as &dyn neoforge_mob_maps::TagMembers),
+                "entity_type" => {
+                    Some(items.entity_type_tags.members() as &dyn neoforge_mob_maps::TagMembers)
+                }
+                _ => pack_tags
+                    .get(directory)
+                    .map(|tags| tags as &dyn neoforge_mob_maps::TagMembers),
             },
             |registry, id| match registry {
                 "minecraft:item" => items.items.contains_key(id),
@@ -792,7 +794,7 @@ impl Game<'_> {
                 stations,
                 reload_sources: reload.then_some(sources),
                 data_maps,
-                pack_tags,
+                pack_tags: Arc::new(pack_tags),
             }),
             advancements,
             health,
@@ -1062,7 +1064,7 @@ impl Game<'_> {
         let mut wire_tags =
             sunrise_client::lan::data::WorldTags::new(items.clone(), &health.damage);
         if let Some(tables) = &tables {
-            wire_tags = wire_tags.with_pack_tags(&tables.pack_tags);
+            wire_tags = wire_tags.with_pack_tags(Arc::clone(&tables.pack_tags));
         }
         let overlay = pack_files(&tables);
         let kept = self

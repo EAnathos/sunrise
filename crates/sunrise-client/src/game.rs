@@ -3172,8 +3172,10 @@ struct WorldTables {
     /// custom registries (`TagLoader.loadTagsForExistingRegistries`). Damage tags live in the
     /// catalog. Keyed by directory for `minecraft:` registries (`"worldgen/biome"`, ...) and
     /// full canonical registry ID for mod-declared custom static registries (`"chemlib:gas"`).
-    /// Member order is preserved for `Tags::entries`.
-    pack_tags: HashMap<String, HashMap<String, Vec<String>>>,
+    /// Member order is vanilla's (`TagLoader.tryBuildTag`'s `LinkedHashSet`), kept for
+    /// `Tags::entries`, with constant-time membership.
+    /// Shared with the wire's `WorldTags`, never copied.
+    pack_tags: Arc<sunrise_client::lan::data::PackTags>,
 }
 
 struct PreparedParts {
@@ -5795,7 +5797,7 @@ impl Game<'_> {
                 dimension: self.dim.id(),
                 end: &self.end,
                 tags: advancements::TagSources {
-                    pack_tags: self.world_tables.as_ref().map(|t| &t.pack_tags),
+                    pack_tags: self.world_tables.as_ref().map(|t| &*t.pack_tags),
                     items: world_items!(self),
                     mob_data: self.res.mob_data(),
                     damage: &self.health_resources.damage,

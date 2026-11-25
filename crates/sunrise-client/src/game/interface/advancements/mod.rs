@@ -367,7 +367,7 @@ impl adv::World for View<'_, '_> {
     }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         let tags = TagSources {
-            pack_tags: self.0.world_tables.as_ref().map(|t| &t.pack_tags),
+            pack_tags: self.0.world_tables.as_ref().map(|t| &*t.pack_tags),
             items: self.0.items(),
             mob_data: self.0.res.mob_data(),
             damage: &self.0.health_resources.damage,
@@ -380,9 +380,7 @@ impl adv::World for View<'_, '_> {
 #[derive(Clone, Copy)]
 pub(in crate::game) struct TagSources<'a> {
     /// The world's packs' tags over the game's own, by registry.
-    pub(in crate::game) pack_tags: Option<
-        &'a std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
-    >,
+    pub(in crate::game) pack_tags: Option<&'a sunrise_client::lan::data::PackTags>,
     pub(in crate::game) items: &'a sunrise_client::items::Items,
     pub(in crate::game) mob_data: &'a sunrise_client::mobs::MobData,
     pub(in crate::game) damage: &'a sunrise_world::damage_source::Catalog,
@@ -393,7 +391,7 @@ impl TagSources<'_> {
         // The world's packs' tags over the game's own, as the server's
         // registries bind them (`TagLoader.loadTagsForExistingRegistries`).
         if let Some(tags) = self.pack_tags.and_then(|t| t.get(registry)) {
-            return tags.get(tag).is_some_and(|t| t.iter().any(|m| m == id));
+            return tags.get(tag).is_some_and(|t| t.contains(id));
         }
         match registry {
             "item" => self.items.item_in_tag(tag, id),
