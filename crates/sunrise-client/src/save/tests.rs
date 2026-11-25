@@ -5299,7 +5299,7 @@ fn level_dat_data_packs_choose_the_enabled_packs() {
     let packs = crate::datapack::discover(&dir);
     assert_eq!(
         crate::datapack::enabled_ids(level.data_packs.as_ref(), &packs, &[]),
-        ["file/b"]
+        ["vanilla", "file/b"]
     );
     let _ = fs::remove_dir_all(dir);
 }
