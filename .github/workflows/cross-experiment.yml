@@ -132,6 +132,10 @@ jobs:
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           grep -E "^error|undefined|ld: |fatal error|unable to find" /tmp/game-build.log | sort | uniq -c | head -30 || true
           grep -v "^ *Compiling\|^ *Fresh" /tmp/game-build.log | cut -c1-1500 | tail -40
+          if grep -q "BUILD FAILED" /dev/null; then :; fi
+          if [ ! -f "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/sunrise-official" ]; then
+            cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official 2>&1 | grep -v "^ *Compiling\|warning" | cut -c1-3000 | tail -50
+          fi
           B="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
           mkdir -p /keep/mac-out && for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/mac-out/ 2>/dev/null || echo "missing $f"; done
           cp -f /keep/mac-out/sunrise-official /keep/mac-out/sunrise-client 2>/dev/null || true
