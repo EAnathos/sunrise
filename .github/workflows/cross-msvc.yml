@@ -1,0 +1,178 @@
+name: cross-compile experiment, windows
+
+on:
+  push:
+    branches: [infra/cross-msvc-experiment]
+
+env:
+  CARGO_INCREMENTAL: "0"
+  XWIN_CACHE_DIR: /keep/xwin
+  XWIN_ACCEPT_LICENSE: "1"
+  XWIN_ARCH: x86_64
+
+jobs:
+  game:
+    runs-on: dyna-large
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (rustup, llvm-mingw for clang and lld, cargo-xwin)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/msvc1
+          if [ ! -d "$T/llvm-mingw" ]; then
+            rm -rf "$T.tmp"; mkdir -p "$T.tmp/bin" "$T.tmp/shim"; cd "$T.tmp"
+            curl -fsSL -o m.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
+            mkdir llvm-mingw && tar xf m.tar.xz -C llvm-mingw --strip-components=1 && rm m.tar.xz
+            curl -fsSL -o xw.tar.gz https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.1/cargo-xwin-v0.24.1.x86_64-unknown-linux-musl.tar.gz
+            tar xf xw.tar.gz -C bin && rm xw.tar.gz
+            # clang-cl is clang started under that name
+            ln -s ../llvm-mingw/bin/clang-23 shim/clang-cl
+            mkdir -p /keep/cross-tools && mv "$T.tmp" "$T"
+          fi
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal -c llvm-tools -t x86_64-pc-windows-msvc
+          rustup default "$(cat tools/ci/rust-version)"
+          echo "$T/shim" >> "$GITHUB_PATH"
+          echo "$T/bin" >> "$GITHUB_PATH"
+          echo "$T/llvm-mingw/bin" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - name: Microsoft CRT and Windows SDK into /keep/xwin (xwin, licence accepted by the owner; never leaves /keep)
+        run: |
+          date +%s > /tmp/t0
+          if [ -d /keep/xwin/xwin ]; then echo "present before this step"; fi
+          cargo xwin env --target x86_64-pc-windows-msvc > /tmp/xwin.env 2> /tmp/xwin.err || { tail -5 /tmp/xwin.err; exit 1; }
+          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          grep -E "Downloaded|Splatted|Installed" /tmp/xwin.err | head -5 || true
+          du -sh /keep/xwin
+          ls /keep/xwin/xwin/sdk/include
+          ls /keep/xwin/xwin/.xwin-cache 2>/dev/null | head -0 || true
+          grep -o 'Microsoft.VC[0-9.]*CRT' /keep/xwin/xwin/.xwin-cache/* 2>/dev/null | head -0 || true
+          ls /keep/xwin/xwin/crt/lib/x86_64 | head -3
+          cut -c1-160 /tmp/xwin.env | grep -E "^export (CC|AR|CARGO|LIB|CL_FLAGS)" | cut -c1-200
+      - name: Release build of the game as game-build.yml's Windows leg builds it (cold, no sccache)
+        continue-on-error: true
+        env:
+          RUSTC_WRAPPER: ""
+          CARGO_TARGET_DIR: /keep/cross-target-msvc-game
+        run: |
+          eval "$(grep '^export\|^unset' /tmp/xwin.env)"
+          # RUSTFLAGS replaces the target's own rustflags from the xwin environment: keep them, add the C runtime
+          export RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -C target-feature=+crt-static"
+          date +%s > /tmp/t0
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p sunrise-official --bin sunrise-official -p sunrise-client-lib --bin sunrise-ctl \
+            -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
+            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack \
+            --message-format short > /tmp/game-build.log 2>&1 || echo "BUILD FAILED"
+          echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          grep -E "^error|undefined|lld-link: error|fatal error" /tmp/game-build.log | sort | uniq -c | head -20 || true
+          grep -v "^ *Compiling\|^ *Fresh\|^warning" /tmp/game-build.log | cut -c1-1200 | tail -25
+          mkdir -p /keep/msvc-out && cp "$CARGO_TARGET_DIR"/x86_64-pc-windows-msvc/release/*.exe /keep/msvc-out/ 2>/dev/null || true
+          ls /keep/msvc-out | wc -l
+      - name: The PE checks of the Windows leg, on the Linux-built programs
+        continue-on-error: true
+        run: |
+          set -x
+          B=/keep/msvc-out
+          cp $B/sunrise-official.exe $B/sunrise-client.exe
+          python3 tools/check_pe_arch.py x64 $B/sunrise-client.exe $B/sunrise-ctl.exe $B/sunrise-perf.exe $B/sunrise-prepare.exe $B/sunrise-server.exe $B/sunrise-port-pack.exe
+          for f in sunrise-client sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do python3 tools/check_imports.py $B/$f.exe; done
+          python3 tools/check_cpu_baseline.py $B/sunrise-client.exe $B/sunrise-ctl.exe $B/sunrise-perf.exe $B/sunrise-prepare.exe $B/sunrise-server.exe $B/sunrise-port-pack.exe
+          file $B/sunrise-client.exe $B/sunrise-server.exe | cut -c1-200
+          llvm-objdump -p $B/sunrise-client.exe | grep "DLL Name" | sort -u
+          llvm-objdump -p $B/sunrise-server.exe | grep "DLL Name" | sort -u
+          llvm-objdump -p $B/sunrise-client.exe | grep -E "SizeOfStackReserve|Subsystem|MajorOperatingSystemVersion"
+      - name: DXC fetch and the zip (Windows packaging steps that run on Linux)
+        continue-on-error: true
+        run: |
+          set -x
+          mkdir -p /tmp/pkg/sunrise-windows-x64 && cp /keep/msvc-out/sunrise-*.exe /tmp/pkg/sunrise-windows-x64/
+          python3 tools/ci/fetch_dxc.py /tmp/pkg/sunrise-windows-x64
+          (cd /tmp/pkg && 7z a -tzip sunrise-windows-x64.zip sunrise-windows-x64 > /dev/null || zip -qr sunrise-windows-x64.zip sunrise-windows-x64)
+          ls -l /tmp/pkg/sunrise-windows-x64.zip
+      - name: Release signing as the bridge does it (checksums and Ed25519 signature, throwaway key)
+        continue-on-error: true
+        run: |
+          set -x
+          mkdir -p /tmp/dist && cp /tmp/pkg/sunrise-windows-x64.zip /tmp/dist/
+          EPHEMERAL=yes bash tools/ci/sign_release.sh v0.0.0-cross /tmp/dist/sunrise-windows-x64.zip
+          cat /tmp/dist/SHA256SUMS; wc -l /tmp/dist/SHA256SUMS.sig
+          rm -rf /keep/cross-target-msvc-game /tmp/pkg /tmp/dist /keep/msvc-out
+
+  sdk:
+    needs: game
+    if: always()
+    runs-on: dyna-large
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (llvm-mingw is clang and lld; the MinGW runtime DLLs the GNU standard library imports)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/msvc1
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal -t x86_64-pc-windows-gnu
+          rustup default "$(cat tools/ci/rust-version)"
+          echo "$T/llvm-mingw/bin" >> "$GITHUB_PATH"
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          command -v x86_64-w64-mingw32-gcc zstd 7z zip || true
+          # libgcc_s_seh-1.dll and libwinpthread-1.dll: from MSYS2's packages (https), kept in /keep
+          R=/keep/cross-tools/mingw-rt
+          if [ ! -f "$R/bin/libgcc_s_seh-1.dll" ]; then
+            rm -rf "$R.tmp"; mkdir -p "$R.tmp/bin" "$R.tmp/dl"; cd "$R.tmp/dl"
+            for pkg in mingw-w64-x86_64-gcc-libs mingw-w64-x86_64-libwinpthread; do
+              name=$(curl -fsSL https://repo.msys2.org/mingw/mingw64/ | grep -o "$pkg-[0-9][^\"<>]*any.pkg.tar.zst" | grep -v '\.sig' | sort -uV | tail -1)
+              echo "$pkg -> $name"
+              curl -fsSL -o "$name" "https://repo.msys2.org/mingw/mingw64/$name"
+              sha256sum "$name"
+              tar --zstd -xf "$name" 2>&1 | tail -2 || python3 -c "import sys;print('no zstd')"
+            done
+            cp mingw64/bin/libgcc_s_seh-1.dll mingw64/bin/libwinpthread-1.dll "$R.tmp/bin/"
+            # gcc's name only has to give the runtime's folder to tools/prebuilt_game.py; nothing compiles with it
+            printf '#!/bin/sh\nexit 1\n' > "$R.tmp/bin/x86_64-w64-mingw32-gcc"; chmod +x "$R.tmp/bin/x86_64-w64-mingw32-gcc"
+            cd /; mv "$R.tmp" "$R"
+          fi
+          ls -l "$R/bin"
+          echo "$R/bin" >> "$GITHUB_PATH"
+      - name: windows-gnu SDK, tools/prebuilt_game.py build then pack, llvm-mingw as C compiler and linker
+        continue-on-error: true
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: /tmp/mingw-gcc
+          CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-clang
+          AR_x86_64_pc_windows_gnu: llvm-ar
+          CARGO_TARGET_DIR: /keep/cross-target-sdk-win
+          SUNRISE_PREBUILT_TARGET: x86_64-pc-windows-gnu
+          RUSTC_WRAPPER: ""
+        run: |
+          set +e
+          # llvm-mingw has no libgcc: rustc's -lgcc and -lgcc_s resolve to empty archives (compiler-rt supplies the symbols)
+          mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && cp "$(dirname "$(command -v x86_64-w64-mingw32-clang)")/../x86_64-w64-mingw32/lib/libunwind.a" /tmp/stub/libgcc_eh.a
+          printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@" -lunwind\n' > /tmp/mingw-gcc; chmod +x /tmp/mingw-gcc
+          date +%s > /tmp/t0
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out > /tmp/sdk.log 2>&1 || echo "build failed"
+          echo "build elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          { grep -E 'undefined symbol|lld: error|^error|Traceback|Error' /tmp/sdk.log | sort | uniq -c | head -20; tail -4 /tmp/sdk.log | cut -c1-300; } || true
+          echo "dlls: $(find /keep/cross-sdk-win-out -name '*.dll' 2>/dev/null | wc -l)"
+          python3 tools/prebuilt_game.py exports /keep/cross-sdk-win-out | tail -12
+          date +%s > /tmp/t0
+          python3 tools/prebuilt_game.py pack /keep/cross-sdk-win-out /keep/cross-sdk-win-dist \
+            --stage-tool "$CARGO_TARGET_DIR/prebuilt/tools/release/sunrise-stage" > /tmp/pack.log 2>&1 || echo "pack failed"
+          echo "pack elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
+          tail -5 /tmp/pack.log | cut -c1-500
+          ls -l /keep/cross-sdk-win-dist 2>/dev/null | awk '{print $5, $9}'
+          for f in /keep/cross-sdk-win-out/bin/*.exe /keep/cross-sdk-win-out/bin/*.dll; do file "$f" | cut -c1-160; llvm-objdump -p "$f" | grep "DLL Name" | sort -u | tr '\n' ' '; echo; done
+          mkdir -p /tmp/tool && tar -C /tmp/tool -xf /keep/cross-sdk-win-dist/tool-x86_64-pc-windows-gnu.tar.xz 2>/dev/null && file /tmp/tool/cargo-sunrise-mod.exe | cut -c1-160
+          du -sh "$CARGO_TARGET_DIR" || true
+          rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out /keep/cross-sdk-win-dist
