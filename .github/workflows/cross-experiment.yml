@@ -1,0 +1,134 @@
+name: cross-compile experiment
+
+on:
+  push:
+    branches: [infra/cross-macos-experiment]
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    runs-on: dyna-large
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools (rustup, zig, cargo-zigbuild, rcodesign)
+        run: |
+          set -euxo pipefail
+          T=/keep/cross-tools/v1
+          mkdir -p /keep/cross-tools
+          if [ ! -x "$T/zig/zig" ]; then
+            rm -rf "$T.tmp"; mkdir -p "$T.tmp"; cd "$T.tmp"
+            curl -fsSL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+            mkdir zig && tar xf zig.tar.xz -C zig --strip-components=1 && rm zig.tar.xz
+            curl -fsSL -o zb.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+            tar xf zb.tar.xz && rm zb.tar.xz
+            curl -fsSL -o rc.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+            echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tar.gz" | sha256sum -c -
+            tar xf rc.tar.gz && rm rc.tar.gz
+            cd /keep/cross-tools && mv "$T.tmp" "$T"
+          fi
+          ls -R "$T" | head -30
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$(cat tools/ci/rust-version)"
+          fi
+          . "$HOME/.cargo/env" || true
+          rustup target add aarch64-apple-darwin
+          echo "$T/zig" >> "$GITHUB_PATH"
+          echo "$(echo $T/cargo-zigbuild-*)" >> "$GITHUB_PATH"
+          echo "$(echo $T/apple-codesign-*)" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "SUNRISE_CC_SHIMS=$PWD/.cross-shims" >> "$GITHUB_ENV"
+      - name: zig cc shims for the C build scripts (no Apple SDK anywhere)
+        run: |
+          mkdir -p .cross-shims
+          cat > .cross-shims/zcc <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; --target=*|-mmacosx-version-min=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 $args
+          E
+          cat > .cross-shims/zar <<'E'
+          #!/bin/sh
+          exec zig ar "$@"
+          E
+          # Check-only: where the real compile fails for want of Apple SDK headers, emit an empty object.
+          cat > .cross-shims/zcc-lenient <<E
+          #!/bin/sh
+          $PWD/.cross-shims/zcc "\$@" 2>>$PWD/.cross-shims/failed.log && exit 0
+          echo "FAILED: \$*" >> $PWD/.cross-shims/failed.log
+          out=""; prev=""; for a in "\$@"; do [ "\$prev" = -o ] && out="\$a"; prev="\$a"; done
+          [ -n "\$out" ] || exit 1
+          echo "" > "\$out.c"
+          exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
+          E
+          sed -i 's/^          //' .cross-shims/*
+          chmod +x .cross-shims/*
+      - name: "Without the SDK: the game's six packages, zig cc only (expected to stop at hidapi)"
+        continue-on-error: true
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+        run: |
+          cargo check --locked --keep-going --target aarch64-apple-darwin \
+            -p sunrise-official -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack
+      - name: cargo check, the five packages that need no Apple header
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+        run: |
+          cargo check --locked --target aarch64-apple-darwin \
+            -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack
+      - name: cargo check, everything (game and SDK crates), hidapi's C stubbed out
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+        run: |
+          cargo check --locked --target aarch64-apple-darwin \
+            -p sunrise-official -p sunrise-mod-host --features sunrise-mod-host/system-allocator
+          cat .cross-shims/failed.log | grep FAILED | head
+      - name: Release build and link with zig, the five packages that need no Apple header
+        continue-on-error: true
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+        run: |
+          cargo zigbuild --release --locked --target aarch64-apple-darwin \
+            -p sunrise-client-lib --bin sunrise-ctl -p sunrise-perf --bin sunrise-perf -p sunrise-prepare --bin sunrise-prepare \
+            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack
+      - name: Sign what was built (ad hoc, then a throwaway certificate with the hardened runtime and Apple's timestamp)
+        continue-on-error: true
+        run: |
+          B=target/aarch64-apple-darwin/release
+          ls -l $B | head -20
+          cp packaging/macos/game-entitlements.plist /tmp/ent.plist
+          python3 - <<'E'
+          p='/tmp/ent.plist'; s=open(p).read()
+          if 'allow-jit' not in s:
+              s=s.replace('</dict>','<key>com.apple.security.cs.allow-jit</key><true/></dict>')
+          open(p,'w').write(s)
+          E
+          f=$B/sunrise-server; cp $f /tmp/adhoc; cp $f /tmp/real
+          rcodesign sign --binary-identifier dev.sunrise.server --code-signature-flags runtime -e /tmp/ent.plist /tmp/adhoc
+          rcodesign print-signature-info /tmp/adhoc | grep -E "flags|identifier|allow-jit"
+          rcodesign generate-self-signed-certificate --person-name T --p12-file /tmp/t.p12 --p12-password pw
+          for url in http://timestamp.apple.com/ts01 https://timestamp.apple.com/ts01; do
+            echo "timestamp url $url"
+            cp $f /tmp/real
+            rcodesign sign --p12-file /tmp/t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
+              --binary-identifier dev.sunrise.server /tmp/real 2>&1 | tail -3 || true
+          done
+          curl -sS -m 20 -o /dev/null -w "https notary api: %{http_code}\n" https://appstoreconnect.apple.com/ || true
+      - name: Release build of the whole game (linking needs the Apple SDK; recorded, not expected to pass)
+        continue-on-error: true
+        env:
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
+        run: |
+          cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official
