@@ -303,14 +303,9 @@ impl Level {
                     .filter_map(|id| id.as_str().map(str::to_owned))
                     .collect()
             };
-            let mut enabled = ids("enabled");
-            let disabled = ids("disabled");
-            // Before vanilla was an entry of the selection it was implicit: a selection that
-            // neither lists nor disables it had it on, at the bottom of the stack.
-            if !enabled.iter().chain(&disabled).any(|id| id == "vanilla") {
-                enabled.insert(0, "vanilla".to_owned());
-            }
-            level.data_packs = Some((enabled, disabled));
+            // Vanilla was implicit there: a selection that neither lists nor disables it has it
+            // on, at the bottom of the stack, as `enabled_ids` reads any such selection.
+            level.data_packs = Some((ids("enabled"), ids("disabled")));
         }
         let registry = level.rule_registry.clone();
         let mut rules: BTreeMap<String, i32> = registry

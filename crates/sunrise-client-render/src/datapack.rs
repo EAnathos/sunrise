@@ -1505,8 +1505,8 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
 
 /// The selected ids, lowest priority first: those `selection` (the world's `DataPacks`,
 /// `None` for a world with none) lists as enabled, in its order and `vanilla` among them
-/// like any pack, that exist among `packs` (a world's, from `discover`), then every pack it
-/// lists neither way, in name order.
+/// like any pack, that exist among `packs` (a world's, from `discover`), then `vanilla` and
+/// every pack it lists neither way, in name order, unless the selection disables it.
 ///
 /// `enabled_features` are the world's feature flags
 /// (`WorldDataConfiguration.enabledFeatures`): a pack a pack file selected
@@ -1533,6 +1533,11 @@ pub fn enabled_ids(
         })
         .cloned()
         .collect();
+    // `PackSource.BUILT_IN.shouldAddAutomatically`: the built-in pack comes on unless disabled;
+    // `selected_ids` puts it at the bottom (`ServerPacksSource.VANILLA_SELECTION_CONFIG`).
+    if !enabled.iter().any(|id| id == "vanilla") && !disabled.iter().any(|id| id == "vanilla") {
+        enabled.push("vanilla".to_owned());
+    }
     for p in packs {
         // A pack nobody mentions comes on (`PackRepository.reload` selects
         // every new pack), but a feature pack stays off until the world
@@ -1561,10 +1566,13 @@ pub fn enabled_ids(
     selected_ids(packs.iter(), &enabled)
 }
 
-/// Whether `selection` (the world's `DataPacks`) leaves the built-in pack out of its enabled
-/// list; `vanilla` is an ordinary entry of that list, wherever the pack sits in the stack.
+/// Whether `selection` (the world's `DataPacks`) disables the built-in pack; `vanilla` is an
+/// ordinary entry of the enabled list, wherever the pack sits in the stack, and a selection that
+/// names it neither way has it on (`enabled_ids`).
 pub fn vanilla_disabled(selection: Option<&(Vec<String>, Vec<String>)>) -> bool {
-    selection.is_some_and(|(enabled, _)| !enabled.iter().any(|id| id == "vanilla"))
+    selection.is_some_and(|(enabled, disabled)| {
+        !enabled.iter().any(|id| id == "vanilla") && disabled.iter().any(|id| id == "vanilla")
+    })
 }
 
 /// Rebuild a data-pack selection, preserving its order and inserting required packs.

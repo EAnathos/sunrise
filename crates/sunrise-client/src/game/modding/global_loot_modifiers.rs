@@ -230,8 +230,8 @@ impl mod_api::RandomSource for RollAdapter<'_> {
     }
 }
 
-/// Root resources are lowest, then passive content, native contributions and
-/// the enabled packs. Readers run only after the loader selects each winning id.
+/// Root resources are lowest, then the packs below `vanilla`'s entry, passive content, native
+/// contributions and the packs above it. Readers run only after the loader selects each winning id.
 pub(super) fn files(
     root: &Path,
     stack: &super::functions::PackStack,
@@ -265,9 +265,13 @@ pub(super) fn files(
             });
         }
     }
+    let (below, above) = super::functions::split_at_vanilla(&stack.enabled, &stack.packs);
+    for pack in below {
+        append_pack(&mut files, &pack.id, pack.source());
+    }
     append_pack(&mut files, &stack.content.id, stack.content.source());
     files.extend(contributed);
-    for pack in stack.enabled_packs() {
+    for pack in above {
         append_pack(&mut files, &pack.id, pack.source());
     }
     files

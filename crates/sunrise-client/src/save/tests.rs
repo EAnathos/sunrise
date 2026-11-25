@@ -5304,6 +5304,25 @@ fn level_dat_data_packs_choose_the_enabled_packs() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// A level.dat `DataPacks` that lists vanilla neither way opens with it on, at the bottom
+/// (`MinecraftServer.configurePackRepository` adds every pack whose source adds automatically).
+#[test]
+fn a_level_dat_selection_without_vanilla_opens_with_vanilla_at_the_bottom() {
+    let dir = selection_world("selection-level-dat-no-vanilla");
+    let level = Level {
+        data_packs: Some((vec!["file/b".into()], vec!["file/a".into()])),
+        ..Level::default()
+    };
+    level.write_without_player(&dir).unwrap();
+    let level = Level::read(&dir).unwrap();
+    let packs = crate::datapack::discover(&dir);
+    assert_eq!(
+        crate::datapack::enabled_ids(level.data_packs.as_ref(), &packs, &[]),
+        ["vanilla", "file/b"]
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// A `datapacks.json` an older game or launcher left is read once, the next level save
 /// writes it to level.dat, and the file goes.
 #[test]
@@ -5333,8 +5352,9 @@ fn a_datapacks_json_moves_into_level_dat_at_the_next_save() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// An old Sunrise selection that does not name vanilla opens with vanilla at the bottom; one
-/// that recorded it disabled keeps it off.
+/// A selection that does not name vanilla, from an old Sunrise save or a level.dat, opens with
+/// vanilla at the bottom (`PackSource.BUILT_IN` is added automatically); one that disables it
+/// keeps it off.
 #[test]
 fn an_old_selection_without_vanilla_opens_with_vanilla_at_the_bottom() {
     let dir = selection_world("selection-migration-vanilla");
@@ -5344,9 +5364,12 @@ fn an_old_selection_without_vanilla_opens_with_vanilla_at_the_bottom() {
         r#"{"enabled":["file/a"],"disabled":[]}"#,
     )
     .unwrap();
+    let level = Level::read(&dir).unwrap();
+    assert_eq!(level.data_packs, Some((vec!["file/a".into()], Vec::new())));
+    let packs = crate::datapack::discover(&dir);
     assert_eq!(
-        Level::read(&dir).unwrap().data_packs,
-        Some((vec!["vanilla".into(), "file/a".into()], Vec::new()))
+        crate::datapack::enabled_ids(level.data_packs.as_ref(), &packs, &[]),
+        ["vanilla", "file/a"]
     );
     fs::write(
         dir.join("datapacks.json"),

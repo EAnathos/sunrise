@@ -95,13 +95,6 @@ pub(super) struct PackStack {
     pub(super) features: Vec<String>,
 }
 impl PackStack {
-    /// The enabled world and contributed packs in `enabled` (the selected) order, later
-    /// overriding earlier; `vanilla`'s entry is not among them (see `selected_packs`).
-    pub(super) fn enabled_packs(&self) -> impl Iterator<Item = &DataPack> {
-        self.enabled
-            .iter()
-            .filter_map(|id| self.packs.iter().find(|p| &p.id == id).map(Arc::as_ref))
-    }
     /// Every selected pack in `enabled` order, the built-in one at its own entry:
     /// `PackRepository.openAllSelected` keeps the selected order.
     pub(super) fn selected_packs(&self) -> impl Iterator<Item = &DataPack> {

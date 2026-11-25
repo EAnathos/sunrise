@@ -361,7 +361,7 @@ fn contributed_packs_are_discoverable_and_only_selected_resources_apply() {
                 &[],
                 &data,
             );
-            let enabled = stack.enabled_packs().collect::<Vec<_>>();
+            let enabled = stack.selected_packs().collect::<Vec<_>>();
             let store = DataStore::load(&DataPacks::new(&enabled));
             assert_eq!(
                 store.functions["packmod:probe"].lines,
@@ -778,7 +778,7 @@ fn hidden_optional_data_pack_is_command_selectable_and_loads_its_function() {
             &[],
             &data,
         );
-        let enabled = stack.enabled_packs().collect::<Vec<_>>();
+        let enabled = stack.selected_packs().collect::<Vec<_>>();
         let store = DataStore::load(&DataPacks::new(&enabled));
         assert_eq!(
             store.functions["packmod:probe"].lines,
