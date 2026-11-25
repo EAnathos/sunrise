@@ -71,6 +71,12 @@ jobs:
             exec $PWD/.cross-shims/zcc -c "\$out.c" -o "\$out"
           fi
           E
+          cat > .cross-shims/zld-mac <<'E'
+          #!/bin/sh
+          args=""
+          while [ $# -gt 0 ]; do case "$1" in -arch) shift;; -mmacosx-version-min=*|--target=*) ;; *) args="$args '$1'";; esac; shift; done
+          eval exec zig cc -target aarch64-macos.11.0 $args
+          E
           sed -i 's/^          //' .cross-shims/*
           chmod +x .cross-shims/*
       - name: "Without the SDK: the game's six packages, zig cc only (expected to stop at hidapi)"
@@ -114,6 +120,8 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p /tmp/sg && cd /tmp/sg
+          env | grep -i '^https\?_proxy=' | sed 's/=.*@/=***@/' || true
+          export HTTPS_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
           printf '#include <stdio.h>\nint main(){puts("hi");return 0;}\n' > h.c
           zig cc -target aarch64-macos.11.0 -O2 -o sunrise-client h.c
           cp "$GITHUB_WORKSPACE/packaging/macos/game-entitlements.plist" ent.plist
@@ -122,7 +130,7 @@ jobs:
           rcodesign sign --binary-identifier dev.sunrise.client --code-signature-flags runtime -e ent.plist adhoc
           rcodesign print-signature-info adhoc | grep -E "flags|identifier|allow-jit|audio"
           rcodesign generate-self-signed-certificate --person-name T --p12-file t.p12 --p12-password pw
-          for url in http://timestamp.apple.com/ts01 https://timestamp.apple.com/ts01; do
+          for url in https://timestamp.apple.com/ts01 http://timestamp.apple.com/ts01; do
             echo "timestamp url $url"
             cp sunrise-client real
             rcodesign sign --p12-file t.p12 --p12-password pw --code-signature-flags runtime --timestamp-url $url \
@@ -149,6 +157,7 @@ jobs:
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
           CARGO_TARGET_DIR: /keep/cross-target-sdk
           SUNRISE_PREBUILT_TARGET: aarch64-apple-darwin
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/.cross-shims/zld-mac
           RUSTC_WRAPPER: ""
         run: |
           date +%s > /tmp/t0
@@ -196,11 +205,14 @@ jobs:
       - name: windows-gnu SDK, tools/prebuilt_game.py build with the target overridden, llvm-mingw as linker
         continue-on-error: true
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-clang
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: /tmp/mingw-ld
           CARGO_TARGET_DIR: /keep/cross-target-sdk-win
           SUNRISE_PREBUILT_TARGET: x86_64-pc-windows-gnu
           RUSTC_WRAPPER: ""
         run: |
+          # llvm-mingw has no libgcc: rustc's -lgcc and -lgcc_s resolve to empty archives (compiler-rt supplies the symbols)
+          mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && llvm-ar rc /tmp/stub/libgcc_eh.a
+          printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@"\n' > /tmp/mingw-ld; chmod +x /tmp/mingw-ld
           date +%s > /tmp/t0
           python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out 2>&1 | tail -25
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
