@@ -59,6 +59,16 @@ fn load_with_mods(
     requests: Vec<sunrise_shaders::ModPackProgramRequest>,
     runtime: &OwnedModPackRuntime,
 ) -> (PackPost, wgpu::TextureView, wgpu::TextureView) {
+    load_with_mod_stages(gpu, files, requests, runtime, &[])
+}
+
+fn load_with_mod_stages(
+    gpu: &Gpu,
+    files: Vec<(String, String)>,
+    requests: Vec<sunrise_shaders::ModPackProgramRequest>,
+    runtime: &OwnedModPackRuntime,
+    stages: &[Option<ModVertexStage>],
+) -> (PackPost, wgpu::TextureView, wgpu::TextureView) {
     use std::io::{Cursor, Write};
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, contents) in files {
@@ -103,7 +113,7 @@ fn load_with_mods(
         post,
         T::Rgba8Unorm,
         world,
-        runtime.as_runtime(&mod_buffers),
+        runtime.as_runtime(&mod_buffers).with_vertex_stages(stages),
         &std::sync::atomic::AtomicBool::new(false),
     )
     .expect("pack with mod bindings refused");
@@ -252,6 +262,8 @@ fn mod_pack_program_draws_aux_depth_and_tracks_previous_uniform() {
             depth_target: Some(0),
             depth_write: true,
             depth_test: true,
+            cull: false,
+            program_mode: Default::default(),
         }],
     };
     let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
@@ -343,6 +355,8 @@ fn mod_pack_falls_back_to_gbuffers_terrain_when_custom_program_absent() {
             depth_target: None,
             depth_write: true,
             depth_test: true,
+            cull: false,
+            program_mode: Default::default(),
         }],
     };
     let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
@@ -405,6 +419,8 @@ fn mod_pack_aux_depth_is_lazy_when_pack_never_samples_it() {
             depth_target: Some(0),
             depth_write: true,
             depth_test: true,
+            cull: false,
+            program_mode: Default::default(),
         }],
     };
     let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
@@ -481,6 +497,8 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
                 depth_target: None,
                 depth_write: true,
                 depth_test: true,
+                cull: false,
+                program_mode: Default::default(),
             },
             ModPipelinePackSpec {
                 slot: 1,
@@ -488,6 +506,8 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
                 depth_target: None,
                 depth_write: true,
                 depth_test: true,
+                cull: false,
+                program_mode: Default::default(),
             },
         ],
     };
@@ -563,6 +583,8 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
                 depth_target: None,
                 depth_write: true,
                 depth_test: true,
+                cull: false,
+                program_mode: Default::default(),
             }],
         };
         let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
@@ -585,6 +607,7 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
                     },
                     instances: 0..1,
                     mod_bind_group: None,
+                    mod_globals: None,
                 }
             } else {
                 ModDrawChunk::quads(0, vbuf.clone(), ibuf.clone(), 0..1)
@@ -600,4 +623,158 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
             );
         }
     }
+}
+
+/// A pack whose `mod_terrain` fragment stage reads `uv` (and `extra` when `extra` is set), with a
+/// `final` that shows `colortex0`.
+fn own_stage_pack(extra: bool) -> Vec<(String, String)> {
+    let (decl, read) = if extra {
+        (
+            "varying vec2 uv;\nvarying vec3 extra;\n",
+            "vec4(uv, extra.x, 1.0)",
+        )
+    } else {
+        ("varying vec2 uv;\n", "vec4(uv, 0.0, 1.0)")
+    };
+    let write = if extra {
+        "uv = vec2(0.0); extra = vec3(0.0);"
+    } else {
+        "uv = vec2(0.0);"
+    };
+    vec![
+        (
+            "mod_terrain.vsh".to_owned(),
+            format!(
+                "#version 120\n{decl}void main(){{gl_Position=vec4(gl_Vertex.xyz,1.0);{write}}}"
+            ),
+        ),
+        (
+            "mod_terrain.fsh".to_owned(),
+            format!(
+                "#version 120\n/* DRAWBUFFERS:0 */\n{decl}void main(){{gl_FragData[0]={read};}}"
+            ),
+        ),
+        ("final.vsh".to_owned(), VERTEX.to_owned()),
+        (
+            "final.fsh".to_owned(),
+            "#version 120\nuniform sampler2D colortex0;varying vec2 uv;\
+             void main(){gl_FragColor=texture2D(colortex0,uv);}"
+                .to_owned(),
+        ),
+    ]
+}
+
+/// The mod's own vertex stage: the engine's mod vertex format, writing the constant varying
+/// `uv = (0.5, 0.25)` at location 0 and nothing else.
+fn own_vertex_stage(device: &wgpu::Device) -> ModVertexStage {
+    let layout = PipelineVertex::buffer_layout();
+    let module = naga::front::wgsl::parse_str(
+        "struct Out {
+            @builtin(position) position: vec4<f32>,
+            @location(0) uv: vec2<f32>,
+        };
+        @vertex fn main(@location(0) p: vec3<f32>) -> Out {
+            var o: Out;
+            o.position = vec4<f32>(p.xy, p.z + 0.75, 1.0);
+            o.uv = vec2<f32>(0.5, 0.25);
+            return o;
+        }",
+    )
+    .expect("own vertex stage parses");
+    ModVertexStage {
+        module,
+        buffers: vec![ModVertexBuffer {
+            binding: 0,
+            stride: layout.array_stride,
+            step_mode: layout.step_mode,
+            attributes: layout.attributes.to_vec(),
+        }],
+        globals_layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mod pack test globals"),
+            entries: &[],
+        }),
+        set1_layout: None,
+    }
+}
+
+fn own_stage_runtime() -> (
+    Vec<sunrise_shaders::ModPackProgramRequest>,
+    OwnedModPackRuntime,
+) {
+    let requests = vec![sunrise_shaders::ModPackProgramRequest {
+        slot: 0,
+        programs: vec!["mod_terrain".into()],
+        group: sunrise_shaders::Group::Gbuffers,
+        inputs: mod_gbuffers_inputs(),
+        default_blend: None,
+    }];
+    let runtime = OwnedModPackRuntime {
+        depth_targets: Vec::new(),
+        uniforms: Vec::new(),
+        pipelines: vec![ModPipelinePackSpec {
+            slot: 0,
+            pass_slot: ModPassSlot::AfterOpaqueGbuffers,
+            depth_target: None,
+            depth_write: true,
+            depth_test: true,
+            cull: true,
+            program_mode: ModProgramMode::ModVertexPackFragment,
+        }],
+    };
+    (requests, runtime)
+}
+
+#[test]
+#[ignore = "daily"]
+fn mod_vertex_pack_fragment_draws_the_mods_vertices_through_the_packs_fragment_stage() {
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    let (requests, runtime) = own_stage_runtime();
+    let stages = [Some(own_vertex_stage(&gpu.device))];
+    let (mut post, color, depth) =
+        load_with_mod_stages(&gpu, own_stage_pack(false), requests, &runtime, &stages);
+    assert!(
+        post.is_mod_pipeline_bound(0),
+        "own vertex stage not linked: {:?}",
+        post.notes
+    );
+    let (vbuf, ibuf) = mod_quad_buffers(&gpu.device, -0.5);
+    let globals = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Mod pack test globals"),
+        layout: &stages[0].as_ref().unwrap().globals_layout,
+        entries: &[],
+    });
+    let mut chunk = ModDrawChunk::quads(0, vbuf, ibuf, 0..1);
+    chunk.mod_globals = Some(globals);
+    post.set_mod_draws(vec![chunk]);
+    // The pack's fragment stage wrote the mod's varying `(0.5, 0.25)` into colortex0.
+    let px = run_frame_and_sample_center(&gpu, &mut post, &color, &depth);
+    assert!((px[0] as i16 - 128).abs() <= 2, "red {px:?}");
+    assert!((px[1] as i16 - 64).abs() <= 2, "green {px:?}");
+}
+
+#[test]
+#[ignore = "daily"]
+fn mod_vertex_pack_fragment_with_a_varying_the_mod_does_not_write_is_unbound() {
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    let (requests, runtime) = own_stage_runtime();
+    let stages = [Some(own_vertex_stage(&gpu.device))];
+    let (post, _color, _depth) =
+        load_with_mod_stages(&gpu, own_stage_pack(true), requests, &runtime, &stages);
+    assert!(
+        !post.is_mod_pipeline_bound(0),
+        "a pack reading a varying the mod's vertex stage lacks must leave the slot unbound"
+    );
+    assert!(
+        post.notes
+            .iter()
+            .any(|n| n.contains("mod's own vertex stage")),
+        "no reason given: {:?}",
+        post.notes
+    );
 }

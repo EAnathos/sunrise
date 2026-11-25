@@ -304,28 +304,31 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
             )
         })?;
 
-        if let Some(target) = &binding.depth_target {
-            if let Some(&(first_owner, first_target)) = depth_targets.get(&target.id) {
+        if let Some(target) = &binding.depth_target
+            && let mod_api::PackDepthTarget::Aux {
+                id,
+                depth_samplers,
+                opaque_depth_samplers,
+                ..
+            } = target
+        {
+            if let Some(&(first_owner, first_target)) = depth_targets.get(id) {
                 if first_owner != owner {
                     return Err(format!(
                         "Duplicate pack depth target registration: {} (registered by {} and {})",
-                        target.id, first_owner, owner
+                        id, first_owner, owner
                     ));
                 }
                 if first_target != target {
                     return Err(format!(
                         "Conflicting pack depth target declaration for {} in mod {}: shared targets must declare identical samplers",
-                        target.id, owner
+                        id, owner
                     ));
                 }
             } else {
-                depth_targets.insert(&target.id, (owner, target));
+                depth_targets.insert(id, (owner, target));
             }
-            for sampler in target
-                .depth_samplers
-                .iter()
-                .chain(target.opaque_depth_samplers.iter())
-            {
+            for sampler in depth_samplers.iter().chain(opaque_depth_samplers.iter()) {
                 if let Some(kind) = reserved_pack_identifier(sampler) {
                     return Err(format!(
                         "Reserved pack sampler name {:?} on render pipeline {} (registered by {}) collides with a {kind}",
@@ -351,14 +354,14 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
                             sampler, first_owner, owner
                         ));
                     }
-                    if first_target_id != &target.id {
+                    if first_target_id != id {
                         return Err(format!(
                             "Conflicting pack sampler registration {:?} in mod {}: bound to both {} and {}",
-                            sampler, owner, first_target_id, target.id
+                            sampler, owner, first_target_id, id
                         ));
                     }
                 } else {
-                    samplers.insert(sampler.as_str(), (owner, &target.id));
+                    samplers.insert(sampler.as_str(), (owner, id));
                 }
             }
         }
@@ -1641,7 +1644,8 @@ pub(crate) fn pack_runtime_specs_of(
     pipelines: &[RenderPipeline],
 ) -> sunrise_render_shaderpack::pack_post::OwnedModPackRuntime {
     use sunrise_render_shaderpack::pack_post::{
-        ModDepthTargetDecl, ModPipelinePackSpec, ModUniformDecl, OwnedModPackRuntime,
+        ModDepthTargetDecl, ModPipelinePackSpec, ModProgramMode, ModUniformDecl,
+        OwnedModPackRuntime,
     };
     let mut depth_targets = Vec::new();
     let mut depth_target_ids: Vec<Identifier> = Vec::new();
@@ -1671,26 +1675,43 @@ pub(crate) fn pack_runtime_specs_of(
             .pack_binding
             .as_ref()
             .and_then(|b| b.depth_target.as_ref())
-            .map(|target| {
-                if let Some(idx) = depth_target_ids.iter().position(|id| id == &target.id) {
-                    idx
-                } else {
-                    let idx = depth_targets.len();
-                    depth_target_ids.push(target.id.clone());
-                    depth_targets.push(ModDepthTargetDecl {
-                        label: target.id.to_string(),
-                        depth_samplers: target.depth_samplers.clone(),
-                        opaque_depth_samplers: target.opaque_depth_samplers.clone(),
-                    });
-                    idx
-                }
+            .and_then(|target| match target {
+                mod_api::PackDepthTarget::Aux {
+                    id,
+                    depth_samplers,
+                    opaque_depth_samplers,
+                    ..
+                } => Some(
+                    if let Some(idx) = depth_target_ids.iter().position(|seen| seen == id) {
+                        idx
+                    } else {
+                        let idx = depth_targets.len();
+                        depth_target_ids.push(id.clone());
+                        depth_targets.push(ModDepthTargetDecl {
+                            label: id.to_string(),
+                            depth_samplers: depth_samplers.clone(),
+                            opaque_depth_samplers: opaque_depth_samplers.clone(),
+                        });
+                        idx
+                    },
+                ),
+                // The pack's main depth: no auxiliary plane.
+                _ => None,
             });
         let depth_test = pipeline
             .state
             .depth_stencil
             .is_some_and(|ds| ds.compare != DepthCompare::Always);
+        let names_main_depth = matches!(
+            pipeline
+                .pack_binding
+                .as_ref()
+                .and_then(|b| b.depth_target.as_ref()),
+            Some(mod_api::PackDepthTarget::Main)
+        );
         let depth_write = depth_test
             && (depth_target.is_some()
+                || names_main_depth
                 || matches!(
                     pass_slot,
                     PackPassSlot::AfterOpaqueGbuffers | PackPassSlot::Shadow
@@ -1701,6 +1722,13 @@ pub(crate) fn pack_runtime_specs_of(
             depth_target,
             depth_write,
             depth_test,
+            cull: pipeline.state.cull,
+            program_mode: pipeline
+                .pack_binding
+                .as_ref()
+                .map_or(ModProgramMode::default(), |b| {
+                    mod_program_mode(b.program_mode)
+                }),
         });
     }
 
@@ -1708,6 +1736,16 @@ pub(crate) fn pack_runtime_specs_of(
         depth_targets,
         uniforms,
         pipelines: specs,
+    }
+}
+
+fn mod_program_mode(
+    mode: mod_api::PackProgramMode,
+) -> sunrise_render_shaderpack::pack_post::ModProgramMode {
+    use sunrise_render_shaderpack::pack_post::ModProgramMode as M;
+    match mode {
+        mod_api::PackProgramMode::ModVertexPackFragment => M::ModVertexPackFragment,
+        _ => M::PackVertexAndFragment,
     }
 }
 

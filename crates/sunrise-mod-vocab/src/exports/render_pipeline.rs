@@ -13,9 +13,9 @@ pub use client::render_pipeline::{
     MeshIndexInit, MeshRef, OutlineProperty, PackBinding, PackDepthTarget, PackGlslInput,
 };
 pub use client::render_pipeline::{
-    PackOverrideState, PackPassSlot, PackUniformDecl, PackUniformType, PackUniformValue,
-    PipelineBlend, PipelineDrawError, PipelineGeometryClass, PipelineModifier, PipelineModifierRef,
-    PipelineQuad, PipelineState,
+    PackOverrideState, PackPassSlot, PackProgramMode, PackUniformDecl, PackUniformType,
+    PackUniformValue, PipelineBlend, PipelineDrawError, PipelineGeometryClass, PipelineModifier,
+    PipelineModifierRef, PipelineQuad, PipelineState,
 };
 pub use client::render_pipeline::{
     PipelineTexture, PipelineTextureError, PipelineVertexFormat, PolygonMode, PrimitiveTopology,
