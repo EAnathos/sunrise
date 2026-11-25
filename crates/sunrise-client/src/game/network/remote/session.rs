@@ -67,6 +67,7 @@ impl Game<'_> {
                 lang.clone(),
                 item_data,
                 Arc::clone(&self.client_reports),
+                sunrise_client::custom_registry_net::LocalRegistries::installed(),
             ),
             (None, Some(cookies)) => Session::connect_transferred(
                 address,
@@ -77,6 +78,7 @@ impl Game<'_> {
                 cookies,
                 item_data,
                 Arc::clone(&self.client_reports),
+                sunrise_client::custom_registry_net::LocalRegistries::installed(),
             ),
             (None, None) => {
                 let connect = if lan {
@@ -92,6 +94,7 @@ impl Game<'_> {
                     lang.clone(),
                     item_data,
                     Arc::clone(&self.client_reports),
+                    sunrise_client::custom_registry_net::LocalRegistries::installed(),
                 )
             }
         };
