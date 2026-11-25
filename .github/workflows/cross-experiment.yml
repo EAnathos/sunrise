@@ -359,6 +359,7 @@ jobs:
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-out /keep/cross-sdk-dist
 
   linux:
+    if: false
     runs-on: dyna-large
     timeout-minutes: 170
     defaults:
@@ -407,7 +408,7 @@ jobs:
           E
           cat > .cross-shims/zld <<'E'
           #!/bin/sh
-          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined "$@"
+          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined -L/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,/usr/lib/x86_64-linux-gnu "$@"
           E
           sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld
           chmod +x .cross-shims/*
@@ -516,7 +517,7 @@ jobs:
           E
           cat > .cross-shims/zld <<'E'
           #!/bin/sh
-          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined "$@"
+          exec zig cc -target x86_64-linux-gnu.2.35 -Wl,--allow-shlib-undefined -L/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,/usr/lib/x86_64-linux-gnu "$@"
           E
           sed -i 's/^          //' .cross-shims/zcc .cross-shims/zld
           chmod +x .cross-shims/*
@@ -529,13 +530,13 @@ jobs:
           RUSTC_WRAPPER: ""
         run: |
           set +e
-          for side in client server; do
+          for side in client; do
             export CARGO_TARGET_DIR=/keep/cross-target-sdk-$side
             flag=""; [ $side = server ] && flag="--server"
             date +%s > /tmp/t0
             python3 tools/prebuilt_game.py build /keep/cross-sdk-out-$side $flag > /tmp/sdk-$side.log 2>&1 || echo "$side build failed"
             echo "$side build elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
-            { grep -E 'undefined|ld: |^error|Traceback|Error' /tmp/sdk-$side.log | sort | uniq -c | head -20; tail -4 /tmp/sdk-$side.log | cut -c1-300; } || true
+            { grep -E 'undefined|ld: |^error|Traceback|Error' /tmp/sdk-$side.log | sort | uniq -c | head -20; grep -A6 "= note: " /tmp/sdk-$side.log | grep -v '^ *= note:  "' | cut -c1-400 | head -20; } || true
             date +%s > /tmp/t0
             python3 tools/prebuilt_game.py pack /keep/cross-sdk-out-$side /keep/cross-sdk-dist-$side \
               --stage-tool "$CARGO_TARGET_DIR/prebuilt/tools/release/sunrise-stage" > /tmp/pack-$side.log 2>&1 || echo "$side pack failed"
