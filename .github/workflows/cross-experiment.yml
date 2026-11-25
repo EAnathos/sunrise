@@ -210,14 +210,15 @@ jobs:
           RUSTC_WRAPPER: ""
         run: |
           # llvm-mingw has no libgcc: rustc's -lgcc and -lgcc_s resolve to empty archives (compiler-rt supplies the symbols)
-          mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && llvm-ar rc /tmp/stub/libgcc_s.a && llvm-ar rc /tmp/stub/libgcc_eh.a
+          mkdir -p /tmp/stub && llvm-ar rc /tmp/stub/libgcc.a && echo 'INPUT(-lunwind)' > /tmp/stub/libgcc_s.a && echo 'INPUT(-lunwind)' > /tmp/stub/libgcc_eh.a
           printf '#!/bin/sh\nexec x86_64-w64-mingw32-clang -L/tmp/stub "$@"\n' > /tmp/mingw-gcc; chmod +x /tmp/mingw-gcc
           date +%s > /tmp/t0
-          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out 2>&1 | tail -25
+          python3 tools/prebuilt_game.py build /keep/cross-sdk-win-out > /tmp/win-sdk.log 2>&1 || true; grep -E 'undefined symbol|lld: error' /tmp/win-sdk.log | sort | uniq -c | head -20; tail -8 /tmp/win-sdk.log | cut -c1-300
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           du -sh "$CARGO_TARGET_DIR" || true; rm -rf "$CARGO_TARGET_DIR" /keep/cross-sdk-win-out
 
   sign-debug:
+    if: false
     runs-on: dyna-small
     timeout-minutes: 15
     defaults:
