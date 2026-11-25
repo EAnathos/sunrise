@@ -132,9 +132,18 @@ jobs:
           echo "elapsed $(( $(date +%s) - $(cat /tmp/t0) ))s"
           grep -E "^error|undefined|ld: |fatal error|unable to find" /tmp/game-build.log | sort | uniq -c | head -30 || true
           grep -v "^ *Compiling\|^ *Fresh" /tmp/game-build.log | cut -c1-1500 | tail -40
-          if grep -q "BUILD FAILED" /dev/null; then :; fi
           if [ ! -f "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/sunrise-official" ]; then
-            cargo zigbuild --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official 2>&1 | grep -v "^ *Compiling\|warning" | cut -c1-3000 | tail -50
+            # the same link through a logging wrapper, to see what the linker says
+            cat > /tmp/zld-log <<'E'
+          #!/bin/sh
+          "$SUNRISE_CC_SHIMS/zld-mac" "$@" 2> /tmp/ld.err
+          rc=$?
+          echo "zld rc=$rc" >&2; head -c 6000 /tmp/ld.err >&2
+          if [ $rc -ne 0 ]; then echo "--- verbose retry" >&2; "$SUNRISE_CC_SHIMS/zld-mac" "$@" -v 2>&1 | head -c 8000 >&2; fi
+          exit $rc
+          E
+            sed -i 's/^          //' /tmp/zld-log; chmod +x /tmp/zld-log
+            CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/tmp/zld-log cargo build --release --locked --target aarch64-apple-darwin -p sunrise-official --bin sunrise-official 2>&1 | grep -v "^ *Compiling\|warning" | cut -c1-3000 | tail -60
           fi
           B="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
           mkdir -p /keep/mac-out && for f in sunrise-official sunrise-ctl sunrise-perf sunrise-prepare sunrise-server sunrise-port-pack; do cp "$B/$f" /keep/mac-out/ 2>/dev/null || echo "missing $f"; done
