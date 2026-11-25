@@ -3469,10 +3469,9 @@ impl Game<'_> {
                 MobEvent::Hiss { mob } => {
                     if let Some(m) = self.mobs.iter().find(|m| m.id == mob) {
                         let at = m.center();
-                        let sound = cat_sound(m, Some(self.world_variants()), "hiss")
-                            .unwrap_or("entity.cat.hiss")
-                            .to_owned();
-                        self.play_audio(&full_id(&sound), Some(at), 1.0, 1.0);
+                        if let Some(sound) = cat_sound(m, Some(self.world_variants()), "hiss") {
+                            self.play_audio(&full_id(sound), Some(at), 1.0, 1.0);
+                        }
                     }
                 }
                 MobEvent::StabMemory {
