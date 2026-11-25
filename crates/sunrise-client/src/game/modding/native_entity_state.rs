@@ -692,9 +692,13 @@ impl Game<'_> {
             _ => None,
         }
     }
-    /// Returns the entity's frozen ticks (`Entity.getTicksFrozen`).
+    /// Returns the entity's frozen ticks (`Entity.getTicksFrozen`): this side's own count on a
+    /// server, the synced `DATA_TICKS_FROZEN` of the local player and tracked mobs on a client.
     pub(super) fn entity_ticks_frozen(&self, entity: EntityRef) -> Option<i32> {
-        match self.native_entity_body(entity)? {
+        match self
+            .native_entity_read_target(entity)
+            .and_then(|target| self.native_target_body(target))?
+        {
             Body::Player(p) => Some(p.ticks_frozen),
             Body::Mob(m) => Some(m.ticks_frozen),
             _ => None,
@@ -2085,6 +2089,61 @@ mod tests {
         assert_eq!(max_air(Some(Species::Dolphin)), 4800);
         assert_eq!(max_air(Some(Species::Axolotl)), 6000);
         assert_eq!(max_air(Some(Species::Zombie)), 300);
+    }
+
+    /// On a client the frozen ticks are those the server synced (`DATA_TICKS_FROZEN`), for the
+    /// local player and a tracked mob; an unknown handle reads None.
+    #[test]
+    #[ignore = "daily"]
+    fn ticks_frozen_reads_the_synced_data_on_a_client() {
+        mod_platform::testing::with_mods(Vec::new().into(), || {
+            super::super::native_entity_refs::tests::with_client_game(|g| {
+                let _server = super::super::native_client_session::tests::logged_client(g);
+                g.player =
+                    Some(PlayerMotion::new(g.motion, sunrise_core::geometry::Vec3::ZERO).unwrap());
+                let kind = g
+                    .remote
+                    .as_ref()
+                    .unwrap()
+                    .builtin
+                    .get("minecraft:entity_type")
+                    .unwrap()
+                    .id("minecraft:zombie")
+                    .unwrap();
+                g.handle_packet(sunrise_protocol::packets::play::Clientbound::AddEntity(
+                    sunrise_protocol::packets::play::AddEntity {
+                        id: 16,
+                        uuid: 16,
+                        kind,
+                        position: [0.0; 3],
+                        velocity: [0.0; 3],
+                        pitch: 0,
+                        yaw: 0,
+                        head_yaw: 0,
+                        data: 0,
+                    },
+                ))
+                .unwrap();
+                let local = g.entity(7).unwrap();
+                let zombie = g.entity(16).unwrap();
+                for (id, ticks) in [(7, 140), (16, 33)] {
+                    g.handle_packet(sunrise_protocol::packets::play::Clientbound::SetEntityData(
+                        sunrise_protocol::packets::play::SetEntityData {
+                            id,
+                            values: vec![(7, 1, sunrise_protocol::entity_data::Value::Int(ticks))],
+                        },
+                    ))
+                    .unwrap();
+                }
+                let host = &*g as &dyn mod_api::ClientHost;
+                assert_eq!(local.ticks_frozen(host), Some(140));
+                assert_eq!(zombie.ticks_frozen(host), Some(33));
+                assert_eq!(
+                    EntityRef::new(mod_api::WorldEpoch::new(0), 99).ticks_frozen(host),
+                    None
+                );
+            });
+        });
     }
 
     // `EntityRef::main_arm` (`LivingEntity.getMainArm`) on a client and on a server.
