@@ -685,10 +685,13 @@ pub enum PackProgramMode {
     /// The mod's own vertex stage, with its [`VertexFormat`] and its bind group, is linked to the
     /// fragment stage of the pack's matched program, which writes the pack's draw buffers.
     ///
-    /// Works only when the pack ships a program for one of the pipeline's stems whose fragment
-    /// inputs match what the mod's vertex stage outputs (location, type and interpolation). When
-    /// the interfaces do not match, the pack has no such program, or the device cannot hold the
-    /// mod's bind groups after the pack's (its own `max_bind_groups`), the pipeline is unbound
+    /// The stages link by GLSL varying name: each varying the pack's fragment stage reads must be
+    /// written by the mod's vertex stage under the same name (a struct member or `out` variable),
+    /// type and interpolation, and the engine renumbers the mod's outputs to the locations the
+    /// pack's translation gave them. Works only when the pack ships a program for one of the
+    /// pipeline's stems without a geometry stage (that needs the pack's own vertex stage). When
+    /// a varying is missing, unnamed or mistyped, the pack has no such program, or the device
+    /// cannot hold the mod's bind groups after the pack's (its own `max_bind_groups`), the pipeline is unbound
     /// ([`crate::RenderAssets::pipeline_pack_bound`] is `false`) and the mod's own shaders draw. The
     /// mod's bind groups go after the pack's, which stay as the pack declared them.
     ModVertexPackFragment,
@@ -717,7 +720,7 @@ pub struct PackBinding {
     /// Optional depth target the pipeline draws into: an auxiliary depth plane
     /// ([`PackDepthTarget::new`]), allocated and populated only while an active pack is bound and
     /// samples one of its declared samplers, or the pack's main depth ([`PackDepthTarget::Main`]),
-    /// which the pipeline's fragment stage may write through `gl_FragDepth`.
+    /// which the pipeline's vertex stage fills with the world's projection of its geometry.
     pub depth_target: Option<PackDepthTarget>,
     /// Per-frame pack uniforms supplied by the mod under pack-side GLSL names. If a pack
     /// declares a uniform with a different GLSL type, the engine leaves it unbound and logs
@@ -905,10 +908,12 @@ impl PackBinding {
 
 /// The depth target a [`PackBinding`]'s pipeline draws into under a shader pack.
 ///
-/// A pipeline with no depth target draws into the pack's main depth (`depthtex0`) as
-/// [`Self::Main`] does; naming it says so. A pass naming [`Self::Main`] can write `gl_FragDepth`
-/// into the pack's main depth, including a depth in a projection other than the world's, so a
-/// mod needs no separate copy into it.
+/// A pipeline with no depth target draws into the pack's main depth (`depthtex0`) too, but
+/// [`Self::Main`] also enables depth writes there (when the pipeline is depth-tested). The depth
+/// comes from the pipeline's vertex stage: a pass naming [`Self::Main`] writes the depth its
+/// vertex stage's position gives in the world's projection, including geometry the mod projects
+/// itself, so a mod needs no separate copy into it. Under a pack the fragment stage is the
+/// pack's, so `gl_FragDepth` is not the mod's to write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 // no wire: local client shader-pack depth target descriptor.

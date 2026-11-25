@@ -292,18 +292,25 @@ call `host.shader_pack_active()`.
 `PackBinding::program_mode(PackProgramMode::ModVertexPackFragment)` keeps your own vertex shader,
 with its `VertexFormat` and its set-1 bindings, and links it to the fragment stage of the pack's
 program for one of the pipeline's stems, so your geometry is shaded into the pack's `colortex*`
-buffers by the pack's own code. It works only when the pack ships such a program and its fragment
-inputs match what your vertex shader outputs (location, type and interpolation). When they do not,
-the pack has no such program, or the device cannot hold your bind groups after the pack's (the
-adapter's own `max_bind_groups`), the pipeline is unbound: `pipeline_pack_bound` reports `false`
-and your own shaders draw. Your bind groups go after the pack's, which are left as the pack
-declared them; a vertex shader that uses push constants is left unbound.
+buffers by the pack's own code. The stages link by GLSL varying name, as Iris links them: the
+pack's translator picks each varying's location, so name your vertex outputs after the pack's
+varyings (a struct member or `out` variable named `uv` feeds the pack's `varying vec2 uv`) and the
+engine renumbers them to the pack's locations; the order you declare them in does not matter. It
+works only when the pack ships such a program and every varying its fragment stage reads is
+written by your vertex shader under the same name, type and interpolation. It is also refused when
+the pack's program has a geometry stage, which needs the pack's own vertex stage. When any of this
+fails, or the device cannot hold your bind groups after the pack's (the adapter's own
+`max_bind_groups`), the pipeline is unbound: `pipeline_pack_bound` reports `false` and your own
+shaders draw. Your bind groups go after the pack's, which are left as the pack declared them; a
+vertex shader that uses push constants is left unbound.
 
 `PackBinding::depth_target(PackDepthTarget::Main)` makes the pipeline draw into the pack's main
-depth (`depthtex0`) and lets its fragment stage write `gl_FragDepth` there. A pipeline whose
-depth is in another projection (far terrain) writes the depth the world's projection gives, so
-no copy of an auxiliary depth plane into the pack's depth is needed; the same works when the
-projections match. `PackDepthTarget::new(id)` is the auxiliary plane as before.
+depth (`depthtex0`) with depth writes on (when the pipeline is depth-tested). The depth comes
+from your vertex stage's position output: a pipeline whose geometry is in another projection (far
+terrain) emits the depth the world's projection gives, so no copy of an auxiliary depth plane into
+the pack's depth is needed; the same works when the projections match. Under a pack the fragment
+stage is the pack's, so `gl_FragDepth` is not yours to write. `PackDepthTarget::new(id)` is the
+auxiliary plane as before.
 
 A stencil test inside a pack pass is not part of this: the pack's main depth has no stencil plane.
 

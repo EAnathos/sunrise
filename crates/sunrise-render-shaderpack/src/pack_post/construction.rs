@@ -1259,9 +1259,18 @@ pub fn build_pass(
     // A mod's own vertex stage replaces the pack's, when it fits the pack's fragment stage.
     let mod_vertex = match pack.mod_vertex.borrow_mut().take() {
         Some(stage) => {
+            // The pack's vertex stage carries a geometry stage's inputs: the mod's can't replace it.
+            if p.geometry_triangles > 0 {
+                notes.push(format!(
+                    "{}: the mod's own vertex stage is not used: the pack's program has a geometry stage",
+                    p.name
+                ));
+                return None;
+            }
             match super::mod_link::link_vertex_stage(
                 &stage.module,
                 &program.fragment,
+                &program.varyings,
                 stage.set1_layout.is_some(),
                 device.limits().max_bind_groups,
             ) {

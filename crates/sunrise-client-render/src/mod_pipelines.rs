@@ -2565,6 +2565,52 @@ void main() {
     }
 
     #[test]
+    fn the_main_depth_target_enables_depth_writes_in_any_slot_and_cull_reaches_the_pack_spec() {
+        use mod_api::{PackBinding, PackDepthTarget, PackProgramMode, PipelineGeometryClass};
+        use sunrise_render_shaderpack::pack_post::ModProgramMode;
+        let translucent = |name: &str, binding: PackBinding, cull: bool| {
+            RenderPipeline::new(
+                id(name),
+                id(name),
+                PipelineBlend::Translucent,
+                WorldDepth::Tested,
+            )
+            .geometry_class(PipelineGeometryClass::Translucent)
+            .cull(cull)
+            .pack_binding(binding)
+        };
+        let list = [
+            // A translucent slot writes no depth by default.
+            translucent("example:plain", PackBinding::new(), false),
+            translucent(
+                "example:main",
+                PackBinding::new().depth_target(PackDepthTarget::Main),
+                true,
+            ),
+            translucent(
+                "example:own_vertex",
+                PackBinding::new().program_mode(PackProgramMode::ModVertexPackFragment),
+                true,
+            ),
+        ];
+        let runtime = pack_runtime_specs_of(&list);
+        let [plain, main, own_vertex] = &runtime.pipelines[..] else {
+            panic!("three pipelines expected");
+        };
+        assert!(!plain.depth_write && !plain.cull);
+        assert_eq!(plain.program_mode, ModProgramMode::PackVertexAndFragment);
+        assert!(main.depth_write && main.depth_test);
+        assert_eq!(main.depth_target, None);
+        assert!(main.cull);
+        assert_eq!(main.program_mode, ModProgramMode::PackVertexAndFragment);
+        assert!(own_vertex.cull);
+        assert_eq!(
+            own_vertex.program_mode,
+            ModProgramMode::ModVertexPackFragment
+        );
+    }
+
+    #[test]
     fn modifier_stacks_intern_and_apply_outermost_wins_with_neoforge_labels() {
         use mod_api::__private::game::RegistrationContextNew;
         use mod_api::{Hooks, ModEntry, RegisterPipelineModifiersEvent, RegistrationContext};
