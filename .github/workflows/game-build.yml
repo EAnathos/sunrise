@@ -50,25 +50,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux
-            os: ubuntu-22.04
-            blacksmith: blacksmith-16vcpu-ubuntu-2204
-            dir: sunrise-linux-x86_64
-            asset: sunrise-linux-x86_64.tar.gz
-            cross_target: x86_64-unknown-linux-gnu
-            # The server build too: packaging/server/install.sh installs it on Linux.
-            server_dir: sunrise-server-linux-x86_64
-            server_asset: sunrise-server-linux-x86_64.tar.gz
-          - name: windows
-            os: windows-latest
-            blacksmith: blacksmith-16vcpu-windows-2025
-            dir: sunrise-windows-x64
-            asset: sunrise-windows-x64.zip
-            exe: .exe
-            pe_arch: x64
-            cross_target: x86_64-pc-windows-msvc
-            # The C runtime linked in, so the game runs without the Visual C++ redistributable.
-            rustflags: -C target-feature=+crt-static
           - name: macos
             mac: true
             os: macos-15
@@ -87,7 +68,7 @@ jobs:
     # request's earlier jobs is on it. BLACKSMITH_DEV_MACOS=on (the owner's switch; unset or anything else is off) puts
     # a Dev release's macOS leg alone back on Blacksmith while BLACKSMITH stays off.
     runs-on: >-
-      ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && 'dyna-large' ||
+      ${{ inputs.dev && 'on' == 'on' && 'dyna-large' ||
       (vars.BLACKSMITH != 'off' || (inputs.dev && matrix.mac && vars.BLACKSMITH_DEV_MACOS == 'on'))
       && matrix.blacksmith || matrix.os }}
     # The fork's cold client + headless builds need both feature variants; keep upstream's limits unchanged.
@@ -97,9 +78,9 @@ jobs:
     timeout-minutes: ${{ github.repository == 'sunrise-org/sunrise' && (matrix.mac && 100 || 60) || (matrix.mac && 60 || 40) }}
     env:
       # `on` when this Dev leg is cross-built on Dyna's runner, empty otherwise.
-      CROSS: ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && 'on' || '' }}
+      CROSS: ${{ inputs.dev && 'on' == 'on' && 'on' || '' }}
       # The target cargo builds for: a cross leg's, or on a hosted runner macOS's alone (the others build for the host).
-      TARGET: ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && matrix.cross_target || matrix.target }}
+      TARGET: ${{ inputs.dev && 'on' == 'on' && matrix.cross_target || matrix.target }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       # The release's version, built in (sunrise_core::release): --version, user agents and crash reports
       # say it. No version-bump commits.
@@ -107,7 +88,7 @@ jobs:
       # A nightly's date and commit ("2026-10-28 0c02067"), which the game shows; empty for a release.
       SUNRISE_NIGHTLY: ${{ inputs.nightly }}
       # Where cargo puts the programs: target/release, or target/<target>/release for another target.
-      BIN: ${{ (inputs.dev && vars.DEV_ON_DYNA == 'on' && matrix.cross_target || matrix.target) && format('target/{0}/release', inputs.dev && vars.DEV_ON_DYNA == 'on' && matrix.cross_target || matrix.target) || 'target/release' }}
+      BIN: ${{ (inputs.dev && 'on' == 'on' && matrix.cross_target || matrix.target) && format('target/{0}/release', inputs.dev && 'on' == 'on' && matrix.cross_target || matrix.target) || 'target/release' }}
     defaults:
       run:
         shell: bash
@@ -410,7 +391,7 @@ jobs:
   cross-check:
     name: ${{ matrix.name }} programs start on ${{ matrix.os }}
     needs: build
-    if: ${{ !cancelled() && inputs.dev && vars.DEV_ON_DYNA == 'on' }}
+    if: ${{ !cancelled() && inputs.dev && 'on' == 'on' }}
     strategy:
       fail-fast: false
       matrix:

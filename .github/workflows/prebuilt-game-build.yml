@@ -61,7 +61,7 @@ jobs:
             {"name": "macos", "os": "macos-15", "blacksmith": "blacksmith-6vcpu-macos-15", "target": "aarch64-apple-darwin"}]
         run: |
           case "$LEGS" in
-            all) pick='.' ;;
+            all) pick='map(select(.name == "macos"))' ;;
             linux) pick='map(select(.os == "ubuntu-22.04"))' ;;
             windows-macos) pick='map(select(.os != "ubuntu-22.04"))' ;;
             *) echo "::error::legs is all, linux or windows-macos, not '$LEGS'"; exit 1 ;;
@@ -84,7 +84,7 @@ jobs:
     # runners instead (docs/release-flow.md): Linux against glibc 2.35 with zig, the windows-gnu and macOS legs
     # cross-compiled (tools/ci/cross/). `cross-check` below runs what needs the leg's own platform, on GitHub's runner.
     runs-on: >-
-      ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && 'dyna-large' ||
+      ${{ inputs.dev && 'on' == 'on' && 'dyna-large' ||
       (vars.BLACKSMITH != 'off' || (inputs.dev && matrix.name == 'macos' && vars.BLACKSMITH_DEV_MACOS == 'on'))
       && matrix.blacksmith || matrix.os }}
     # Hosted macOS runner speed varies: 41 to 90+ minutes observed. Windows without its build cache (the first run after
@@ -92,9 +92,9 @@ jobs:
     timeout-minutes: ${{ (matrix.os == 'macos-15' && 120) || (matrix.os == 'windows-latest' && 180) || 90 }}
     env:
       # `on` when this Dev leg is cross-built on Dyna's runner, empty otherwise.
-      CROSS: ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && 'on' || '' }}
+      CROSS: ${{ inputs.dev && 'on' == 'on' && 'on' || '' }}
       # tools/prebuilt_game.py builds for this target, not the computer's (a cross build); empty on a hosted runner.
-      SUNRISE_PREBUILT_TARGET: ${{ inputs.dev && vars.DEV_ON_DYNA == 'on' && matrix.target || '' }}
+      SUNRISE_PREBUILT_TARGET: ${{ inputs.dev && 'on' == 'on' && matrix.target || '' }}
     defaults:
       run:
         shell: bash
@@ -290,7 +290,7 @@ jobs:
   # build folder the leg uploaded: nothing is rebuilt. `needs.sdk` is red when one fails, so no SDK publishes.
   cross-check:
     needs: [fresh, build]
-    if: ${{ !cancelled() && needs.fresh.outputs.needed == 'true' && inputs.dev && vars.DEV_ON_DYNA == 'on' }}
+    if: ${{ !cancelled() && needs.fresh.outputs.needed == 'true' && inputs.dev && 'on' == 'on' }}
     name: check ${{ matrix.name }}
     strategy:
       fail-fast: false

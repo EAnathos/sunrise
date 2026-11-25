@@ -1,0 +1,31 @@
+name: cross test
+on:
+  push:
+    branches: [infra/dev-on-dyna-test]
+permissions:
+  contents: read
+jobs:
+  exporters:
+    uses: ./.github/workflows/exporters.yml
+    with:
+      commit: ${{ github.sha }}
+      trusted: false
+  game:
+    needs: exporters
+    if: ${{ !cancelled() && needs.exporters.result == 'success' }}
+    uses: ./.github/workflows/game-build.yml
+    with:
+      ref: ${{ github.sha }}
+      version: 0.0.0-cross
+      nightly: 2026-11-25 0000000
+      developer_id: false
+      trusted: false
+      dev: true
+  sdk:
+    # after the game legs: one heavy job at a time on the shared runner
+    needs: game
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/prebuilt-game-build.yml
+    with:
+      commit: ${{ github.sha }}
+      dev: true
