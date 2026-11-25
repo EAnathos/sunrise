@@ -166,7 +166,8 @@ fn load_model(
         .read_to_string(resource)
         .map_err(|e| e.to_string())
         .and_then(|text| {
-            crate::mod_model_loaders::decode_model(&text, conditions).map_err(|e| e.to_string())
+            crate::mod_model_loaders::decode_model(&text, &id, conditions)
+                .map_err(|e| e.to_string())
         });
     let mut model = match model {
         Ok(model) => model,

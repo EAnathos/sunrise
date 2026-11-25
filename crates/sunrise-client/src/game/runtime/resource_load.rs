@@ -749,7 +749,9 @@ pub(super) fn load_resources_for_mods_with_limit(
     sunrise_client::sprites::set_labpbr_maps(shader_packs::picks_material_pack(settings));
     let inventory = sunrise_mod_package::enabled::EnabledMods::read(&root)?;
     let conditions = super::load_conditions::conditions_for_mods(mod_sources, &inventory)?;
-    let model_conditions = conditions.with_mod_inventory(inventory.client_ids());
+    let model_conditions = conditions
+        .with_mod_inventory(inventory.client_ids())
+        .with_empty_context();
     // Stage A: the menu bundle (atlas and panorama). With a loading screen it is
     // published at once so the title screen can appear while the world bundle
     // loads; the synchronous launch instead carries it in `Loaded`.

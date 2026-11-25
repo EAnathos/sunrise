@@ -1652,7 +1652,9 @@ Block and item model files read NeoForge's built-in loaders `neoforge:composite`
 `neoforge:empty` and `neoforge:conditional`. `"loader": "neoforge:empty"` is a model with no quads:
 its other keys, `parent` and `textures` included, are ignored, and a model inheriting from it has no
 geometry either. `"loader": "neoforge:conditional"` tests `neoforge:conditions` against the client's
-loaded mods (with an empty tag/registry context): when all hold, it decodes the inline `model`
+loaded mods, with NeoForge's empty context (no tag is loaded, so `neoforge:tag_empty` holds; no registry
+has an entry, so `neoforge:registered` fails; `neoforge:feature_flags_enabled` reads vanilla's default
+feature set): when all hold, it decodes the inline `model`
 object or the file itself as a plain cuboid model; otherwise it uses the required `fallback` (an
 inline model object, a model id, or `minecraft:builtin/missing`).
 

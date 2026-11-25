@@ -109,6 +109,17 @@ impl LoadConditions {
         self
     }
 
+    /// `ICondition.IContext.EMPTY`, the context the client's model loader tests its conditions
+    /// under: no tag is loaded, so every `neoforge:tag_empty` holds; no registry has an entry, so
+    /// every `neoforge:registered` fails; and `neoforge:feature_flags_enabled` reads vanilla's
+    /// default feature set. `neoforge:mod_loaded` still reads this load's mods.
+    pub fn with_empty_context(self) -> Self {
+        let none = || Vec::<(&str, [&str; 0])>::new();
+        self.with_features([])
+            .with_registries(none())
+            .with_tags(none())
+    }
+
     /// `IContext.registries`: every registry's entry ids (built-in and the
     /// packs' datapack registries), which `neoforge:registered` reads.
     pub fn with_registries<'a, I>(

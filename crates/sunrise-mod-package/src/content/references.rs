@@ -29,6 +29,7 @@
 use super::{Content, FileReader, RenderShape};
 use crate::manifest::{Manifest, Side};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use sunrise_assets::{
     blockstate::{BlockStateFile, VariantSet},
@@ -469,11 +470,26 @@ impl References<'_> {
     /// Match the model library: read UTF-8 and let its decoder consume one model, not the whole file.
     fn read_model(&mut self, name: &str, namespace: &str, path: &str) -> Result<(), String> {
         let bytes = self.reader.read(name)?;
-        let definition = match std::str::from_utf8(&bytes)
+        // The tool does not know the player's mods, registries or features, so a
+        // `neoforge:conditional` model is read under both outcomes of its conditions: the passing
+        // body and the fallback are each checked, a fallback id as a parent reference.
+        let consulted = Cell::new(false);
+        let decode = |text: &str, passes: bool| {
+            CuboidModel::from_json_with_loaders_and_conditions(text, "", &|_| None, &|_, _| {
+                consulted.set(true);
+                Ok(passes)
+            })
             .map_err(|error| error.to_string())
-            .and_then(|text| CuboidModel::from_json(text).map_err(|error| error.to_string()))
-        {
-            Ok(model) => model,
+        };
+        let decoded = std::str::from_utf8(&bytes)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                let passing = decode(text, true)?;
+                let fallback = consulted.get().then(|| decode(text, false)).transpose()?;
+                Ok((passing, fallback))
+            });
+        let (definition, fallback) = match decoded {
+            Ok(models) => models,
             Err(error) => {
                 self.findings.errors.push(format!(
                     "{name}: the game could not read this model: {error}. Fix the model JSON."
@@ -481,8 +497,19 @@ impl References<'_> {
                 return Ok(());
             }
         };
+        let id = format!("{namespace}:{path}");
+        if let Some(definition) = fallback {
+            // Not an id a parent can name: only this file's own references are checked.
+            self.models.insert(
+                format!("{id}#fallback"),
+                Model {
+                    file: name.to_owned(),
+                    definition,
+                },
+            );
+        }
         self.models.insert(
-            format!("{namespace}:{path}"),
+            id,
             Model {
                 file: name.to_owned(),
                 definition,
@@ -1749,6 +1776,42 @@ mod tests {
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].starts_with(file));
         assert!(e[0].contains("could not read this model"));
+    }
+
+    /// A `neoforge:conditional` model is readable, and both its branches are checked: the tool
+    /// cannot tell which one the player's game takes.
+    #[test]
+    fn a_conditional_model_checks_both_branches() {
+        let file = "assets/gb/models/block/slab.json";
+        let conditional = |fallback: &str| {
+            format!(
+                r#"{{"loader":"neoforge:conditional",
+                    "neoforge:conditions":[{{"type":"neoforge:mod_loaded","modid":"other"}}],
+                    "model":{{"textures":{{"all":"gb:block/stone"}}}},
+                    "fallback":{fallback}}}"#
+            )
+        };
+        clean(
+            MANIFEST,
+            &[(
+                file,
+                &conditional(r#"{"textures":{"all":"gb:block/stone"}}"#),
+            )],
+        );
+        clean(MANIFEST, &[(file, &conditional(r#""gb:item/shard""#))]);
+        let e = errors(&[(file, &conditional(r#""gb:block/absent""#))]);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with(file), "{e:?}");
+        assert!(
+            e[0].contains("the parent model gb:block/absent at parent is not a file of this mod"),
+            "{e:?}"
+        );
+        let e = errors(&[(
+            file,
+            &conditional(r#"{"textures":{"all":"gb:block/missing"}}"#),
+        )]);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("the texture gb:block/missing"), "{e:?}");
     }
 
     /// 9. The generic JSON reader accepts comments, and the model decoder accepts a BOM.

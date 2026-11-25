@@ -101,9 +101,10 @@ pub(crate) fn installed_loaders() -> Option<&'static ModelLoaderTable> {
 /// The client selects a provider before decoding the model's fields.
 pub(crate) fn decode_model(
     text: &str,
+    name: &str,
     conditions: &sunrise_world::conditions::LoadConditions,
 ) -> Result<CuboidModel, sunrise_assets::DecodeError> {
-    decode_model_with_loaders_and_conditions(text, "", installed_loaders(), conditions)
+    decode_model_with_loaders_and_conditions(text, name, installed_loaders(), conditions)
 }
 
 pub(crate) fn decode_model_with_loaders_and_conditions(

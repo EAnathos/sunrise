@@ -64,7 +64,7 @@ impl AssetReader for RootAssets {
 impl ParsedModels {
     /// Every `models/**.json` of a namespace directory, by identifier.
     pub fn load(source: &ResourceSource) -> Self {
-        Self::load_with_conditions(source, &LoadConditions::vanilla())
+        Self::load_with_conditions(source, &LoadConditions::vanilla().with_empty_context())
     }
 
     /// Every `models/**.json` of a namespace directory, evaluating `neoforge:conditional`
@@ -79,7 +79,11 @@ impl ParsedModels {
         source: &ResourceSource,
         loaders: Option<&ModelLoaderTable>,
     ) -> Self {
-        Self::load_with_loaders_and_conditions(source, loaders, &LoadConditions::vanilla())
+        Self::load_with_loaders_and_conditions(
+            source,
+            loaders,
+            &LoadConditions::vanilla().with_empty_context(),
+        )
     }
 
     /// Scan this source with the supplied loader table and load conditions.
@@ -453,6 +457,76 @@ mod tests {
             bake_block_model(&present_lib.resolve("demo:block/conditional")?, transform)?;
         assert_eq!(present_quads.len(), 1);
         assert_eq!(present_quads[0].material.sprite, "demo:block/compat_tex");
+        Ok(())
+    }
+
+    /// `ICondition.IContext.EMPTY`: no tag is loaded, no registry has an entry, and the features
+    /// are vanilla's default set.
+    #[test]
+    fn conditional_loader_tests_tag_empty_registered_and_features_in_the_empty_context()
+    -> Result<()> {
+        use sunrise_assets::bake::{BlockModelTransform, bake_block_model};
+
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "sunrise-conditional-empty-context-{}",
+            std::process::id()
+        )));
+        fixture.write(
+            "demo:block/cube",
+            r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"#all"}}}]}"##,
+        );
+        let conditional = |condition: &str| {
+            format!(
+                r#"{{"loader":"neoforge:conditional",
+                    "neoforge:conditions":[{condition}],
+                    "model":{{"parent":"demo:block/cube","textures":{{"all":"demo:block/passed"}}}},
+                    "fallback":{{"parent":"demo:block/cube","textures":{{"all":"demo:block/failed"}}}}}}"#
+            )
+        };
+        let models = [
+            (
+                "tag_empty",
+                r#"{"type":"neoforge:tag_empty","tag":"c:ingots/tin"}"#,
+            ),
+            (
+                "registered",
+                r#"{"type":"neoforge:registered","value":"minecraft:stone"}"#,
+            ),
+            (
+                "default_features",
+                r#"{"type":"neoforge:feature_flags_enabled","flags":["minecraft:vanilla"]}"#,
+            ),
+            (
+                "experimental_features",
+                r#"{"type":"neoforge:feature_flags_enabled","flags":["minecraft:trade_rebalance"]}"#,
+            ),
+        ];
+        for (name, condition) in models {
+            fixture.write(&format!("demo:block/{name}"), &conditional(condition));
+        }
+        let source = ResourceSource::directory(fixture.0.clone());
+        let parsed = ParsedModels::load_with_conditions(
+            &source,
+            &LoadConditions::new([]).with_empty_context(),
+        );
+        let library = parsed.block_library(
+            &source,
+            models
+                .map(|(name, _)| format!("demo:block/{name}"))
+                .to_vec(),
+        )?;
+        let sprite = |name: &str| -> Result<String> {
+            let quads = bake_block_model(
+                &library.resolve(&format!("demo:block/{name}"))?,
+                BlockModelTransform::new([0; 3], false),
+            )?;
+            assert_eq!(quads.len(), 1, "{name}");
+            Ok(quads[0].material.sprite.clone())
+        };
+        assert_eq!(sprite("tag_empty")?, "demo:block/passed");
+        assert_eq!(sprite("registered")?, "demo:block/failed");
+        assert_eq!(sprite("default_features")?, "demo:block/passed");
+        assert_eq!(sprite("experimental_features")?, "demo:block/failed");
         Ok(())
     }
 }

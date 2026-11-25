@@ -805,7 +805,8 @@ pub(super) fn stage_pack_with_emissive(
     let source = resource_root.source().clone();
     let inventory = sunrise_mod_package::enabled::EnabledMods::read(&root)?;
     let model_conditions = super::load_conditions::conditions_for_mods(mod_sources, &inventory)?
-        .with_mod_inventory(inventory.client_ids());
+        .with_mod_inventory(inventory.client_ids())
+        .with_empty_context();
     progress.set(1);
     let (staged, client_applies) = super::client_reload::stage_client_reload(
         &source,

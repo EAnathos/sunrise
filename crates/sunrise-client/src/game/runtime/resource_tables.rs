@@ -205,7 +205,7 @@ impl UiResources {
             root,
             vanilla,
             sunrise_client::hud::MAX_ATLAS_SIZE,
-            &sunrise_world::conditions::LoadConditions::vanilla(),
+            &sunrise_world::conditions::LoadConditions::vanilla().with_empty_context(),
         )
     }
     /// Build the title resources within the supplied device texture dimension.

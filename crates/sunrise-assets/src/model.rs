@@ -234,7 +234,9 @@ pub type ConditionTest<'a> =
 struct DecodeContext<'a, 'l, 'c> {
     name: &'a str,
     loaders: &'a (dyn Fn(&str) -> Option<LoaderProvider> + 'l),
-    conditions: &'a ConditionTest<'c>,
+    /// `None` when the caller has no load conditions: `neoforge:conditional` is then a loader
+    /// with no registered provider.
+    conditions: Option<&'a ConditionTest<'c>>,
 }
 impl DecodeContext<'_, '_, '_> {
     fn error(&self, message: impl std::fmt::Display) -> DecodeError {
@@ -252,9 +254,7 @@ impl CuboidModel {
     /// Like the native stream entry point, this reads one value and leaves
     /// trailing input unread. The pinned native entry point uses strict JSON.
     pub fn from_json(json: &str) -> Result<Self> {
-        Self::from_json_with_loaders_and_conditions(json, "", &|_| None, &|_, _| {
-            Err("neoforge:conditional requires a load-condition evaluator".to_owned())
-        })
+        Self::decode_text(json, "", &|_| None, None)
     }
 
     /// Decode a model file with registered native loaders, selected at the resource boundary
@@ -267,6 +267,15 @@ impl CuboidModel {
         name: &str,
         loaders: &dyn Fn(&str) -> Option<LoaderProvider>,
         conditions: &ConditionTest<'_>,
+    ) -> Result<Self> {
+        Self::decode_text(json, name, loaders, Some(conditions))
+    }
+
+    fn decode_text(
+        json: &str,
+        name: &str,
+        loaders: &dyn Fn(&str) -> Option<LoaderProvider>,
+        conditions: Option<&ConditionTest<'_>>,
     ) -> Result<Self> {
         let raw = serde_json::Deserializer::from_str(json.strip_prefix('\u{feff}').unwrap_or(json))
             .into_iter::<&RawValue>()
@@ -294,8 +303,10 @@ impl CuboidModel {
                         ..Self::default()
                     });
                 }
-                if id == "neoforge:conditional" {
-                    return Self::decode_conditional(&obj, context);
+                if id == "neoforge:conditional"
+                    && let Some(conditions) = context.conditions
+                {
+                    return Self::decode_conditional(&obj, conditions, context);
                 }
                 Loader::decode(id, optional, raw, &obj, context)?
             }
@@ -309,7 +320,11 @@ impl CuboidModel {
     /// plain cuboid model without `loader`; on fail decode inline `fallback` or
     /// reference the fallback model id (`minecraft:builtin/missing` maps to the
     /// synthetic missing model).
-    fn decode_conditional(obj: &Object<'_>, context: &DecodeContext<'_, '_, '_>) -> Result<Self> {
+    fn decode_conditional(
+        obj: &Object<'_>,
+        conditions: &ConditionTest<'_>,
+        context: &DecodeContext<'_, '_, '_>,
+    ) -> Result<Self> {
         let conditions_raw = obj
             .get("neoforge:conditions")
             .ok_or_else(|| context.error("neoforge:conditional: missing neoforge:conditions"))?;
@@ -327,7 +342,7 @@ impl CuboidModel {
             "neoforge:conditions".to_owned(),
             conditions_value,
         )]));
-        let passed = (context.conditions)(&wrapper, context.name).map_err(|err| {
+        let passed = conditions(&wrapper, context.name).map_err(|err| {
             context.error(format!(
                 "neoforge:conditional: failed to parse conditions: {err}"
             ))
