@@ -7518,7 +7518,7 @@ pub(super) mod fake_action_tests {
             player: Arc<Mutex<Option<PlayerRef>>>,
             answer: Arc<Mutex<Answer>>,
         }
-        #[mod_api::sunrise_mod]
+        #[mod_api::__subscriptions]
         impl Hooks for Machine {
             fn level_tick_post(&self, host: HostSide, _: &mut LevelTickPostEvent) {
                 let (HostSide::Server(host), Some(player)) = (host, *self.player.lock().unwrap())
