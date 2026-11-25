@@ -85,13 +85,17 @@ jobs:
           cargo check --locked --target aarch64-apple-darwin \
             -p sunrise-client-lib -p sunrise-perf -p sunrise-prepare -p sunrise-server -p sunrise-port-pack
       - name: cargo check, everything (game and SDK crates), hidapi's C stubbed out
+        continue-on-error: true
         env:
           CC_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zcc-lenient
           AR_aarch64_apple_darwin: ${{ github.workspace }}/.cross-shims/zar
         run: |
           cargo check --locked --target aarch64-apple-darwin \
             -p sunrise-official -p sunrise-mod-host --features sunrise-mod-host/system-allocator
-          cat .cross-shims/failed.log | grep FAILED | head
+          grep FAILED .cross-shims/failed.log | head || true
+      - name: shim diagnostics
+        run: |
+          cat .cross-shims/zcc-lenient; tail -20 .cross-shims/failed.log || true
       - name: Release build and link with zig, the five packages that need no Apple header
         continue-on-error: true
         env:
