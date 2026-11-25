@@ -31,6 +31,10 @@ use sunrise_world::registry::BlockStateId;
 const TEXT_OVER_OUTLINE: f32 = 0.05;
 
 /// Atlas-resolved standalone geometry, indexed by model slot and resource generation.
+///
+/// The standalone slots are cheap and every holder builds them. The bound block states are not:
+/// one table per prepared resource generation and atlas, built once by `bind_states` and shared
+/// (an `Arc`) by every holder of that generation. A `Game` that never draws holds none.
 pub(super) struct StandaloneGeometry {
     generation: u64,
     slots: Vec<Option<Vec<super::minecarts::PreparedModelFace>>>,
@@ -42,7 +46,10 @@ pub(super) struct StandaloneGeometry {
     /// The first slot past the baked store's: block state `n` is slot `states_from + n`.
     states_from: u32,
     /// Every block state's model, bound when the generation is prepared so a draw only reads.
-    states: Box<[StateModel]>,
+    /// `None` for a `Game` that never draws (a logical server) and for a generation with no
+    /// published models: every state lookup then answers `None`, as vanilla's server (which
+    /// has no renderer) has no block models to ask.
+    states: Option<std::sync::Arc<[StateModel]>>,
 }
 
 /// A block state's faces as vanilla draws it outside the terrain: default tints in the colour.
@@ -78,13 +85,38 @@ fn face_bounds(positions: impl IntoIterator<Item = [f32; 3]>) -> [[f32; 3]; 2] {
 }
 
 impl StandaloneGeometry {
-    pub(super) fn new(pack: &super::PackResources, gui: &super::UiResources) -> Self {
-        let catalog = &pack.render.model_catalog;
-        let layer_sprites: FxHashMap<_, _> = pack
-            .layer_names
+    /// The atlas region of each model layer.
+    fn layer_sprites(
+        pack: &super::PackResources,
+        gui: &super::UiResources,
+    ) -> FxHashMap<u32, Rect> {
+        pack.layer_names
             .iter()
             .filter_map(|(&layer, name)| Some((layer, *gui.atlas.sprites.get(name)?)))
-            .collect();
+            .collect()
+    }
+
+    /// Every block state's model for this prepared generation and atlas, to share between the
+    /// holders of that generation through `new`.
+    pub(super) fn bind_states(
+        pack: &super::PackResources,
+        gui: &super::UiResources,
+    ) -> std::sync::Arc<[StateModel]> {
+        let layer_sprites = Self::layer_sprites(pack, gui);
+        (0..pack.assets.registry.len() as u32)
+            .map(|state| Self::bind_state(pack, &layer_sprites, BlockStateId(state)))
+            .collect()
+    }
+
+    /// The standalone slots of this generation, with `states` from `bind_states` (or `None`
+    /// where nothing draws block states).
+    pub(super) fn new(
+        pack: &super::PackResources,
+        gui: &super::UiResources,
+        states: Option<std::sync::Arc<[StateModel]>>,
+    ) -> Self {
+        let catalog = &pack.render.model_catalog;
+        let layer_sprites = Self::layer_sprites(pack, gui);
         let mut slots = Vec::new();
         let mut translucent = Vec::new();
         let mut bounds = Vec::new();
@@ -115,9 +147,6 @@ impl StandaloneGeometry {
             );
             slots[index] = Some(prepared);
         }
-        let states = (0..pack.assets.registry.len() as u32)
-            .map(|state| Self::bind_state(pack, &layer_sprites, BlockStateId(state)))
-            .collect();
         Self {
             generation: pack.render.generation,
             slots,
@@ -179,7 +208,7 @@ impl StandaloneGeometry {
 
     pub(super) fn instance_slot(&self, slot: u32) -> Option<InstanceSlot> {
         if let Some(state) = slot.checked_sub(self.states_from) {
-            let model = self.states.get(state as usize)?;
+            let model = self.states.as_deref()?.get(state as usize)?;
             return Some(InstanceSlot {
                 translucent: false,
                 state: true,
@@ -196,7 +225,7 @@ impl StandaloneGeometry {
 
     /// A state's prepared seed-42 faces and atlas bindings.
     fn state_model(&self, state: BlockStateId) -> Option<&StateModel> {
-        self.states.get(state.0 as usize)
+        self.states.as_deref()?.get(state.0 as usize)
     }
 
     /// The baked faces of a block state's slot.
@@ -205,7 +234,7 @@ impl StandaloneGeometry {
         slot: u32,
     ) -> Option<&[sunrise_client::models::catalog::BakedFace]> {
         let state = slot.checked_sub(self.states_from)?;
-        Some(&self.states.get(state as usize)?.faces)
+        Some(&self.states.as_deref()?.get(state as usize)?.faces)
     }
 
     pub(super) fn faces(&self, slot: u32) -> Option<&[super::minecarts::PreparedModelFace]> {

@@ -10552,8 +10552,14 @@ impl Game<'_> {
                 &self.gui.atlas.sprites,
                 &self.gui.atlas.translucent,
             );
-            self.standalone_geometry =
-                native_block_entity_draw::StandaloneGeometry::new(&self.pack, &self.gui);
+            // The new atlas moves every sprite region: bind the states again, once, for it.
+            self.standalone_geometry = native_block_entity_draw::StandaloneGeometry::new(
+                &self.pack,
+                &self.gui,
+                Some(native_block_entity_draw::StandaloneGeometry::bind_states(
+                    &self.pack, &self.gui,
+                )),
+            );
             let (pool, mut names) = self.gui.atlas.dynamic_names();
             self.dynamic_textures.rebind(pool, &mut names);
             sunrise_client::ui_theme::reset_atlas();
@@ -14105,6 +14111,9 @@ impl<'a> Game<'a> {
             )
         };
         let resource_source = pack.source.clone();
+        // Only a drawing game binds block states, and not over the unpublished generation of an
+        // initial start: `apply_initial_model_generation` binds them once for the real one.
+        let binds_states = role.is_client() && initial.is_none();
         let (pack, gui) = if let Some(initial) = initial {
             let mut unpublished = pack.clone();
             unpublished.render = Arc::new(RenderAssets::unpublished());
@@ -14132,7 +14141,10 @@ impl<'a> Game<'a> {
             1,
         );
         streaming.paused = true;
-        let standalone_geometry = native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
+        let states = binds_states
+            .then(|| native_block_entity_draw::StandaloneGeometry::bind_states(&pack, &gui));
+        let standalone_geometry =
+            native_block_entity_draw::StandaloneGeometry::new(&pack, &gui, states);
         let mut game = Game {
             structure_spawns: sunrise_client::mobs::spawn_selection::StructureSpawns::load(
                 &options.resources,
