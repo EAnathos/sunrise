@@ -63,9 +63,10 @@ pub fn mover_of(cause: MoveCause) -> Option<MoverType> {
 
 /// Arm one physical `Entity.move` invocation (#2414): the entity `entity` is
 /// about to move by `delta` for `cause`'s sake. The `entity_move` hook fires
-/// here — in this one function — on the authoritative side, and only when a
-/// listener subscribes; with none, or on a client's own prediction, the
-/// movement is recorded unchanged and the tick cost is the subscriber branch.
+/// through this gate on either simulating side when a listener subscribes.
+/// A client's own prediction honors accepted edits just as the server does.
+/// Server-only listeners are skipped for client-controlled bodies. With no
+/// subscriber, the movement is recorded unchanged at the cost of one branch.
 /// A listener that cancels skips the invocation; a non-finite replacement is
 /// refused whole — the movement keeps the preceding accepted delta. If a
 /// listener unwinds, dispatch

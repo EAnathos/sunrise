@@ -1,10 +1,11 @@
 //! The living travel gate (#2414 PR 2): the door the `living_travel` hook
 //! fires through, at the two boundaries the maintainer ruling names - the
 //! player's `Player.travel` branch selection (`MotionWorld::player_travel`)
-//! and the mob's `LivingEntity.travel` entry (`Mob::travel`). A travel that
-//! runs there asks this gate first; with no listener, or on a client's own
-//! prediction, the resolved input and velocity stand and the tick cost is
-//! one branch.
+//! and the mob's `LivingEntity.travel` entry (`Mob::travel`). The gate
+//! dispatches on either simulating side when a listener subscribes, and
+//! accepted input and velocity edits apply in the client's own prediction
+//! too. Server-only listeners are skipped for client-controlled bodies.
+//! With no subscriber, the resolved values stand at the cost of one branch.
 use mod_api::TravelMode;
 use sunrise_core::geometry::Vec3;
 use sunrise_world::native_load_context::LoopContext;
