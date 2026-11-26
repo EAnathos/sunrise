@@ -2706,11 +2706,18 @@ mod sweep_tests {
         });
     }
 
-    /// A `side = "server"` mod's `entity_inside` part is told of a zombie and not of a player.
+    /// A `side = "server"` mod's part hears a zombie and an undriven horse, not a player
+    /// or the same kind of horse with a player at the reins.
     #[test]
     #[ignore = "daily"]
-    fn a_server_only_mod_hears_a_zombie_and_not_a_player() {
-        if fresh("a_server_only_mod_hears_a_zombie_and_not_a_player") {
+    fn a_server_only_mod_skips_player_controlled_bodies() {
+        use sunrise_client::{
+            health::{DamageLevel, LentLevel},
+            mobs::{Mob, equine::Rider},
+        };
+        use sunrise_core::geometry::Vec3;
+
+        if fresh("a_server_only_mod_skips_player_controlled_bodies") {
             return;
         }
         let part = SidePart::default();
@@ -2746,6 +2753,45 @@ mod sweep_tests {
                     part.told.lock().unwrap().as_slice(),
                     &[("minecraft:zombie".to_owned(), mod_api::ContactSide::Server)]
                 );
+
+                // Run the actual mob sweep with the same server world, block Part and kind.
+                let horse = game.res.mob_types().get("minecraft:horse").unwrap().clone();
+                let mut lent = LentLevel::take(&mut game.world);
+                let world = game.mob_world_base(&[]);
+                let mut level = DamageLevel::lent(
+                    &game.world,
+                    game.pack.assets.registry,
+                    &mut lent,
+                    Some(game.items()),
+                    Some(&game.pack.block_registries),
+                    &game.damage_hooks,
+                );
+                let heard = [("minecraft:horse".to_owned(), mod_api::ContactSide::Server)];
+                sunrise_client::block_contact::in_level(
+                    sunrise_client::parallel::TickThread::mint(),
+                    Some("minecraft:overworld"),
+                    || {
+                        for (rider, expected) in
+                            [(None, heard.as_slice()), (Some(Rider::default()), &[])]
+                        {
+                            part.told.lock().unwrap().clear();
+                            let mut mob =
+                                Mob::new(100, horse.clone(), Vec3::new(1.5, 100.0, 0.5), 0.0);
+                            mob.no_ai = true;
+                            mob.no_gravity = true;
+                            mob.extra.set_saddled(true);
+                            mob.rider = rider;
+                            mob.tick(&world, &mut level, &mut Vec::new());
+                            assert_eq!(
+                                part.told.lock().unwrap().as_slice(),
+                                expected,
+                                "server-side horse contacts, ridden = {}",
+                                rider.is_some()
+                            );
+                        }
+                    },
+                );
+                lent.give_back(&mut game.world);
             });
         });
     }
