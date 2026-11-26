@@ -1108,6 +1108,18 @@ impl Game<'_> {
             .ok_or(mod_api::PipelineDrawError::InvalidBinding)
     }
 
+    /// The slot of a mod's pipeline handle: each world draw form takes the slot its entry point
+    /// resolved from the handle, once.
+    pub(super) fn draw_pipeline_slot(
+        &self,
+        pipeline: RenderPipelineRef,
+    ) -> Result<u32, PipelineDrawError> {
+        self.pack
+            .render
+            .mod_pipelines
+            .slot(pipeline)
+            .map_err(PipelineDrawError::Pipeline)
+    }
     /// Submit quads drawn by a mod pipeline: shorthand over [`Self::native_world_draw_vertices`]
     /// for pipelines using the default `PositionTexColor` vertex format and
     /// [`mod_api::PrimitiveTopology::Quads`]. Non-finite quads are skipped individually without
@@ -1115,15 +1127,9 @@ impl Game<'_> {
     pub(super) fn native_world_draw_pipeline_quads(
         &self,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         quads: &[PipelineQuad],
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let base_topology = self
             .pack
             .render
@@ -1167,29 +1173,24 @@ impl Game<'_> {
         }
         self.native_world_draw_vertices(
             draw,
-            pipeline,
+            slot,
             &[bytemuck::cast_slice(&vertices)],
             None,
             mod_api::MeshDraw::vertices(0..vertices.len() as u32),
             &mod_api::DrawBindings::EMPTY,
         )
     }
-    /// Record a zero-copy retained GPU [`mod_api::MeshRef`] draw call after validating pipeline
-    /// liveness, mesh ownership/liveness, vertex-binding strides, and draw/instance bounds.
+    /// Record a zero-copy retained GPU [`mod_api::MeshRef`] draw call on a resolved pipeline
+    /// `slot` after validating mesh ownership/liveness, vertex-binding strides, and
+    /// draw/instance bounds.
     pub(super) fn native_world_draw_mesh(
         &self,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         mesh: mod_api::MeshRef,
         mesh_draw: mod_api::MeshDraw,
         bindings: &mod_api::DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
             PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
         )?;
@@ -1270,14 +1271,9 @@ impl Game<'_> {
     pub(super) fn native_world_draw_indirect(
         &self,
         draw: &mut WorldGeometry,
+        slot: u32,
         indirect: &mod_api::IndirectDraw<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .pack
-            .render
-            .mod_pipelines
-            .slot(indirect.pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let base_topology = self
             .pack
             .render
@@ -1296,18 +1292,12 @@ impl Game<'_> {
     pub(super) fn native_world_draw_vertices(
         &self,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         vertices: &[&[u8]],
         indices: Option<(mod_api::IndexFormat, &[u8])>,
         mesh_draw: mod_api::MeshDraw,
         bindings: &mod_api::DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
             PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
         )?;
@@ -4835,7 +4825,7 @@ mod tests {
             assert_eq!(
                 game.native_world_draw_mesh(
                     &mut draw,
-                    pipeline,
+                    game.draw_pipeline_slot(pipeline).unwrap(),
                     mesh,
                     mod_api::MeshDraw::vertices(0..4),
                     &mod_api::DrawBindings::default().texture(
