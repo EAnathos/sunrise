@@ -11,11 +11,8 @@ impl Game<'_> {
         if !self.screen_hooks_open() {
             return None;
         }
-        let size = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])?;
-        let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let framebuffer = self.renderer_framebuffer()?;
+        let batch = HudBatch::new(framebuffer, self.settings.gui_scale_inputs());
         self.hovered_stack_at(&batch, self.cursor.0, self.cursor.1)
     }
 
