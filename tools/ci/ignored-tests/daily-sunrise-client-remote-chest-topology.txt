@@ -1,0 +1,1 @@
+sunrise-client game::remote::tests::menu_packets_tests::remote_chest_menu_uses_the_packet_topology_after_using_a_double_chest lib daily child-process # Uses prepared resources in an isolated process.

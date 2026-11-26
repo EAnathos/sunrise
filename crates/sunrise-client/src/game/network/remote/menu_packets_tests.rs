@@ -263,3 +263,125 @@ fn remote_mount_is_installed_before_screen_init_and_keeps_all_columns() {
         },
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn remote_chest_menu_uses_the_packet_topology_after_using_a_double_chest() {
+    use crate::game::{Hand, Hit};
+    use std::sync::Arc;
+    use sunrise_client::{chunk::Chunk, containers::BlockEntity};
+    use sunrise_protocol::packets::play::ContainerClose;
+
+    in_own_process(
+        "game::remote::tests::menu_packets_tests::remote_chest_menu_uses_the_packet_topology_after_using_a_double_chest",
+        || {
+            with_game(|game| {
+                let (_reader, _writer) = connect_menu_test(game);
+                spawn_menu_test(game);
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                game.sync_tick_chunks();
+                game.handle_packet(C::PlayerPosition(PlayerPosition {
+                    teleport: 1,
+                    position: [0.5, 64.0, 2.5],
+                    delta: [0.0; 3],
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    relatives: 0,
+                }))
+                .unwrap();
+                game.remote.as_mut().unwrap().level_load.finish();
+
+                let left = (0, 64, 0);
+                let right = (1, 64, 0);
+                let chest = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:chest")
+                    .unwrap();
+                for (key @ (x, y, z), half) in [(left, "left"), (right, "right")] {
+                    let state = game
+                        .with_props(chest, &[("type", half), ("facing", "north")])
+                        .unwrap();
+                    game.world.set(x, y, z, state).unwrap();
+                    game.world
+                        .block_entities
+                        .insert(key, BlockEntity::Chest(vec![None; 27]));
+                    assert_eq!(game.world.block(x, y, z), state);
+                    assert!(matches!(game.world.block_entities.get(&key),
+                        Some(BlockEntity::Chest(items)) if items.len() == 27));
+                }
+                assert_eq!(game.chest_partner(left), Some((right, false)));
+                assert_eq!(game.chest_partner(right), Some((left, true)));
+
+                let use_and_open = |game: &mut Game<'_>, container, name| {
+                    let hit = Hit {
+                        pos: [0, 64, 0],
+                        face: [0, 1, 0],
+                        point: [0.5, 65.0, 0.5],
+                        inside: false,
+                    };
+                    game.remote_use_item_on(
+                        Hand::Main,
+                        mod_api::InteractionAttempt::Press,
+                        Some(hit),
+                    );
+                    let remote = game.remote.as_ref().unwrap();
+                    assert_eq!(remote.use_target, Some([0, 64, 0]));
+                    let menu = remote
+                        .builtin
+                        .get("minecraft:menu")
+                        .unwrap()
+                        .id(name)
+                        .unwrap();
+                    game.handle_packet(C::OpenScreen(OpenScreen {
+                        container,
+                        menu,
+                        title: Tag::String("Chest".into()),
+                    }))
+                    .unwrap();
+                    assert_eq!(game.screen, Screen::Inventory);
+                    assert_eq!(game.remote_menu_id(), container);
+                };
+                let set_slot = |game: &mut Game<'_>, container, slot, name, count| {
+                    game.handle_packet(C::ContainerSetSlot(ContainerSetSlot {
+                        container,
+                        slot,
+                        state: 1,
+                        item: Some(Stack::new(game.item_id(name), count)),
+                    }))
+                    .unwrap();
+                };
+
+                use_and_open(game, 7, "minecraft:generic_9x3");
+                assert_eq!(game.slot_count(), 63);
+                let slots = game.slots();
+                assert_eq!(slots.len(), 63);
+                assert_eq!(slots.last(), Some(&326));
+                assert!(!slots.contains(&327));
+
+                set_slot(game, 7, 0, "minecraft:stone", 2);
+                set_slot(game, 7, 27, "minecraft:dirt", 3);
+                let stone = Some(ItemStack::new("minecraft:stone", 2));
+                assert_eq!(game.slot_view(300), stone);
+                assert_eq!(game.container, Some(left));
+                assert_eq!(
+                    game.world.block_entities.get(&left).unwrap().slots()[0],
+                    stone
+                );
+                assert!(game.world.block_entities.get(&right).unwrap().slots()[0].is_none());
+                assert_eq!(game.inventory[9], Some(ItemStack::new("minecraft:dirt", 3)));
+
+                game.handle_packet(C::ContainerClose(ContainerClose { container: 7 }))
+                    .unwrap();
+                use_and_open(game, 8, "minecraft:generic_9x6");
+                assert_eq!(game.slot_count(), 90);
+                assert_eq!(game.slots().last(), Some(&353));
+                set_slot(game, 8, 53, "minecraft:stone", 2);
+                assert_eq!(game.slot_view(353), stone);
+            });
+        },
+    );
+}
