@@ -171,7 +171,7 @@ impl Game<'_> {
                 .map(|(tag, ids)| {
                     let members = ids
                         .iter()
-                        .filter_map(|&id| names.name("minecraft:block", id).map(str::to_owned))
+                        .filter_map(|&id| names.name("minecraft:block", id))
                         .collect();
                     (tag.clone(), members)
                 })
