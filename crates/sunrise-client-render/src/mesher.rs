@@ -829,6 +829,9 @@ pub struct MeshTables {
     /// full block (`Info::face` 1): a face looking at it never shows.
     full_faces: Vec<u8>,
     pub visibility: FaceVisibility,
+    /// What the connected-texture rules that list neighbours join, by state (the client's synced
+    /// block tags replace the resources' own: [`Self::with_connect_masks`]).
+    connect_masks: crate::connected::ConnectMasks,
     water_still: u16,
     water_flow: u16,
     water_overlay: u16,
@@ -977,6 +980,19 @@ impl MeshTables {
         let mut tables = self.clone();
         tables.visibility = visibility;
         tables
+    }
+
+    /// Returns a copy of these mesh tables with the neighbours the connected-texture rules join
+    /// compiled again (after synced block tags change what a tag entry names).
+    pub fn with_connect_masks(&self, masks: crate::connected::ConnectMasks) -> Self {
+        let mut tables = self.clone();
+        tables.connect_masks = masks;
+        tables
+    }
+
+    /// The compiled neighbours of the connected-texture rules that list them.
+    pub fn connect_masks(&self) -> &crate::connected::ConnectMasks {
+        &self.connect_masks
     }
 
     pub fn new(
@@ -1158,6 +1174,7 @@ impl MeshTables {
                 .collect(),
             info,
             visibility,
+            connect_masks: render.connected.masks(),
             water_still,
             water_flow,
             water_overlay,
@@ -2833,7 +2850,8 @@ impl Mesher<'_> {
         } else {
             let ctm_face = CtmFace::from_direction_index(q.facing as u8)
                 .expect("a model quad faces one of the six directions");
-            connected.pick(
+            connected.pick_with(
+                &self.tables.connect_masks,
                 id,
                 face.layer as u16,
                 ctm_face,

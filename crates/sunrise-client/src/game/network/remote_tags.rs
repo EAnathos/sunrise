@@ -30,7 +30,7 @@ impl Game<'_> {
         self.refresh_infiniburn();
         self.refresh_creative_search_tags();
         self.install_remote_tags();
-        self.refresh_face_visibility_tags();
+        self.refresh_tag_meshing();
         if self.recipe_ui.server_stations.is_some()
             && tags
                 .registries
@@ -146,10 +146,13 @@ impl Game<'_> {
         self.resolve_enchant_particles();
     }
 
-    /// Recompile tag-based block face rules (`skip_rendering` / `hides_neighbor_face`) against
-    /// the client's synced `minecraft:block` tags and remesh loaded sections when they change.
-    pub(super) fn refresh_face_visibility_tags(&mut self) {
-        if !self.pack.context.tables.visibility.has_tag_rules() {
+    /// Recompile what depends on the client's synced `minecraft:block` tags (tag-based block face
+    /// rules `skip_rendering` / `hides_neighbor_face`, and the tag entries of connected-texture
+    /// rules' `connect` list) and remesh loaded sections when it changes.
+    pub(super) fn refresh_tag_meshing(&mut self) {
+        let face_tags = self.pack.context.tables.visibility.has_tag_rules();
+        let connect_tags = self.pack.context.render.connected.has_tag_entries();
+        if !face_tags && !connect_tags {
             return;
         }
         let block_tags: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = {
@@ -168,23 +171,39 @@ impl Game<'_> {
                 .map(|(tag, ids)| {
                     let members = ids
                         .iter()
-                        .filter_map(|&id| names.name("minecraft:block", id))
+                        .filter_map(|&id| names.name("minecraft:block", id).map(str::to_owned))
                         .collect();
                     (tag.clone(), members)
                 })
                 .collect()
         };
-        let Some(visibility) = self
-            .pack
-            .context
-            .tables
-            .visibility
-            .rebuild_for_tags(self.pack.assets.registry, &block_tags)
-        else {
-            return;
-        };
         let old = &self.pack.context;
-        let tables = Arc::new(old.tables.with_visibility(visibility.clone()));
+        let visibility = face_tags
+            .then(|| {
+                old.tables
+                    .visibility
+                    .rebuild_for_tags(self.pack.assets.registry, &block_tags)
+            })
+            .flatten();
+        let masks = connect_tags
+            .then(|| {
+                old.render.connected.entry_masks(
+                    self.pack.assets.registry,
+                    &block_tags,
+                    old.tables.connect_masks(),
+                )
+            })
+            .flatten();
+        if visibility.is_none() && masks.is_none() {
+            return;
+        }
+        let mut tables = old.tables.clone();
+        if let Some(visibility) = &visibility {
+            tables = Arc::new(tables.with_visibility(visibility.clone()));
+        }
+        if let Some(masks) = masks {
+            tables = Arc::new(tables.with_connect_masks(masks));
+        }
         self.pack.context = Arc::new(sunrise_client::streaming::WorkerContext {
             assets: old.assets.clone(),
             render: old.render.clone(),
@@ -194,7 +213,9 @@ impl Game<'_> {
             hidden_states: old.hidden_states.clone(),
             part_tables: old.part_tables.clone(),
         });
-        self.res.block_entity_render().set_visibility(visibility);
+        if let Some(visibility) = visibility {
+            self.res.block_entity_render().set_visibility(visibility);
+        }
         let context = self.worker_context();
         self.streaming.reload_resources(&mut self.world, context);
     }

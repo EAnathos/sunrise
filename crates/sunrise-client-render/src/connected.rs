@@ -9,9 +9,11 @@ mod files;
 
 use crate::resource_source::ResourceSource;
 use crate::sprites::Sprites;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use sunrise_connected::{
-    self as geometry, Axes, Axis, BlockSel, Connect, Face, Layer, Method, Orient, Rule, Tile,
+    self as geometry, Axes, Axis, BlockSel, Connect, ConnectGroup, EntryBlock, Face, Layer, Method,
+    Orient, Rule, Tile,
 };
 use sunrise_world::block_state_properties::BlockProperties;
 use sunrise_world::registry::{BlockRegistry, BlockStateId};
@@ -59,6 +61,25 @@ pub fn read_rules(root: &ResourceSource) -> Vec<Rule> {
         geometry::sort(&mut rules);
     }
     rules
+}
+
+/// What [`Connect::Entries`] rules join, compiled to data: for each rule (by its index, empty
+/// for one that joins otherwise), the faces of the drawn block each block state joins on, as
+/// [`geometry::faces`] bits. Workers read it; a tag sync builds a new one
+/// ([`ConnectedTextures::entry_masks`]) and the mesh tables swap it in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectMasks(Arc<[Vec<u8>]>);
+
+impl ConnectMasks {
+    /// The faces a neighbour in `state` joins `rule` on.
+    #[inline]
+    fn faces(&self, rule: usize, state: u32) -> u8 {
+        self.0
+            .get(rule)
+            .and_then(|masks| masks.get(state as usize))
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 /// A tile as the mesher draws it.
@@ -162,6 +183,8 @@ pub struct ConnectedTextures {
     /// True if any loaded rule has `connect_group: true`. Cached at build time so the mesher
     /// skips group-map checks completely when no rule uses connection groups.
     has_group_rules: bool,
+    /// The masks of the `Connect::Entries` rules, with the tags as the rules loaded them.
+    masks: ConnectMasks,
 }
 
 /// `list` appended to `lists`, as its range there.
@@ -512,7 +535,7 @@ impl ConnectedTextures {
             })
             .collect();
         let mut list = Vec::new();
-        for state in states {
+        for state in states.iter().copied() {
             let Some((name, props)) = state else {
                 out.by_state.push((0, 0));
                 out.states.push(StateInfo::default());
@@ -553,8 +576,84 @@ impl ConnectedTextures {
         for (r, chain) in out.rules.iter_mut().zip(chains) {
             r.chain = chain;
         }
-        out.has_group_rules = out.rules.iter().any(|r| r.rule.connect_group);
+        out.has_group_rules = out
+            .rules
+            .iter()
+            .any(|r| r.rule.connect_group != ConnectGroup::Off);
+        out.masks = out.entry_masks_for(&states, |r| &r.rule.entry_tags);
         out
+    }
+
+    /// The masks of the `Connect::Entries` rules over `states` (by id; `None` for an id the
+    /// registry skips), each rule's tags read through `tags`.
+    fn entry_masks_for(
+        &self,
+        states: &[Option<(&str, &BlockProperties)>],
+        tags: impl Fn(&LoadedRule) -> &BTreeMap<String, BTreeSet<String>>,
+    ) -> ConnectMasks {
+        ConnectMasks(
+            self.rules
+                .iter()
+                .map(|r| {
+                    if r.rule.connect != Connect::Entries {
+                        return Vec::new();
+                    }
+                    let tags = tags(r);
+                    states
+                        .iter()
+                        .map(|state| {
+                            let Some((name, props)) = state else { return 0 };
+                            r.rule
+                                .connect_entries
+                                .iter()
+                                .filter(|e| match &e.block {
+                                    EntryBlock::Block(id) => id == name,
+                                    EntryBlock::Tag(tag) => {
+                                        tags.get(tag).is_some_and(|m| m.contains(*name))
+                                    }
+                                })
+                                .filter(|e| e.matches_state(|k| props.get(k).map(String::as_str)))
+                                .fold(0, |bits, e| bits | e.faces)
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether a rule names a block tag in its entries, so a tag sync may change what it joins.
+    pub fn has_tag_entries(&self) -> bool {
+        self.rules.iter().any(|r| {
+            r.rule
+                .connect_entries
+                .iter()
+                .any(|e| matches!(e.block, EntryBlock::Tag(_)))
+        })
+    }
+
+    /// The masks the rules have as they loaded: tags from the resources.
+    pub fn masks(&self) -> ConnectMasks {
+        self.masks.clone()
+    }
+
+    /// The masks over `registry`'s states with the block tags `tags` (the client's synced
+    /// `minecraft:block` tags, by tag id): `None` when they are the ones `current` already is.
+    /// A tag the server doesn't send has no members.
+    pub fn entry_masks(
+        &self,
+        registry: &BlockRegistry,
+        tags: &BTreeMap<String, BTreeSet<String>>,
+        current: &ConnectMasks,
+    ) -> Option<ConnectMasks> {
+        let states: Vec<_> = (0..registry.len() as u32)
+            .map(|id| {
+                registry
+                    .state(BlockStateId(id))
+                    .map(|s| (s.name.as_str(), &s.properties))
+            })
+            .collect();
+        let masks = self.entry_masks_for(&states, |_| tags);
+        (masks != *current).then_some(masks)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -624,9 +723,30 @@ impl ConnectedTextures {
         &self.lists[start as usize..(start + len) as usize]
     }
 
-    /// What the `face` of the block `state` at `pos` draws, for a quad with sprite `layer`.
+    /// [`Self::pick_with`] over the masks the rules loaded with (no tag sync yet).
     pub fn pick<'b>(
         &self,
+        state: u32,
+        layer: u16,
+        face: Face,
+        pos: [i32; 3],
+        neighbours: FaceNeighbours<
+            impl Fn([i32; 3]) -> u32,
+            impl Fn([i32; 3]) -> Option<u64>,
+            impl Fn(u32) -> u8,
+            impl Fn() -> Option<&'b str>,
+            impl Fn() -> Option<Axes>,
+        >,
+        overlay: impl FnMut(Overlay),
+    ) -> Pick {
+        self.pick_with(&self.masks, state, layer, face, pos, neighbours, overlay)
+    }
+
+    /// What the `face` of the block `state` at `pos` draws, for a quad with sprite `layer`, the
+    /// `Connect::Entries` rules joining by `masks`.
+    pub fn pick_with<'b>(
+        &self,
+        masks: &ConnectMasks,
         state: u32,
         layer: u16,
         face: Face,
@@ -675,7 +795,8 @@ impl ConnectedTextures {
             let r = &self.rules[usize::from(i)];
             if (block || r.rule.match_blocks.is_empty())
                 && (tile || r.rule.match_tiles.is_empty())
-                && let Some((pick, index)) = self.apply(r, sample, &neighbours, &mut overlay)
+                && let Some((pick, index)) =
+                    self.apply(masks, usize::from(i), r, sample, &neighbours, &mut overlay)
             {
                 // "Tiles output by CTM rules can also be matched by another rule": once, by the
                 // tile rules naming the picked tile by name (and this block, if they name blocks).
@@ -699,9 +820,9 @@ impl ConnectedTextures {
                             && !(j < i && first.contains(&j))
                             && (r.rule.match_blocks.is_empty() || own.contains(&j))
                     });
-                for (_, r) in again {
+                for (j, r) in again {
                     // Joins by tile still compare the face's own sprite with its neighbours'.
-                    match self.apply(r, sample, &neighbours, &mut overlay) {
+                    match self.apply(masks, usize::from(j), r, sample, &neighbours, &mut overlay) {
                         Some((Pick::Keep, _)) => return pick,
                         Some((chained, _)) => return chained,
                         None => {}
@@ -716,6 +837,8 @@ impl ConnectedTextures {
     /// (handed to `overlay`: the rules after it still choose the face's own sprite).
     fn apply<'b>(
         &self,
+        masks: &ConnectMasks,
+        rule_index: usize,
         r: &LoadedRule,
         sample: FaceSample,
         neighbours: &FaceNeighbours<
@@ -748,11 +871,16 @@ impl ConnectedTextures {
         }
         let info = self.states.get(state as usize).copied().unwrap_or_default();
         let join = &r.overlay;
-        let own_group = if rule.connect_group {
+        let own_group = if rule.connect_group != ConnectGroup::Off {
             group([0, 0, 0])
         } else {
             None
         };
+        // `connect_group: "required"`: with no group here the rule does not apply, and the next
+        // rule or the block's own sprite is drawn.
+        if rule.connect_group == ConnectGroup::Required && own_group.is_none() {
+            return None;
+        }
         let joins = |offset: [i32; 3]| {
             let other = neighbour(offset);
             let base = if join.any() {
@@ -769,6 +897,7 @@ impl ConnectedTextures {
                     }
                     Connect::State => other == state,
                     Connect::Blocks => r.listed.binary_search(&other).is_ok(),
+                    Connect::Entries => masks.faces(rule_index, other) & face.bit() != 0,
                     Connect::Height(h) => {
                         let own = self.height(state);
                         let at = |cell: [i32; 3]| {
@@ -800,7 +929,7 @@ impl ConnectedTextures {
             if !base {
                 return false;
             }
-            if rule.connect_group {
+            if rule.connect_group != ConnectGroup::Off {
                 let Some(own) = own_group else {
                     return false;
                 };
@@ -2269,9 +2398,9 @@ mod tests {
             id: "demo:tank".into(),
             states: Vec::new(),
         }];
-        rule.connect_group = true;
+        rule.connect_group = ConnectGroup::Joined;
         let mut plain = rule.clone();
-        plain.connect_group = false;
+        plain.connect_group = ConnectGroup::Off;
 
         let build = |r: Rule| {
             let cells = (0u16..4)
@@ -2386,5 +2515,209 @@ mod tests {
             ),
             tile(100)
         );
+    }
+
+    /// A rule drawing the cells `base..base + 4` of a left/right table over the blocks named
+    /// `demo:*`, joining by `connect`.
+    fn row_rule(path: &str, base: u16, connect: Connect) -> LoadedRule {
+        use std::sync::Arc;
+        use sunrise_connected::{L, R, Rule, Table, TableSheet};
+        let table = Table::new(vec![L, R], false, (4, 1), vec![0, 1, 2, 3]).unwrap();
+        let mut rule = Rule::table(
+            path.into(),
+            TableSheet {
+                sprite: "demo:block/sheet".into(),
+                table: Arc::new(table),
+            },
+        );
+        rule.match_blocks = ["demo:shaft", "demo:tank"]
+            .map(|id| BlockSel {
+                id: id.into(),
+                states: Vec::new(),
+            })
+            .into();
+        rule.connect = connect;
+        LoadedRule {
+            rule,
+            tiles: Vec::new(),
+            cells: (0..4)
+                .map(|i| {
+                    Some(TileLayer::Layer {
+                        layer: base + i,
+                        translucent: false,
+                        opaque: false,
+                    })
+                })
+                .collect(),
+            listed: Vec::new(),
+            keys: Vec::new(),
+            chain: Vec::new(),
+            overlay: OverlayJoin::default(),
+        }
+    }
+
+    /// The pick of `face` of state `1` at the origin when `neighbour` is every neighbour's state
+    /// and `groups` the published group at each offset.
+    fn pick_face(
+        ctm: &ConnectedTextures,
+        masks: &ConnectMasks,
+        face: Face,
+        neighbour: u32,
+        groups: &[([i32; 3], u64)],
+    ) -> Pick {
+        ctm.pick_with(
+            masks,
+            1,
+            0,
+            face,
+            [0, 64, 0],
+            FaceNeighbours {
+                state: |_| neighbour,
+                group: |o| groups.iter().find(|(p, _)| *p == o).map(|&(_, g)| g),
+                full_faces: |_| 0,
+                biome: || None,
+                texture: || None,
+            },
+            |_| {},
+        )
+    }
+
+    #[test]
+    fn neighbour_entries_join_each_state_on_its_faces() {
+        use sunrise_connected::{ConnectEntry, faces};
+        let axis = |v: &str| BlockProperties::from([("axis".to_owned(), v.to_owned())]);
+        let (none, x, y, z) = (BlockProperties::default(), axis("x"), axis("y"), axis("z"));
+        let states = [
+            ("minecraft:air", &none),
+            ("demo:shaft", &x),
+            ("demo:shaft", &y),
+            ("demo:shaft", &z),
+        ];
+        // Create's casing: a shaft's casing joins the next one on the faces its axis doesn't
+        // point along, one entry per `axis` value.
+        let entry = |axis: &str, faces: u8| ConnectEntry {
+            block: EntryBlock::Block("demo:shaft".into()),
+            state: vec![("axis".into(), axis.into())],
+            faces,
+        };
+        let mut rule = row_rule(
+            "assets/demo/sunrise/connected/casing.json",
+            100,
+            Connect::Entries,
+        );
+        rule.rule.connect_entries = vec![
+            entry("x", faces::UP | faces::DOWN | faces::NORTH | faces::SOUTH),
+            entry("y", faces::SIDES),
+            entry("z", faces::UP | faces::DOWN | faces::WEST | faces::EAST),
+        ];
+        let ctm = ConnectedTextures::build(vec![rule], states.iter().map(|&s| Some(s)), |_| None);
+        let masks = ctm.masks();
+        // Neighbours along x (state 1) join on the off-axis faces and on no end face.
+        for (face, tile_picked) in [
+            (Face::North, 103),
+            (Face::South, 103),
+            (Face::Up, 103),
+            (Face::Down, 103),
+            (Face::East, 100),
+            (Face::West, 100),
+        ] {
+            assert_eq!(
+                pick_face(&ctm, &masks, face, 1, &[]),
+                tile(tile_picked),
+                "{face:?}"
+            );
+        }
+        // A vertical neighbour joins on the sides only; air and any other block join nothing.
+        assert_eq!(pick_face(&ctm, &masks, Face::North, 2, &[]), tile(103));
+        assert_eq!(pick_face(&ctm, &masks, Face::Up, 2, &[]), tile(100));
+        assert_eq!(pick_face(&ctm, &masks, Face::North, 0, &[]), tile(100));
+    }
+
+    #[test]
+    fn a_tag_entry_is_resolved_again_when_the_tags_change() {
+        use sunrise_connected::ConnectEntry;
+        let none = BlockProperties::default();
+        let states = [
+            ("minecraft:air", &none),
+            ("demo:shaft", &none),
+            ("demo:copper", &none),
+        ];
+        let members = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|n| (*n).to_owned()).collect()
+        };
+        let mut rule = row_rule(
+            "assets/demo/sunrise/connected/tag.json",
+            100,
+            Connect::Entries,
+        );
+        rule.rule.connect_entries = vec![ConnectEntry {
+            block: EntryBlock::Tag("demo:casings".into()),
+            state: Vec::new(),
+            faces: sunrise_connected::faces::ALL,
+        }];
+        // As the resources name the tag: only the shaft is in it.
+        rule.rule.entry_tags =
+            BTreeMap::from([("demo:casings".to_owned(), members(&["demo:shaft"]))]);
+        let ctm = ConnectedTextures::build(vec![rule], states.iter().map(|&s| Some(s)), |_| None);
+        let loaded = ctm.masks();
+        assert_eq!(pick_face(&ctm, &loaded, Face::North, 1, &[]), tile(103));
+        assert_eq!(pick_face(&ctm, &loaded, Face::North, 2, &[]), tile(100));
+        // The server's tag also holds the copper block.
+        let synced = BTreeMap::from([(
+            "demo:casings".to_owned(),
+            members(&["demo:shaft", "demo:copper"]),
+        )]);
+        let states: Vec<_> = states.iter().map(|&s| Some(s)).collect();
+        let after = ctm.entry_masks_for(&states, |_| &synced);
+        assert_ne!(after, loaded);
+        assert_eq!(pick_face(&ctm, &after, Face::North, 2, &[]), tile(103));
+        // A tag the server doesn't send names nothing.
+        let nothing = BTreeMap::new();
+        let emptied = ctm.entry_masks_for(&states, |_| &nothing);
+        assert_eq!(pick_face(&ctm, &emptied, Face::North, 1, &[]), tile(100));
+        // The masks a worker holds are not changed by building others.
+        assert_eq!(pick_face(&ctm, &loaded, Face::North, 2, &[]), tile(100));
+    }
+
+    #[test]
+    fn a_required_group_skips_the_rule_where_there_is_none() {
+        let none = BlockProperties::default();
+        let states = [("minecraft:air", &none), ("demo:tank", &none)];
+        let build = |group: ConnectGroup, with_fallback: bool| {
+            let mut grouped = row_rule("assets/demo/sunrise/connected/a.json", 100, Connect::Block);
+            grouped.rule.connect_group = group;
+            let mut rules = vec![grouped];
+            if with_fallback {
+                rules.push(row_rule(
+                    "assets/demo/sunrise/connected/b.json",
+                    200,
+                    Connect::Block,
+                ));
+            }
+            ConnectedTextures::build(rules, states.iter().map(|&s| Some(s)), |_| None)
+        };
+        let pick = |ctm: &ConnectedTextures, groups: &[([i32; 3], u64)]| {
+            pick_face(ctm, &ctm.masks(), Face::North, 1, groups)
+        };
+        let grouped = [([0, 0, 0], 5), ([1, 0, 0], 5), ([-1, 0, 0], 5)];
+        // `true`: with no group the rule still applies and draws its "alone" tile.
+        let joined = build(ConnectGroup::Joined, true);
+        assert_eq!(pick(&joined, &[]), tile(100));
+        // `"required"`: with no group the next rule draws, or the block's own sprite.
+        let required = build(ConnectGroup::Required, true);
+        assert_eq!(pick(&required, &[]), tile(203));
+        assert_eq!(pick(&build(ConnectGroup::Required, false), &[]), Pick::Keep);
+        // With a group it is the same rule as `true`.
+        assert_eq!(pick(&required, &grouped), tile(103));
+        assert_eq!(pick(&joined, &grouped), tile(103));
+        // A neighbour in another group does not join, as for `true`.
+        assert_eq!(
+            pick(
+                &required,
+                &[([0, 0, 0], 5), ([1, 0, 0], 6), ([-1, 0, 0], 7)]
+            ),
+            tile(100)
+        );
+        assert!(required.has_group_rules());
     }
 }
