@@ -2779,6 +2779,12 @@ pub enum RenderTargetError {
     NoAttachments,
     /// `mip_levels` was 0 or more than [`RenderTargetDescriptor::max_mip_levels`] of the size.
     InvalidMipLevels,
+    /// An [`OffscreenPass`] or frame-graph pass renders into a mip level above 0 of a target that
+    /// has a depth attachment. The depth attachment has one level, at the target's full size, so
+    /// it cannot pair with a smaller colour level; the pass is refused before anything is
+    /// encoded and the depth attachment is never dropped. A target with colour attachments only
+    /// renders into any of its levels.
+    AttachmentSizeMismatch,
     /// [`RenderTargetDescriptor::storage`] was set on a target with no colour attachment (depth
     /// attachments cannot be storage textures).
     StorageNeedsColorTarget,
@@ -2803,6 +2809,9 @@ impl std::fmt::Display for RenderTargetError {
                 "render target must declare at least one colour or depth attachment"
             }
             Self::InvalidMipLevels => "mip levels must be 1..=max_mip_levels of the target size",
+            Self::AttachmentSizeMismatch => {
+                "a mip level above 0 cannot pair with the target's full-size depth attachment"
+            }
             Self::StorageNeedsColorTarget => "storage images need a colour attachment",
             Self::UnsupportedStorage => {
                 "this adapter does not support that storage access for the colour format"
@@ -3050,7 +3059,13 @@ pub struct OffscreenPass {
     pub view: Option<[f32; 16]>,
     /// The mip level of the target's attachments the pass renders into (default 0), at that
     /// level's size (`GpuTextureView.getWidth(mipLevel)`). Must be below the target's
-    /// [`RenderTargetDescriptor::mip_levels`].
+    /// [`RenderTargetDescriptor::mip_levels`], else the pass is refused with
+    /// [`RenderTargetError::InvalidMipLevels`].
+    ///
+    /// A target's depth attachment has one level at the full size, so a pass into a level above 0
+    /// of a target that has a depth attachment is refused with
+    /// [`RenderTargetError::AttachmentSizeMismatch`] before anything is encoded (the depth
+    /// attachment is never dropped). A target with colour attachments only accepts any level.
     pub mip_level: u32,
 }
 

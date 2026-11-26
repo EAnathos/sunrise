@@ -564,7 +564,10 @@ impl ModRenderTargets {
 
     /// Snapshot the views of mip level `mip_level` and format metadata for executing an
     /// [`OffscreenPass`]; `size` is that level's size
-    /// (`GpuTextureView.getWidth(mipLevel)`, `getHeight(mipLevel)`).
+    /// (`GpuTextureView.getWidth(mipLevel)`, `getHeight(mipLevel)`). The depth attachment has
+    /// one full-size level, so a level above 0 of a target that has one is refused with
+    /// [`RenderTargetError::AttachmentSizeMismatch`] rather than paired with a smaller colour
+    /// view or run without depth; every offscreen pass resolves its target here, before encoding.
     pub fn resolve_target(
         &self,
         owner: Option<&'static str>,
@@ -574,6 +577,9 @@ impl ModRenderTargets {
         let entry = self.get_owned(owner, handle)?;
         if mip_level >= entry.mip_levels {
             return Err(RenderTargetError::InvalidMipLevels);
+        }
+        if mip_level > 0 && entry.depth.is_some() {
+            return Err(RenderTargetError::AttachmentSizeMismatch);
         }
         Ok(ResolvedOffscreenTarget {
             handle,
@@ -995,6 +1001,107 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let mapped = readback.slice(..).get_mapped_range().unwrap();
         f32::from_ne_bytes(mapped[..4].try_into().unwrap())
+    }
+
+    /// Encode one render pass over the resolved views of `target`, clearing colour to red and
+    /// the depth attachment when it has one, and read back whether wgpu found it valid.
+    fn render_resolved_target(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &ResolvedOffscreenTarget,
+    ) -> Option<wgpu::Error> {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.color_views[0],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::RED),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: target.depth_view.as_ref().map(|view| {
+                wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }
+            }),
+            ..Default::default()
+        }));
+        queue.submit([encoder.finish()]);
+        pollster::block_on(scope.pop())
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_pass_into_level_zero_of_a_depth_target_keeps_its_depth_attachment() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let mut targets = ModRenderTargets::default();
+        let rt = targets
+            .create(
+                &device,
+                None,
+                &RenderTargetDescriptor::rgba8([8, 8], RenderTargetDepth::Depth32Float)
+                    .mip_levels(2),
+            )
+            .unwrap();
+        let target = targets.resolve_target(None, rt, 0).unwrap();
+        assert_eq!(target.size, [8, 8]);
+        assert!(target.depth_view.is_some());
+        assert_eq!(target.depth_format, Some(wgpu::TextureFormat::Depth32Float));
+        assert!(render_resolved_target(&device, &queue, &target).is_none());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_pass_into_a_higher_level_is_refused_for_a_depth_target_and_runs_for_a_colour_one() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let mut targets = ModRenderTargets::default();
+        let with_depth = targets
+            .create(
+                &device,
+                None,
+                &RenderTargetDescriptor::rgba8([8, 8], RenderTargetDepth::Depth32Float)
+                    .mip_levels(2),
+            )
+            .unwrap();
+        // Refused at the resolution, before any pass is encoded; level 0 is unaffected.
+        assert_eq!(
+            targets.resolve_target(None, with_depth, 1).map(|_| ()),
+            Err(RenderTargetError::AttachmentSizeMismatch)
+        );
+        assert!(targets.resolve_target(None, with_depth, 0).is_ok());
+        // A level the target lacks is still the mip-level error.
+        assert_eq!(
+            targets.resolve_target(None, with_depth, 2).map(|_| ()),
+            Err(RenderTargetError::InvalidMipLevels)
+        );
+
+        let colour_only = targets
+            .create(
+                &device,
+                None,
+                &RenderTargetDescriptor::new([8, 8])
+                    .color_target(RenderTargetFormat::Rgba8Unorm)
+                    .mip_levels(2),
+            )
+            .unwrap();
+        let level_one = targets.resolve_target(None, colour_only, 1).unwrap();
+        assert_eq!(level_one.size, [4, 4]);
+        assert!(level_one.depth_view.is_none());
+        assert!(render_resolved_target(&device, &queue, &level_one).is_none());
     }
 
     #[test]

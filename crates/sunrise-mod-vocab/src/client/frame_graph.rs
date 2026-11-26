@@ -133,7 +133,9 @@ pub struct FramePassDescriptor {
     /// (`GpuTextureView.getWidth(mipLevel)`); default 0. Must be below the target's
     /// [`crate::RenderTargetDescriptor::mip_levels`]; a transient target has one level. A level
     /// the target lacks is refused with [`FrameGraphError::InvalidTarget`] carrying
-    /// [`RenderTargetError::InvalidMipLevels`].
+    /// [`RenderTargetError::InvalidMipLevels`]. A level above 0 of a target that has a depth
+    /// attachment is refused the same way with [`RenderTargetError::AttachmentSizeMismatch`]
+    /// (the depth attachment has one full-size level); a colour-only target accepts any level.
     pub mip_level: u32,
     /// Per-attachment colour clear values (`None` = `LoadOp::Load` preserving existing contents;
     /// `Some([r, g, b, a])` = `LoadOp::Clear`). Missing trailing entries default to `Load`.
