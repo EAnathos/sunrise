@@ -722,18 +722,21 @@ pub fn compile(
             catalog,
         }));
     }
-    let game = &package.whole(&builds.with_file_name("prebuilt-package"))?;
+    let whole = builds.with_file_name("prebuilt-package");
     if route == Route::Registry {
         let kept = builds.join(&key);
+        let target = kept.join("target");
+        own_folder(builds, &kept)?;
+        own_folder(&kept, &target)?;
+        let game = package.whole(&whole)?;
         // Stamped before it fills, so a build that fails still leaves an aged unit.
-        fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
         crate::host::mark_used(&kept)?;
         let stage = kept.join(format!("stage-{}", short_hash(&mods_key(mods)?)));
         let built = super::registry_compile::stage_and_cargo(
             rust,
-            game,
+            &game,
             &stage,
-            &kept.join("target"),
+            &target,
             projects,
             declared,
             resolution,
@@ -754,6 +757,7 @@ pub fn compile(
             catalog,
         }));
     }
+    let game = &package.whole(&whole)?;
     let out = &builds.join(format!("rustc-{key}"));
     let generated = catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
@@ -1351,17 +1355,22 @@ mod tests {
         }
     }
 
+    fn make_dir_link(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(to, at);
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(to, at);
+        // Windows grants symlinks only to developer mode or an administrator.
+        match result {
+            Ok(()) => true,
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => false,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
     /// A linked build directory is refused before the files in it are cleared.
     #[test]
     fn a_build_folder_linked_elsewhere_is_refused_and_the_other_folder_kept() {
-        #[cfg(unix)]
-        fn link(to: &Path, at: &Path) -> std::io::Result<()> {
-            std::os::unix::fs::symlink(to, at)
-        }
-        #[cfg(windows)]
-        fn link(to: &Path, at: &Path) -> std::io::Result<()> {
-            std::os::windows::fs::symlink_dir(to, at)
-        }
         let work = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let builds = work.path().join("prebuilt-build");
@@ -1375,15 +1384,8 @@ mod tests {
             fs::create_dir_all(&stale).unwrap();
             fs::write(stale.join("keep"), "kept").unwrap();
         }
-        // Windows grants symlinks only to developer mode or an administrator: a link it refuses
-        // for that is skipped, and any other failure fails the test.
-        let made = |link: std::io::Result<()>| match link {
-            Ok(()) => true,
-            Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => false,
-            Err(e) => panic!("{e}"),
-        };
         fs::remove_dir(&out).unwrap();
-        if made(link(outside.path(), &out)) {
+        if make_dir_link(outside.path(), &out) {
             let refused = super::own_folder(&builds, &out).unwrap_err();
             assert!(refused.contains("not a folder of its own"), "{refused}");
             fs::remove_file(&out)
@@ -1391,7 +1393,7 @@ mod tests {
                 .unwrap();
         }
         fs::remove_dir(&builds).unwrap();
-        if made(link(outside.path(), &builds)) {
+        if make_dir_link(outside.path(), &builds) {
             let refused = super::own_folder(&builds, &out).unwrap_err();
             assert!(
                 refused.contains("prebuilt-build: not a folder of its own"),
@@ -1835,6 +1837,86 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn registry_refuses_linked_output_folders_before_replacing_the_staged_package() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let package = Package::at(&root.join("sdk"));
+        fs::create_dir_all(package.runtime.join("deps")).unwrap();
+        fs::create_dir_all(&package.api).unwrap();
+        fs::create_dir_all(&package.engine).unwrap();
+        let commit = crate::tests::A;
+        let mut identity = published_identity();
+        identity["commit"] = commit.into();
+        fs::write(package.runtime.join(IDENTITY), identity.to_string()).unwrap();
+        fs::write(
+            package.api.join(internals::INTERNALS),
+            serde_json::json!({"schema": 1, "build": {"commit": commit}, "internals": []})
+                .to_string(),
+        )
+        .unwrap();
+        let rust = crate::rust::tests::unpacked(root.join("toolchain"), "test");
+        let builds = root.join("prebuilt-build");
+        let kept = builds.join(
+            kept_build(
+                rust.target(),
+                crate::contract::TOOL_COMMIT,
+                &package,
+                commit,
+            )
+            .unwrap(),
+        );
+        let target = kept.join("target");
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let whole = builds.with_file_name("prebuilt-package");
+        fs::create_dir(&whole).unwrap();
+        let sentinel = whole.join("keep");
+        fs::write(&sentinel, "previous package").unwrap();
+        let attempt = || {
+            let Err(error) = compile(
+                &rust,
+                &package,
+                &builds,
+                root,
+                Route::Registry,
+                &[],
+                &[],
+                &dependencies::Resolution::default(),
+                None,
+                &|_, _, _| {},
+                false,
+            ) else {
+                panic!("fixture has no SDK template or compiler");
+            };
+            error
+        };
+        for path in [&kept, &target] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if make_dir_link(&outside, path) {
+                let error = attempt();
+                assert!(
+                    error.starts_with(&format!("{}: not a folder of its own", path.display())),
+                    "{error}"
+                );
+                assert_eq!(fs::read_to_string(&sentinel).unwrap(), "previous package");
+                assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+                fs::remove_file(path)
+                    .or_else(|_| fs::remove_dir(path))
+                    .unwrap();
+            }
+        }
+        // Ordinary folders let this route assemble its package and reach the template check.
+        let error = attempt();
+        assert!(
+            error.contains("no native inventory entry template"),
+            "{error}"
+        );
+        assert!(!sentinel.exists());
+        assert!(whole.join(IDENTITY).is_file());
+        assert!(target.is_dir());
     }
 
     #[test]
