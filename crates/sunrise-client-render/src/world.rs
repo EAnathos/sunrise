@@ -527,8 +527,17 @@ impl World {
         z: i32,
         chunk: Option<&Chunk>,
     ) -> Option<u16> {
-        let y = y.clamp(self.shape.min_y, self.shape.max_y() - 1);
-        Some(chunk?.biome(x, y, z))
+        self.noise_biome_quart_with_chunk([x >> 2, y >> 2, z >> 2], chunk)
+    }
+    #[inline]
+    fn noise_biome_quart_with_chunk(
+        &self,
+        [qx, qy, qz]: [i32; 3],
+        chunk: Option<&Chunk>,
+    ) -> Option<u16> {
+        // `ChunkAccess.getNoiseBiome` clamps to the level, not the widened storage column.
+        let qy = qy.clamp(self.shape.min_y >> 2, (self.shape.max_y() - 1) >> 2);
+        Some(chunk?.biome_quart([qx, qy, qz]))
     }
     /// `LevelReader.getBiome` (`BiomeManager.getBiome`): the biome table index of the noise cell
     /// `zoom` picks for the block, one of the eight quarts around it and perhaps in a
@@ -541,8 +550,11 @@ impl World {
         y: i32,
         z: i32,
     ) -> Option<u16> {
-        let [qx, qy, qz] = zoom.quart_at_block(sunrise_core::position::BlockPos::new(x, y, z));
-        self.noise_biome(qx << 2, qy << 2, qz << 2)
+        let quart @ [qx, _, qz] =
+            zoom.quart_at_block(sunrise_core::position::BlockPos::new(x, y, z));
+        // `LevelReader.getNoiseBiome` selects the column directly from the quart;
+        // converting it back to a block first can wrap.
+        self.noise_biome_quart_with_chunk(quart, self.chunk_at(qx >> 2, qz >> 2))
     }
     /// One above the highest block Y the level's chunks hold.
     pub fn top_y(&self) -> i32 {
@@ -1469,6 +1481,30 @@ mod tests {
         assert_eq!(world.biome_at(zoom, 16, 64, 8), Some(1));
         assert_eq!(world.biome_at(zoom, 17, 64, 8), Some(2));
         assert_eq!(world.biome_at(zoom, 40, 64, 8), None);
+    }
+
+    #[test]
+    fn biome_at_keeps_signed_quarts_through_lookup_and_clamp() {
+        use crate::chunk::LevelShape;
+        use sunrise_core::biome::BiomeZoom;
+
+        let mut world = World::new(BlockStateId(0), 0);
+        world.shape = LevelShape::END;
+
+        // Vanilla selects quart [536870912, 15, -1], in the positive X column.
+        // Storage starts at quart -16, so quart Y 15 is row 31.
+        let mut east = Chunk::with_layout(134_217_728, -1, world.layout());
+        east.set_biome_cell(0, 31, 3, 1);
+        world.chunks.insert((east.x, east.z), Arc::new(east));
+        assert_eq!(world.biome_at(BiomeZoom::new(0), i32::MIN, 64, 0), Some(1));
+
+        // Vanilla selects quart [0, 536870912, 0], clamped to the End's top
+        // quart (63, storage row 79), not its bottom (0, row 16) or the padding.
+        let mut center = Chunk::with_layout(0, 0, world.layout());
+        center.set_biome_cell(0, 79, 0, 2);
+        center.set_biome_cell(0, 16, 0, 3);
+        world.chunks.insert((0, 0), Arc::new(center));
+        assert_eq!(world.biome_at(BiomeZoom::new(4), 0, i32::MIN, 0), Some(2));
     }
 
     /// A box misses a state only where no section it reaches lists it, and
