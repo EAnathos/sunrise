@@ -8,10 +8,12 @@
 //! the checks are the same. Other builds (an update's target, a fit test's builds) are fetched the
 //! same way into `.sunrise/cache/<build id>/`, with their build data unpacked there when a command
 //! reads it.
+use mod_surface::{ReadError as SurfaceError, Surface};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use sunrise_mod_package::{
     Manifest, build_data,
     index::native,
@@ -112,13 +114,39 @@ const BUILD_DATA_LIMIT: u64 = 4 * crate::bounded::MAX_CATALOG;
 /// A fetched, verified SDK.
 #[derive(Debug)]
 pub(crate) struct PinnedSdk {
-    /// The build id: the game's full commit sha.
-    pub(crate) build: String,
     /// The form people read: `nightly-2026-11-13 (afe471c)`, or the short sha.
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
-    /// The build's surface export, `surface.json` in `dir`.
-    pub(crate) surface: PathBuf,
+    pub(crate) index: Index,
+    /// Parsed from the bytes the index verified. An unreadable schema can still be repinned.
+    pub(crate) surface: Result<Rc<Surface>, SurfaceError>,
+}
+
+impl PinnedSdk {
+    pub(crate) fn build(&self) -> &str {
+        &self.index.build.commit
+    }
+
+    /// Where the surface is kept, for diagnostics only.
+    pub(crate) fn surface_path(&self) -> PathBuf {
+        self.dir.join(SURFACE)
+    }
+}
+
+struct VerifiedSdk {
+    index: Index,
+    surface_bytes: Vec<u8>,
+}
+
+impl VerifiedSdk {
+    fn pinned(self, dir: PathBuf) -> PinnedSdk {
+        PinnedSdk {
+            name: name(&self.index),
+            dir,
+            index: self.index,
+            surface: Surface::read(&self.surface_bytes).map(Rc::new),
+        }
+    }
 }
 
 /// The SDK the project at `project` pins, in its `.sunrise/sdk/`, fetched first when the folder is
@@ -410,14 +438,14 @@ impl Base {
 
 /// `build`'s verified SDK in `dir`: reused when the stamp matches the build and trusted keys and
 /// the kept index and surface verify against the kept signed sums, otherwise fetched afresh. With `api`, unpack the API source too.
-pub(crate) fn fetch(
+fn fetch(
     base: &Base,
     keys: &[PublicKey],
     build: &str,
     dir: &Path,
     api: bool,
 ) -> Result<PinnedSdk, String> {
-    fetch_index(base, keys, build, dir, api).map(|index| pinned(&index, dir))
+    fetch_verified(base, keys, build, dir, api).map(|sdk| sdk.pinned(dir.to_owned()))
 }
 
 pub(crate) fn fetch_index(
@@ -427,6 +455,16 @@ pub(crate) fn fetch_index(
     dir: &Path,
     api: bool,
 ) -> Result<Index, String> {
+    fetch_verified(base, keys, build, dir, api).map(|sdk| sdk.index)
+}
+
+fn fetch_verified(
+    base: &Base,
+    keys: &[PublicKey],
+    build: &str,
+    dir: &Path,
+    api: bool,
+) -> Result<VerifiedSdk, String> {
     let tag = format!("sdk-{build}");
     let stamp = CacheStamp::new(build, keys);
     if stamp.matches(dir) {
@@ -444,11 +482,11 @@ pub(crate) fn fetch_index(
                 &read(sunrise_release_sign::SUMS)?,
                 &read(sunrise_release_sign::SIGNATURE)?,
                 &read(sdk::INDEX)?,
-                &read(SURFACE)?,
+                read(SURFACE)?,
             )
         })();
         match kept {
-            Ok(index) => return Ok(index),
+            Ok(sdk) => return Ok(sdk),
             Err(e) => println!(
                 "{} does not verify against its signed sums ({e}); fetching it again",
                 dir.display()
@@ -467,22 +505,23 @@ pub(crate) fn fetch_index(
     let signature = base.read(&tag, sunrise_release_sign::SIGNATURE, SMALL)?;
     let bytes = base.read(&tag, sdk::INDEX, SMALL)?;
     let surface = base.read(&tag, SURFACE, SMALL)?;
-    let index = verified(&tag, keys, build, &sums, &signature, &bytes, &surface)?;
+    let sdk = verified(&tag, keys, build, &sums, &signature, &bytes, surface)?;
     let write = |name: &str, bytes: &[u8]| {
         fs::write(dir.join(name), bytes).map_err(|e| format!("{}: {e}", dir.join(name).display()))
     };
-    write(SURFACE, &surface)?;
+    write(SURFACE, &sdk.surface_bytes)?;
     if api {
-        unpack(base, &index, API_SOURCE, dir, "api", API_LIMIT)?;
+        unpack(base, &sdk.index, API_SOURCE, dir, "api", API_LIMIT)?;
     }
     write(sunrise_release_sign::SUMS, &sums)?;
     write(sunrise_release_sign::SIGNATURE, &signature)?;
     write(sdk::INDEX, &bytes)?;
     stamp.write(dir)?;
-    Ok(index)
+    Ok(sdk)
 }
 
-/// The SDK index `bytes`, once the signed sums list it and it lists `surface`.
+/// The SDK index `bytes` and the original surface bytes: the signed sums bind the index,
+/// and the index binds the surface to the build.
 fn verified(
     tag: &str,
     keys: &[PublicKey],
@@ -490,13 +529,16 @@ fn verified(
     sums: &[u8],
     signature: &[u8],
     bytes: &[u8],
-    surface: &[u8],
-) -> Result<Index, String> {
+    surface_bytes: Vec<u8>,
+) -> Result<VerifiedSdk, String> {
     let index = verified_index(tag, keys, build, sums, signature, bytes)?;
     index
-        .verify(SURFACE, surface)
+        .verify(SURFACE, surface_bytes.as_slice())
         .map_err(|e| format!("{tag}: {e}"))?;
-    Ok(index)
+    Ok(VerifiedSdk {
+        index,
+        surface_bytes,
+    })
 }
 
 /// The SDK index `bytes`, once the signed sums list it.
@@ -621,15 +663,6 @@ fn unpack(
     fs::remove_file(&archive).map_err(|e| format!("{}: {e}", archive.display()))
 }
 
-fn pinned(index: &Index, dir: &Path) -> PinnedSdk {
-    PinnedSdk {
-        name: name(index),
-        build: index.build.commit.clone(),
-        dir: dir.to_owned(),
-        surface: dir.join(SURFACE),
-    }
-}
-
 /// The build `index` describes, as people read it: its Nightly and short commit, or the commit.
 pub(crate) fn name(index: &Index) -> String {
     let short = &index.build.commit[..7];
@@ -691,20 +724,26 @@ fn fetch_index_only_from(
 /// `text` (a release tag or a sha)'s build, its small files only (`sdk.json`, `surface.json`),
 /// in the project's `.sunrise/cache/<build>/`, verified as the pinned SDK is, without repinning.
 pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, String> {
+    let (sdk, dir) = fetch_build_verified(project, text)?;
+    Ok(sdk.pinned(dir))
+}
+
+/// Legacy hook-version recovery reads a narrow shape of the signed original, not a `Surface`.
+pub(crate) fn fetch_made_for_surface(project: &Path, build: &str) -> Result<Vec<u8>, String> {
+    fetch_build_verified(project, build).map(|(sdk, _)| sdk.surface_bytes)
+}
+
+fn fetch_build_verified(project: &Path, text: &str) -> Result<(VerifiedSdk, PathBuf), String> {
     // A linked `.sunrise` or `.sunrise/cache` would send the cache's writes outside the project.
     for folder in [project.join(".sunrise"), project.join(CACHE)] {
         crate::internals::check_output_dir(&folder)?;
     }
     let base = Base::from_env();
     let build = resolve(&base, &release_keys(), text)?;
-    fetch(
-        &base,
-        &keys(),
-        &build,
-        &project.join(CACHE).join(&build),
-        false,
-    )
-    .map_err(|e| named(text, &build, e))
+    let dir = project.join(CACHE).join(&build);
+    let sdk =
+        fetch_verified(&base, &keys(), &build, &dir, false).map_err(|e| named(text, &build, e))?;
+    Ok((sdk, dir))
 }
 
 /// The folder holding `build`'s build data, from its signed SDK's `build-data.tar.xz`, unpacked

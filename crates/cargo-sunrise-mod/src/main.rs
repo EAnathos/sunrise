@@ -97,7 +97,10 @@ fn main() -> ExitCode {
     }
     let command = args.first().map(String::as_str);
     let result = match command {
-        Some("new") => new(&args[1..], &sdk_fetch::fetch_pinned).and_then(|code| match code {
+        Some("new") => new(&args[1..], &|dir, build| {
+            sdk_fetch::fetch_pinned(dir, build).map(drop)
+        })
+        .and_then(|code| match code {
             Some(dir) => fetched(&dir),
             None => Ok(()),
         }),
@@ -150,8 +153,13 @@ fn main() -> ExitCode {
             if lock.as_ref().is_some_and(|lock| lock.is_symlink()) {
                 return Err("Cargo.lock is a link; pin follows it with the project's own file".into());
             }
-            sdk_cmds::pin_report(entry, project, &sunrise)
-                .and_then(|()| repin(project, &sdk_fetch::fetch_build, requested, &sunrise))?;
+            sdk_cmds::pin_report(entry, project, &sunrise)?;
+            repin(
+                project,
+                &|dir, build| sdk_fetch::fetch_build(dir, build).map(drop),
+                requested,
+                &sunrise,
+            )?;
             if lock.is_some() {
                 sdk_fetch::fetch_pinned(project, &sunrise)
                     .and_then(|_| dev::native_sdk(&dev::cache_dir()?, &sunrise))
@@ -292,14 +300,14 @@ fn fetched(dir: &Path) -> Result<(), String> {
     println!(
         "SDK {} (build {}) in {}",
         sdk.name,
-        sdk.build,
+        sdk.build(),
         sdk.dir.display()
     );
     Ok(())
 }
 
-/// Fetches a build's verified SDK for a project: the SDK the build's `sdk.json` describes.
-type FetchSdk<'a> = &'a dyn Fn(&Path, &str) -> Result<sdk_fetch::PinnedSdk, String>;
+/// Ensures a build's verified SDK is available for a project.
+type FetchSdk<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
 
 const PAGE_TEMPLATE: [(&str, &str); 2] = [
     (
@@ -593,7 +601,7 @@ fn build(
     {
         let sdk = sdk_fetch::fetch_pinned(root, &native.sunrise)?;
         let surface = uses_table::surface_of(&sdk)?;
-        let scanned = uses_table::scan(entry, root, &package.manifest, &surface)?;
+        let scanned = uses_table::scan(entry, root, &package.manifest, surface)?;
         match scanned {
             uses_table::Scanned::Uses(uses) => Some(
                 uses_table::table(&uses, &package.manifest, &sdk)?
@@ -944,14 +952,9 @@ mod tests {
 
     const OLD_BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    /// A build's SDK as its `sdk.json` names it, without a download.
-    pub(super) fn offline(project: &Path, build: &str) -> Result<sdk_fetch::PinnedSdk, String> {
-        Ok(sdk_fetch::PinnedSdk {
-            build: build.to_owned(),
-            name: build.to_owned(),
-            dir: project.join(sdk_fetch::DIR),
-            surface: project.join(sdk_fetch::DIR).join("surface.json"),
-        })
+    /// Lets scaffolding and repinning proceed without an SDK download.
+    fn offline(_: &Path, _: &str) -> Result<(), String> {
+        Ok(())
     }
 
     /// An empty list of what a mod uses, made for `made_for`.
@@ -1084,9 +1087,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("greeter");
         std::os::unix::fs::symlink(dir.path().join("nowhere"), &path).unwrap();
-        let fetch = |_: &Path, _: &str| -> Result<sdk_fetch::PinnedSdk, String> {
-            panic!("a refused path fetches nothing")
-        };
+        let fetch = |_: &Path, _: &str| panic!("a refused path fetches nothing");
         let error = new(&template_args(&path, "native"), &fetch).unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         assert_eq!(
@@ -1101,7 +1102,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("greeter");
         // A fetch that got as far as its folder, as a real one does, then failed.
-        let fetch = |project: &Path, _: &str| -> Result<sdk_fetch::PinnedSdk, String> {
+        let fetch = |project: &Path, _: &str| {
             std::fs::create_dir_all(project.join(sdk_fetch::DIR)).unwrap();
             Err("no signed SDK".into())
         };

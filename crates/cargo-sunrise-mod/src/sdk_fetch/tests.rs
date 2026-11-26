@@ -2,22 +2,31 @@ use super::*;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
+const SURFACE_STUB: &str = r#"{"hash":"ab"}"#;
 
 /// A release folder `sdk-<BUILD>` under a base folder, signed with a fresh key: the base and the
 /// key.
 fn release(nightly: Option<&str>) -> (tempfile::TempDir, PublicKey) {
+    release_with_surface(nightly, SURFACE_STUB)
+}
+
+fn release_with_surface(nightly: Option<&str>, surface: &str) -> (tempfile::TempDir, PublicKey) {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
     let key: PublicKey = pair.public_key().as_ref().try_into().unwrap();
-    (release_signed_by(nightly, &pair), key)
+    (release_signed_by(nightly, surface, &pair), key)
 }
 
 /// [`release`], its `SHA256SUMS` signed by `pair`.
-fn release_signed_by(nightly: Option<&str>, pair: &Ed25519KeyPair) -> tempfile::TempDir {
+fn release_signed_by(
+    nightly: Option<&str>,
+    surface: &str,
+    pair: &Ed25519KeyPair,
+) -> tempfile::TempDir {
     let base = tempfile::tempdir().unwrap();
     let folder = base.path().join(format!("sdk-{BUILD}"));
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join(SURFACE), r#"{"hash":"ab"}"#).unwrap();
+    fs::write(folder.join(SURFACE), surface).unwrap();
     // Any archive the unpack reads stands in for the API source and the build data.
     for archive in [API_SOURCE, build_data::ARCHIVE] {
         fs::write(
@@ -32,7 +41,12 @@ fn release_signed_by(nightly: Option<&str>, pair: &Ed25519KeyPair) -> tempfile::
         date: "2026-11-13".into(),
         nightly: nightly.map(str::to_owned),
     };
-    let index = Index::of_folder(&folder, build, "1.99.1".into()).unwrap();
+    let mut index = Index::of_folder(&folder, build, "1.99.1".into()).unwrap();
+    index.surface.notes.push(sdk::ChangeNote {
+        ids: vec!["hook:example".into()],
+        why: "Signed note".into(),
+        migrate: None,
+    });
     fs::write(folder.join(sdk::INDEX), index.to_json()).unwrap();
     let digest = |name: &str| format!("{:x}", Sha256::digest(fs::read(folder.join(name)).unwrap()));
     let sums = sunrise_release_sign::sums_file(
@@ -57,7 +71,7 @@ fn a_signed_release_is_unpacked_once_and_reused() {
     let dir = project.path().join(DIR);
     let base = Base::Folder(base.path().to_owned());
     let pinned = fetch(&base, &[key], BUILD, &dir, true).unwrap();
-    assert_eq!(pinned.build, BUILD);
+    assert_eq!(pinned.build(), BUILD);
     assert_eq!(pinned.name, "nightly-2026-11-13 (0123456)");
     assert!(dir.join(SURFACE).is_file());
     assert!(dir.join("api/deps/a.rmeta").is_file());
@@ -68,6 +82,38 @@ fn a_signed_release_is_unpacked_once_and_reused() {
         fetch(&gone, &[key], BUILD, &dir, true).unwrap().name,
         pinned.name
     );
+}
+
+#[test]
+fn project_readers_keep_the_fresh_and_warm_verified_metadata() {
+    let surface = format!(r#"{{"schema":{},"hash":"ab"}}"#, mod_surface::SCHEMA);
+    let (base, key) = release_with_surface(None, &surface);
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(DIR);
+    let fresh = fetch(
+        &Base::Folder(base.path().to_owned()),
+        &[key],
+        BUILD,
+        &dir,
+        true,
+    )
+    .unwrap();
+    let gone = Base::Folder(project.path().join("nowhere"));
+    let warm = fetch(&gone, &[key], BUILD, &dir, true).unwrap();
+
+    fs::write(dir.join(SURFACE), surface.replace("ab", "cd")).unwrap();
+    let index_path = dir.join(sdk::INDEX);
+    let index = fs::read_to_string(&index_path).unwrap();
+    fs::write(&index_path, index.replace("Signed note", "Edited note")).unwrap();
+
+    for pinned in [&fresh, &warm] {
+        assert_eq!(crate::uses_table::surface_of(pinned).unwrap().hash, "ab");
+        let chain = crate::sdk_notes::chain(pinned, None, |build| {
+            panic!("unexpected older build: {build}")
+        });
+        assert_eq!(chain.notes.len(), 1);
+        assert_eq!(chain.notes[0].note.why, "Signed note");
+    }
 }
 
 #[test]
@@ -383,7 +429,7 @@ fn a_release_tag_signed_only_by_a_local_sdk_key_is_refused() {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
     let local: PublicKey = pair.public_key().as_ref().try_into().unwrap();
-    let root = release_signed_by(None, &pair);
+    let root = release_signed_by(None, SURFACE_STUB, &pair);
     let index = index_of(BUILD);
     let (stable, dev) = ("26.3-0.1.0", "dev-2026-11-21-0123456");
     let (v1, v2) = (
