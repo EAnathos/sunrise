@@ -253,14 +253,15 @@ fn bind_tags(
     overrides: &WorldgenOverrides,
     name: &str,
     known: impl Fn(&str) -> bool,
+    mut on_pack_error: impl FnMut(String) -> Result<(), GeneratorError>,
 ) -> Result<BuiltTags<String>, GeneratorError> {
     for (name, json) in raw {
         definitions.apply_json(name, "vanilla", json)?;
     }
     for (id, pack, json) in overrides.tags(name) {
-        definitions
-            .apply_json(id, pack, json)
-            .map_err(|e| resource(format!("{pack}: tag {id}: {e}")))?;
+        if let Err(error) = definitions.apply_json(id, pack, json) {
+            on_pack_error(format!("{pack}: tag {id}: {error}"))?;
+        }
     }
     Ok(definitions.bind(|id, _| known(id).then(|| id.to_owned())))
 }
@@ -292,11 +293,12 @@ pub(super) fn build_tags(
     dropped: &mut Vec<String>,
     known: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Vec<String>>, GeneratorError> {
-    Ok(resolved_tags(
-        bind_tags(definitions, raw, overrides, name, known)?,
-        name,
-        dropped,
-    ))
+    // `TagLoader.load` reports an invalid pack file and continues with the rest of the stack.
+    let built = bind_tags(definitions, raw, overrides, name, known, |message| {
+        dropped.push(message);
+        Ok(())
+    })?;
+    Ok(resolved_tags(built, name, dropped))
 }
 
 /// Seed-independent biome, biome-tag and preset tables for binding biome sources
@@ -435,6 +437,7 @@ pub(in crate::worldgen) fn load_fluid_tags(
                     | "minecraft:empty"
             )
         },
+        |message| Err(resource(message)),
     )?;
     // Preserve the prepared-only fluid bundle's strict resolution policy.
     if overrides.tags(name).next().is_none() && !built.missing.is_empty() {
