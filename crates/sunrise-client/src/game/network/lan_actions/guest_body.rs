@@ -5,7 +5,7 @@ use sunrise_client::{
     landing::PlayerLandingPause,
     motion::{MotionResources, PlayerMotion, ServerTravel},
 };
-use sunrise_core::geometry::Vec3;
+use sunrise_core::{geometry::Vec3, random::RandomSource};
 
 /// The server copy of the acting guest's body, borrowing its player and the level from `game`.
 /// A macro so that the borrow can end where the game itself is needed (a hook's owning host)
@@ -75,6 +75,11 @@ pub(super) fn initialize(resources: &MotionResources, guest: &mut Guest) -> bool
         motion.random = sunrise_core::random::EntityRandom::own(
             sunrise_client::mobs::entity_random(entity_id, p),
         );
+        // Player.readAdditionalSaveData: a saved player whose XpSeed is 0 draws one from
+        // its own random.
+        if guest.saved.is_some() && guest.xp_seed == 0 {
+            guest.xp_seed = RandomSource::next_int(&mut motion.random);
+        }
     }
     // The first body after joining burns, breathes and falls on as saved.
     let g = &mut *guest;

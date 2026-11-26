@@ -598,9 +598,6 @@ impl Game<'_> {
         let Some(kind) = Kind::from_block(name) else {
             return false;
         };
-        if self.level.xp_seed == 0 {
-            self.level.xp_seed = self.world.random.next_int();
-        }
         self.station = Some(Station::new(kind, pos));
         self.station_changed();
         self.beacon_opened();
@@ -1194,7 +1191,10 @@ impl Game<'_> {
         let pos = s.pos;
         let enchanted_item = enchanted.clone();
         self.enchantment_performed(lapis_needed as i32);
-        self.level.xp_seed = self.world.random.next_int();
+        // Player.onEnchantmentPerformed: the next seed is the player's own next draw.
+        if let Some(p) = self.player.as_mut() {
+            self.level.xp_seed = p.random.next_int();
+        }
         if let Some(s) = self.station.as_mut() {
             s.inputs[0] = Some(enchanted);
             if !self.creative

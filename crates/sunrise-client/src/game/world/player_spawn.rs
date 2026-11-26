@@ -1,6 +1,7 @@
 //! Placing the local player in a world it opened: at its saved position once the chunks around it
 //! are lit, or at the world spawn, then capturing the mouse.
 use super::*;
+use sunrise_core::random::RandomSource;
 
 impl Game<'_> {
     pub(super) fn spawn_player(&mut self) -> Result<()> {
@@ -62,6 +63,11 @@ impl Game<'_> {
         };
         let mut player = PlayerMotion::new(self.motion, feet)?;
         player.yaw = self.yaw;
+        // Player.readAdditionalSaveData: a saved player whose XpSeed is 0 draws one from its
+        // own random.
+        if saved.is_some() && self.level.xp_seed == 0 {
+            self.level.xp_seed = RandomSource::next_int(&mut player.random);
+        }
         let entering = self.restore_player_state;
         player.load_saved_state_once(&mut self.restore_player_state, &self.level)?;
         let spectator = self.mode == sunrise_client::command::args::GameMode::Spectator;

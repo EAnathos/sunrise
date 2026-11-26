@@ -22,10 +22,13 @@ pub trait PlayerProgressBackend {
     /// `Player.getEnchantmentSeed`: the seed the player's enchanting table menu seeds its
     /// offers with (`EnchantmentMenu` copies it into its `enchantmentSeed` when it opens and
     /// draws each slot's costs and clues from it), so a listener can redo vanilla's seeded draws.
-    /// A plain read of the stored value: it changes when the player enchants (a fresh draw
-    /// from their random) and is saved as `XpSeed`. The engine draws it the first time the
-    /// player opens an enchanting table, so it reads 0 for a player who has not yet. `None`
-    /// on a client or for a stale or unavailable player.
+    /// A plain read of the stored value, saved as `XpSeed`. As in vanilla, a player loaded
+    /// from a save always has a nonzero seed: `Player.readAdditionalSaveData` draws one from
+    /// the player's own random when the saved `XpSeed` is 0. It changes when the player
+    /// enchants (`Player.onEnchantmentPerformed` draws the next from the same random). A
+    /// player with no save yet reads 0 until they enchant, as in vanilla. A guest's random
+    /// is made with its body at the guest's first turn, so a loaded guest reads 0 until then.
+    /// `None` on a client or for a stale or unavailable player.
     fn player_enchantment_seed(&self, player: PlayerRef) -> Option<i32>;
 }
 /// The handles' writes of the `player_progress` area, implemented by the game and reached through [`BackendMut`].

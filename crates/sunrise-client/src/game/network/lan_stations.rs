@@ -126,20 +126,9 @@ impl Game<'_> {
             menu.grind_hook = kind == Kind::Grindstone;
             menu.item_smithed_hook = kind == Kind::Smithing && hooked;
             if kind == Kind::Enchanting {
-                // Player.enchantmentSeed, made when first needed.
-                let needs_seed = game
-                    .lan
-                    .as_ref()
-                    .and_then(|host| host.hub.guests.iter().find(|g| g.conn == conn))
-                    .is_some_and(|g| g.xp_seed == 0);
-                let drawn = needs_seed.then(|| game.world.random.next_int());
+                // EnchantmentMenu's constructor copies Player.getEnchantmentSeed.
                 if let Some(host) = game.lan.as_mut() {
-                    let _ = host.hub.update_guest(conn, |g| {
-                        if let Some(drawn) = drawn {
-                            g.xp_seed = drawn;
-                        }
-                        menu.data[3] = g.xp_seed;
-                    });
+                    let _ = host.hub.update_guest(conn, |g| menu.data[3] = g.xp_seed);
                 }
             }
             if kind == Kind::Beacon {
@@ -738,12 +727,13 @@ impl Game<'_> {
             // CriteriaTriggers.ENCHANTED_ITEM, with the levels it cost.
             game.trigger_enchanted_item(&enchanted, need);
         });
-        let new_seed = self.world.random.next_int();
+        // Player.onEnchantmentPerformed: the next seed is the guest's own next draw.
         if let Some(host) = self.lan.as_mut() {
-            {
-                let value = new_seed;
-                host.hub.guests.update(gi, |guest| guest.xp_seed = value);
-            }
+            host.hub.guests.update(gi, |guest| {
+                if let Some(body) = guest.motion.as_mut() {
+                    guest.xp_seed = body.random.next_int();
+                }
+            });
         }
         let env = self.menu_env();
         let lapis = gs.menu.slot(1).cloned().filter(|_| !creative).map(|mut l| {
@@ -1394,5 +1384,67 @@ mod anvil_tests {
                 );
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod enchant_seed_tests {
+    use super::*;
+    use crate::game::native_guest_turn_tests::with_guests;
+    use sunrise_core::random::{EntityRandom, LegacyRandom};
+
+    const CONN: u32 = 12;
+    const POS: [i32; 3] = [1, 64, 1];
+    const OWN_RANDOM: i64 = 0x5EED_0507;
+
+    /// `Player.onEnchantmentPerformed`: after an enchant the guest's seed is the next draw of
+    /// the guest's own random, not of the level's.
+    #[test]
+    #[ignore = "daily"]
+    fn an_enchant_takes_the_next_seed_from_the_guests_own_random() {
+        crate::game::in_own_process(
+            "game::lan_stations::enchant_seed_tests::an_enchant_takes_the_next_seed_from_the_guests_own_random",
+            || {
+                with_guests(|game| {
+                    game.as_guest(CONN, |g| {
+                        g.player.as_mut().unwrap().random =
+                            EntityRandom::own(LegacyRandom::new(OWN_RANDOM));
+                    })
+                    .unwrap();
+                    game.lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .update_guest(CONN, |guest| {
+                            guest.xp_level = 30;
+                            guest.xp_seed = 1234;
+                        })
+                        .unwrap();
+                    assert!(
+                        game.lan_open_station(CONN, &Station::new(StationKind::Enchanting, POS))
+                    );
+                    assert!(game.lan_station_op(CONN, None, |menu, env| {
+                        menu.set_slot(env, 0, Some(ItemStack::new("minecraft:book", 1)));
+                        menu.set_slot(env, 1, Some(ItemStack::new("minecraft:lapis_lazuli", 3)));
+                    }));
+                    let window = game.lan.as_ref().unwrap().menus[&CONN]
+                        .station
+                        .as_ref()
+                        .unwrap()
+                        .window;
+                    game.lan_guest_packet(
+                        CONN,
+                        play::Serverbound::ContainerButtonClick(play::ContainerButtonClick {
+                            container: window,
+                            button: 0,
+                        }),
+                    );
+
+                    let expected = LegacyRandom::new(OWN_RANDOM).next_int();
+                    let seed = game.lan.as_ref().unwrap().hub.guests[0].xp_seed;
+                    assert_eq!(seed, expected);
+                });
+            },
+        );
     }
 }

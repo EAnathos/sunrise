@@ -5,8 +5,9 @@ use super::native_guest_turn_tests::with_guests;
 use crate::game::stations::{Kind as StationKind, Station};
 use mod_api::Host;
 
-/// The seed is made when the table first opens, and the read gives the value the menu holds
-/// in its `enchantmentSeed` data slot (index 3) for that player.
+/// The read before any table opens already equals the seed the menu holds in its
+/// `enchantmentSeed` data slot (index 3) after the player opens one: the engine no longer
+/// draws a seed when the table opens.
 #[test]
 #[ignore = "daily"]
 fn the_read_equals_the_seed_the_enchantment_menu_uses_after_opening_a_table() {
@@ -17,11 +18,7 @@ fn the_read_equals_the_seed_the_enchantment_menu_uses_after_opening_a_table() {
                 game.options.dedicated = Some(Vec::new());
                 let player = game.player(12).unwrap();
                 let host: &dyn Host = &*game;
-                assert_eq!(
-                    player.enchantment_seed(host),
-                    Some(0),
-                    "no table opened yet"
-                );
+                let before = player.enchantment_seed(host);
 
                 assert!(
                     game.lan_open_station(12, &Station::new(StationKind::Enchanting, [1, 64, 1]))
@@ -33,7 +30,7 @@ fn the_read_equals_the_seed_the_enchantment_menu_uses_after_opening_a_table() {
                     .menu
                     .data[3];
                 let host: &dyn Host = &*game;
-                assert_ne!(menu_seed, 0);
+                assert_eq!(before, Some(menu_seed));
                 assert_eq!(player.enchantment_seed(host), Some(menu_seed));
             });
         },
