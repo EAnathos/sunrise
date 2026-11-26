@@ -4052,6 +4052,12 @@ impl PipelineModifier {
     }
 
     /// Override [`DepthState::compare`].
+    ///
+    /// The engine's built-in world lines and quads have only two depth behaviours, so a modifier
+    /// that sets this maps to one of them for the geometry drawn under it: [`DepthCompare::Always`]
+    /// draws it through walls, and every other value draws it depth-tested. The comparison itself
+    /// is not applied to built-in geometry. With several modifiers active, the outermost one that
+    /// sets a compare decides. Mod pipelines' own draws use the compare as stated.
     pub fn depth_compare(mut self, compare: DepthCompare) -> Self {
         self.depth_compare = Some(compare);
         self
