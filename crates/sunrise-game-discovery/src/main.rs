@@ -46,22 +46,22 @@ fn expand_items(
         }
         if let Item::Macro(included) = &mut item
             && included.mac.path.is_ident("include")
+            && let Some(path) = manifest_include(included.mac.tokens.clone(), manifest)?
         {
-            let tokens = included.mac.tokens.to_string();
-            if tokens.contains(sunrise_game_discovery::exports::PREFIX) {
+            if let Some(file_name) = Path::new(&path).file_name().and_then(|n| n.to_str())
+                && file_name.starts_with(sunrise_game_discovery::exports::PREFIX)
+            {
                 let sources =
                     exports.ok_or("vocabulary exports include without its source fragments")?;
                 let (_, source) = sources
                     .iter()
-                    .find(|(name, _)| tokens.contains(name.as_str()))
-                    .ok_or_else(|| format!("unknown vocabulary export include: {tokens}"))?;
+                    .find(|(name, _)| file_name == name.as_str())
+                    .ok_or_else(|| format!("unknown vocabulary export include: {path}"))?;
                 items.extend(syn::parse_file(source).map_err(|e| e.to_string())?.items);
                 continue;
             }
-            if let Some(path) = manifest_include(included.mac.tokens.clone(), manifest)? {
-                let path = syn::LitStr::new(&path, included.mac.path.segments[0].ident.span());
-                included.mac.tokens = quote::quote!(#path);
-            }
+            let path = syn::LitStr::new(&path, included.mac.path.segments[0].ident.span());
+            included.mac.tokens = quote::quote!(#path);
         }
         items.push(item);
     }
@@ -246,5 +246,34 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_include_with_prefix_in_filename_is_not_treated_as_generated() {
+        let prefix = sunrise_game_discovery::exports::PREFIX;
+        let source = format!("include!(\"{prefix}custom.rs\");");
+        let parsed = syn::parse_file(&source).expect("parse source");
+        let items = expand_items(Path::new("/tmp/crate"), None, parsed.items)
+            .expect("static include should not require exports");
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Item::Macro(_)));
+    }
+
+    #[test]
+    fn manifest_concat_include_with_prefix_expands_vocabulary_export() {
+        let name = format!("{}sample.rs", sunrise_game_discovery::exports::PREFIX);
+        let source = format!("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{name}\"));");
+        let parsed = syn::parse_file(&source).expect("parse source");
+        let mut exports = BTreeMap::new();
+        exports.insert(name, "fn exported_stub() {}".to_string());
+        let items = expand_items(Path::new("/tmp/crate"), Some(&exports), parsed.items)
+            .expect("manifest concat include should expand");
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Item::Fn(_)));
     }
 }
