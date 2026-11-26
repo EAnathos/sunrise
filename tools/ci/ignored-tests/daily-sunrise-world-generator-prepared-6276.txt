@@ -1,0 +1,5 @@
+sunrise-world worldgen::generator::tests::a_level_stem_naming_an_unknown_generator_is_an_error lib daily resources
+sunrise-world worldgen::generator::tests::a_pack_level_stem_names_taller_noise_which_clamps_to_the_build_height lib daily resources
+sunrise-world worldgen::generator::tests::end_identity_surface_matches_normal_surface_and_rejects_custom_rules lib daily resources
+sunrise-world worldgen::generator::tests::far_surface_matches_undecorated_land_and_keeps_end_void lib daily resources
+sunrise-world worldgen::generator::tests::reduced_far_detail_paints_only_the_top_of_a_wide_column lib daily resources

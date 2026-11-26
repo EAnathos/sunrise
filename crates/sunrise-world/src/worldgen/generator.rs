@@ -3452,27 +3452,34 @@ mod tests {
         ));
     }
 
+    fn required_worldgen_fixture() -> (std::path::PathBuf, &'static BlockRegistry) {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SUNRISE_TEST_RESOURCES")
+                .expect("SUNRISE_TEST_RESOURCES must point to the prepared 26.3 resources"),
+        );
+        let dir = root.join("worldgen");
+        for path in [root.join("facts.json"), dir.join("world_presets.json")] {
+            assert!(path.is_file(), "missing prepared input: {}", path.display());
+        }
+        let registry = Box::leak(Box::new(
+            crate::level::data::load_registry(&root).expect("prepared block registry"),
+        ));
+        (dir, registry)
+    }
+
     /// A pack's level on a generator nobody registered: opening it is an
     /// error for the caller to report, and the noise levels still build.
     #[test]
+    #[ignore = "daily"]
     fn a_level_stem_naming_an_unknown_generator_is_an_error() {
-        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/sunrise-client/26.3")
-            });
-        if !root.join("worldgen/world_presets.json").exists() {
-            eprintln!("skipping: no worldgen bundle at {}", root.display());
-            return;
-        }
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let (dir, registry) = required_worldgen_fixture();
         let mut ov = WorldgenOverrides::default();
         ov.set(
             overrides::DIMENSIONS,
             "test:gone",
             r#"{"type":"minecraft:overworld","generator":{"type":"test:gone"}}"#.to_owned(),
         );
-        let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+        let data = GeneratorData::load_with(&dir, registry, &ov).unwrap();
         let open = |dimension| {
             OverworldGenerator::for_world(data.clone(), 0, "minecraft:normal", dimension, false)
         };
@@ -3485,18 +3492,9 @@ mod tests {
         assert!(open("minecraft:overworld").is_ok());
     }
     #[test]
+    #[ignore = "daily"]
     fn a_pack_level_stem_names_taller_noise_which_clamps_to_the_build_height() {
-        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/sunrise-client/26.3")
-            });
-        if !root.join("worldgen/world_presets.json").exists() {
-            eprintln!("skipping: no worldgen bundle at {}", root.display());
-            return;
-        }
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let dir = root.join("worldgen");
+        let (dir, registry) = required_worldgen_fixture();
         let vanilla = GeneratorData::load(&dir, registry).unwrap();
         let mut settings: Value =
             serde_json::from_str(&vanilla.settings["minecraft:overworld"]).unwrap();
@@ -3524,18 +3522,10 @@ mod tests {
         assert!(plain.noise_clamped().is_none());
     }
     #[test]
+    #[ignore = "daily"]
     fn end_identity_surface_matches_normal_surface_and_rejects_custom_rules() {
-        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/sunrise-client/26.3")
-            });
-        if !root.join("worldgen/world_presets.json").exists() {
-            eprintln!("skipping: no worldgen bundle at {}", root.display());
-            return;
-        }
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let (dir, registry) = required_worldgen_fixture();
+        let data = GeneratorData::load(&dir, registry).unwrap();
         let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
         let settings: Value = serde_json::from_str(&data.settings["minecraft:end"]).unwrap();
         let mut pipeline = Pipeline::new(
@@ -3724,21 +3714,10 @@ mod tests {
     /// the default block. The second half of this test samples the same tile at
     /// Full detail to prove the first half is discriminating, not vacuous.
     #[test]
+    #[ignore = "daily"]
     fn reduced_far_detail_paints_only_the_top_of_a_wide_column() {
-        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .or_else(|| std::env::var_os("SUNRISE_RESOURCES"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/sunrise-client/26.3")
-            });
-        if !root.join("worldgen/world_presets.json").exists() {
-            eprintln!("skipping: no worldgen bundle at {}", root.display());
-            return;
-        }
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let (dir, registry) = required_worldgen_fixture();
+        let data = GeneratorData::load(&dir, registry).expect("worldgen data");
         let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
         let mut worker = generator.worker();
         // The block a column holds at `y`, where its spans cover it.
@@ -3781,21 +3760,10 @@ mod tests {
         );
     }
     #[test]
+    #[ignore = "daily"]
     fn far_surface_matches_undecorated_land_and_keeps_end_void() {
-        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .or_else(|| std::env::var_os("SUNRISE_RESOURCES"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/sunrise-client/26.3")
-            });
-        if !root.join("worldgen/world_presets.json").exists() {
-            eprintln!("skipping: no worldgen bundle at {}", root.display());
-            return;
-        }
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let (dir, registry) = required_worldgen_fixture();
+        let data = GeneratorData::load(&dir, registry).expect("worldgen data");
         let generator =
             OverworldGenerator::without_structures(data.clone(), 1234).expect("generator");
         let mut worker = generator.worker();
