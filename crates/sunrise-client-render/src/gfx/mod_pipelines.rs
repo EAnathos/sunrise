@@ -3528,6 +3528,7 @@ impl ModPipelines {
                                 continue;
                             }
                             super::pack_post::ModDrawKind::Indexed {
+                                byte_range: 0..indices.size(),
                                 buffer: indices.clone(),
                                 format: wgpu::IndexFormat::Uint32,
                                 indices: 0..quads * 6,
@@ -3543,6 +3544,7 @@ impl ModPipelines {
                                 continue;
                             }
                             super::pack_post::ModDrawKind::Indexed {
+                                byte_range: 0..fan_buf.size(),
                                 buffer: fan_buf.clone(),
                                 format: wgpu::IndexFormat::Uint32,
                                 indices: 0..idx_count,
@@ -3558,7 +3560,7 @@ impl ModPipelines {
                     indices: idx_range,
                     base_vertex,
                 } => {
-                    let Some((buf, format, _byte_range)) = explicit_index else {
+                    let Some((buf, format, byte_range)) = explicit_index else {
                         continue;
                     };
                     if idx_range.is_empty() {
@@ -3567,6 +3569,7 @@ impl ModPipelines {
                     super::pack_post::ModDrawKind::Indexed {
                         buffer: buf,
                         format,
+                        byte_range,
                         indices: idx_range.clone(),
                         base_vertex: *base_vertex,
                     }

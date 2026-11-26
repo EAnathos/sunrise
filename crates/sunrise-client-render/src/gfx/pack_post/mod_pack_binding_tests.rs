@@ -734,6 +734,7 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
                     vertex_buffers: vec![(0, vbuf.clone(), 0..vbuf.size())],
                     kind: ModDrawKind::Indexed {
                         buffer: ibuf.clone(),
+                        byte_range: 0..ibuf.size(),
                         format: wgpu::IndexFormat::Uint32,
                         indices: 0..6,
                         base_vertex: 0,
@@ -1276,4 +1277,148 @@ fn mod_pack_indirect_draw_with_a_count_buffer_draws_only_the_counted_commands() 
         [16, 16, 16, 255],
         "command 1 is past the count of 1: {counted:?}"
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn pack_linked_inline_indexed_draws_bind_their_own_index_slices() {
+    use crate::gfx::mod_pipelines::{Batch, ModPipelines, PipelineDraw, PipelineDrawSource};
+    use crate::gfx::world_primitives::STAGE_AFTER_OPAQUE_BLOCKS;
+    use crate::mod_pipelines::{Pipelines, pack_program_requests_of, pack_runtime_specs_of};
+    use mod_api::{
+        Identifier, IndexFormat, MeshDraw, PackBinding, PackPassSlot, PipelineBlend,
+        PrimitiveTopology, RenderPipeline, WorldDepth,
+    };
+
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    let files = [
+        (
+            "mod_terrain.vsh",
+            "#version 120\nvoid main(){gl_Position=vec4(gl_Vertex.xyz,1.0);}",
+        ),
+        (
+            "mod_terrain.fsh",
+            "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(0.0,1.0,0.0,1.0);}",
+        ),
+        ("final.vsh", VERTEX),
+        (
+            "final.fsh",
+            "#version 120\nuniform sampler2D colortex0;varying vec2 uv;\
+             void main(){gl_FragColor=texture2D(colortex0,uv);}",
+        ),
+    ]
+    .map(|(name, source)| (name.into(), source.into()))
+    .into();
+    let id = Identifier::parse("test:inline_index_slices").unwrap();
+    let registered = [RenderPipeline::new(
+        id.clone(),
+        id,
+        PipelineBlend::Opaque,
+        WorldDepth::ThroughWalls,
+    )
+    .topology(PrimitiveTopology::Triangles)
+    .cull(false)
+    .pack_binding(
+        PackBinding::new()
+            .program("mod_terrain")
+            .slot(PackPassSlot::AfterOpaqueGbuffers),
+    )];
+    let (mut post, color, depth) = load_with_mods(
+        &gpu,
+        files,
+        pack_program_requests_of(&registered),
+        &pack_runtime_specs_of(&registered),
+    );
+    assert!(
+        post.is_mod_pipeline_bound(0),
+        "mod_terrain not bound: {:?}",
+        post.notes
+    );
+
+    let set = Pipelines::build(&registered, 1, |file| {
+        Ok(match file {
+            "assets/test/shaders/inline_index_slices.vsh" => Some(
+                "#version 330\nin vec3 Position;\nvoid main(){gl_Position=vec4(Position,1.0);}"
+                    .into(),
+            ),
+            "assets/test/shaders/inline_index_slices.fsh" => Some(
+                "#version 330\nout vec4 fragColor;\nvoid main(){fragColor=vec4(1.0,0.0,1.0,1.0);}"
+                    .into(),
+            ),
+            _ => None,
+        })
+    })
+    .unwrap();
+    let mut pipelines = ModPipelines::new(&gpu.device, (T::Rgba8Unorm, false));
+    pipelines.build(&gpu.device, &set, None).unwrap();
+
+    // Both inline draws provide the same vertices. Their local index elements select the left
+    // and right triangles respectively, skipping one padding element and using base vertex 1.
+    let vertices = [
+        [0.0, 0.0],
+        [-0.95, -0.9],
+        [-0.05, -0.9],
+        [-0.5, 0.9],
+        [0.05, -0.9],
+        [0.95, -0.9],
+        [0.5, 0.9],
+    ]
+    .map(|[x, y]| PipelineVertex {
+        pos: [x, y, -0.5],
+        uv: [0.0, 0.0],
+        color: u32::MAX,
+    });
+    let vbytes = bytemuck::cast_slice(&vertices);
+    let indices = [[0u32, 0, 1, 2], [0, 3, 4, 5]];
+    let mut vertex_pool = Vec::new();
+    let mut index_pool = Vec::new();
+    let draws = indices.map(|slice| {
+        let vertex_start = vertex_pool.len() as u64;
+        let index_start = index_pool.len() as u64;
+        vertex_pool.extend_from_slice(vbytes);
+        index_pool.extend_from_slice(bytemuck::cast_slice(&slice));
+        PipelineDraw {
+            slot: 0,
+            stage: STAGE_AFTER_OPAQUE_BLOCKS as u32,
+            modifier_stack: 0,
+            draw: MeshDraw::indexed(1..4, 1),
+            source: PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, vertex_start..vertex_pool.len() as u64)],
+                index_range: Some((IndexFormat::Uint32, index_start..index_pool.len() as u64)),
+            },
+            bindings: None,
+        }
+    });
+    pipelines.prepare(
+        &gpu.device,
+        &mut |buf, bytes| gpu.queue.write_buffer(buf, 0, bytes),
+        &Batch {
+            set: Some(&set),
+            draws: &draws,
+            transient_vertices: &vertex_pool,
+            transient_indices: &index_pool,
+            modifier_defs: Some(&[]),
+            ..Default::default()
+        },
+        glam::Mat4::IDENTITY,
+        SIZE,
+        None,
+    );
+    let (_, unused_quad_indices) = mod_quad_buffers(&gpu.device, -0.5);
+    post.fill_mod_draws(|bound_slots, out| {
+        pipelines.pack_bound_chunks_into(&unused_quad_indices, bound_slots, out);
+    });
+    let pixels = run_frame_and_sample_at(
+        &gpu,
+        &mut post,
+        &color,
+        &depth,
+        false,
+        &[[SIZE[0] / 4, SIZE[1] / 2], [SIZE[0] * 3 / 4, SIZE[1] / 2]],
+    );
+    assert_eq!(pixels[0], [0, 255, 0, 255], "first inline index slice");
+    assert_eq!(pixels[1], [0, 255, 0, 255], "second inline index slice");
 }
