@@ -586,8 +586,9 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         pipeline: RenderPipelineRef,
         quads: &[PipelineQuad],
     ) -> Result<(), PipelineDrawError> {
+        let slot = self.game.draw_pipeline_slot(pipeline)?;
         self.game
-            .native_world_draw_pipeline_quads(&mut *self.surface, pipeline, quads)
+            .native_world_draw_pipeline_quads(&mut *self.surface, slot, quads)
     }
     fn draw_mesh(
         &mut self,
@@ -596,12 +597,14 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
+        let slot = self.game.draw_pipeline_slot(pipeline)?;
         self.game
-            .native_world_draw_mesh(&mut *self.surface, pipeline, mesh, draw, bindings)
+            .native_world_draw_mesh(&mut *self.surface, slot, mesh, draw, bindings)
     }
     fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
+        let slot = self.game.draw_pipeline_slot(draw.pipeline)?;
         self.game
-            .native_world_draw_indirect(&mut *self.surface, draw)
+            .native_world_draw_indirect(&mut *self.surface, slot, draw)
     }
     fn draw_vertices(
         &mut self,
@@ -611,9 +614,10 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
+        let slot = self.game.draw_pipeline_slot(pipeline)?;
         self.game.native_world_draw_vertices(
             &mut *self.surface,
-            pipeline,
+            slot,
             vertices,
             indices,
             draw,
@@ -686,6 +690,26 @@ impl<'a, 'g> GamePrepareRenderBuffersContext<'a, 'g> {
     ) -> Self {
         Self { game, surface }
     }
+
+    /// What every pipeline submission form checks first: the stage has a render pass, the handle
+    /// resolves, and an OIT stage only takes an OIT-eligible pipeline. The slot it returns is the
+    /// one the draw is recorded on.
+    fn admit(
+        &self,
+        stage: RenderLevelStage,
+        pipeline: RenderPipelineRef,
+    ) -> Result<u32, PipelineDrawError> {
+        if !stage.has_render_pass() {
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        let slot = self.game.draw_pipeline_slot(pipeline)?;
+        let pipelines = &self.game.pack.render.mod_pipelines;
+        if stage.oit_stage().is_some() && !pipelines.is_oit_eligible(slot) {
+            pipelines.warn_oit_ineligible(slot);
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        Ok(slot)
+    }
 }
 
 impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
@@ -721,28 +745,10 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         pipeline: RenderPipelineRef,
         quads: &[PipelineQuad],
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
-        if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
-        let slot = self
-            .game
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
-        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
-        {
-            self.game
-                .pack
-                .render
-                .mod_pipelines
-                .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
+        let slot = self.admit(stage, pipeline)?;
         self.surface.prepare_draw(stage, |surface| {
             self.game
-                .native_world_draw_pipeline_quads(surface, pipeline, quads)
+                .native_world_draw_pipeline_quads(surface, slot, quads)
         })
     }
 
@@ -754,28 +760,10 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
-        if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
-        let slot = self
-            .game
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
-        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
-        {
-            self.game
-                .pack
-                .render
-                .mod_pipelines
-                .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
+        let slot = self.admit(stage, pipeline)?;
         self.surface.prepare_draw(stage, |surface| {
             self.game
-                .native_world_draw_mesh(surface, pipeline, mesh, draw, bindings)
+                .native_world_draw_mesh(surface, slot, mesh, draw, bindings)
         })
     }
 
@@ -784,27 +772,9 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         stage: RenderLevelStage,
         draw: &IndirectDraw<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
-        if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
-        let slot = self
-            .game
-            .pack
-            .render
-            .mod_pipelines
-            .slot(draw.pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
-        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
-        {
-            self.game
-                .pack
-                .render
-                .mod_pipelines
-                .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
+        let slot = self.admit(stage, draw.pipeline)?;
         self.surface.prepare_draw(stage, |surface| {
-            self.game.native_world_draw_indirect(surface, draw)
+            self.game.native_world_draw_indirect(surface, slot, draw)
         })
     }
 
@@ -817,28 +787,10 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
-        if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
-        let slot = self
-            .game
-            .pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
-        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
-        {
-            self.game
-                .pack
-                .render
-                .mod_pipelines
-                .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
-        }
+        let slot = self.admit(stage, pipeline)?;
         self.surface.prepare_draw(stage, |surface| {
             self.game
-                .native_world_draw_vertices(surface, pipeline, vertices, indices, draw, bindings)
+                .native_world_draw_vertices(surface, slot, vertices, indices, draw, bindings)
         })
     }
 }
