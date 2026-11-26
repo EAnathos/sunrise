@@ -7,7 +7,7 @@
 //! any other failure or refusal is reported each time and never latched.
 use super::*;
 use crate::catalog::{
-    DispatchStyle, EFFECT_TICK_TARGET, ListenerTransaction, Receiver, RegistrationAppend,
+    DispatchStyle, EFFECT_TICK_TARGET, FieldMark, ListenerTransaction, Receiver, RegistrationAppend,
 };
 
 pub(super) struct HookSources {
@@ -183,12 +183,18 @@ pub(super) fn emit<'a>(
             crate::catalog::validate_stack_count_output(name, output.as_ref().map(|(_, ty)| *ty))
                 .map_err(|error| error.to_string())?;
         }
-        let collect_cancel = contract == Contract::Collect
-            && hook.cancellable == Some(true)
-            && args.iter().any(|(name, ty)| {
-                name == "cancel" && ty.to_token_stream().to_string() == "& mut bool"
-            });
-        let cancel_out = if collect_cancel { Some("cancel") } else { out };
+        let veto = hook.marked_field(FieldMark::Veto);
+        if let Some(field) = veto
+            && !args
+                .iter()
+                .any(|(arg, ty)| arg == field && ty.to_token_stream().to_string() == "& mut bool")
+        {
+            return Err(format!(
+                "{name}: the veto argument {field} must be a `&mut bool`"
+            ));
+        }
+        let collect_cancel = veto.is_some();
+        let cancel_out = veto.or(out);
         let result = if collect_cancel {
             " -> Flow".to_owned()
         } else if let Some((_, ty)) = &output {
@@ -639,7 +645,7 @@ pub(super) fn emit<'a>(
             } else {
                 dispatch_params.push(format!("{name}: {}", ty.to_token_stream()));
             }
-            if collect_cancel && name == "cancel" {
+            if veto == Some(name.as_str()) {
                 continue;
             }
             // An answered collect hook's mods each push plain entries into their own batch;
@@ -667,19 +673,11 @@ pub(super) fn emit<'a>(
                     hook.name
                 ));
             }
-            // The task sink checkpoints its append-only queue and diagnostic;
-            // inside-block callbacks stage per listener instead of snapshotting.
-            let task_registration =
-                event_type == "RegisterConfigurationTasksEvent" && name == "registration";
-            let custom_spawners = event_type == "ModifyCustomSpawnersEvent" && name == "spawners";
-            // The lent click checkpoints its working stacks and edit log; it cannot be cloned.
-            let stacked_click = event_type == "ItemStackedOnOtherEvent" && name == "click";
-            let staged_mob_registrar = (event_type == "RegisterGoalsEvent" && name == "goals")
-                || (event_type == "RegisterBehaviorsEvent" && name == "behaviors");
-            let inside_effects = event_type == "EntityInsideEvent" && name == "effects";
-            if scalar || task_registration || custom_spawners || stacked_click {
+            // Inside-block callbacks stage per listener instead of snapshotting.
+            let inside_effects = hook.staged_inside_effects && Some(name.as_str()) == out;
+            if scalar || hook.marked(name, FieldMark::Checkpoint) {
                 rollback.push((name.clone(), false));
-            } else if staged_mob_registrar {
+            } else if hook.marked(name, FieldMark::Registrar) {
                 surfaces.push(name.clone());
                 rollback.push((name.clone(), false));
             } else if !inside_effects
@@ -700,20 +698,7 @@ pub(super) fn emit<'a>(
                 Some((RegistrationAppend::Custom | RegistrationAppend::Attributed, _)) => {
                     "pub(super)"
                 }
-                None if task_registration
-                    || inside_effects
-                    || matches!(
-                        (event_type.as_str(), name.as_str()),
-                        ("ApplyEffectTickEvent", "changes")
-                            | ("StepOnEvent", "writes")
-                            | ("ExtractBlockScreenEffectEvent", "renderer")
-                            | ("RegisterDebugRenderersEvent", "entries")
-                            | ("RegisterRenderPipelinesEvent", "render_types")
-                            | ("RegisterRenderPipelinesEvent", "compute_pipelines")
-                    ) =>
-                {
-                    "pub(super)"
-                }
+                None if hook.marked(name, FieldMark::Sealed) => "pub(super)",
                 None => "pub",
             };
             fields.push_str(&format!(
@@ -1328,11 +1313,9 @@ pub(super) fn emit<'a>(
             if checked_fields.iter().any(|(name, _)| *name == field) {
                 checked_indices.push((field, index));
             }
-            if (event_type == "RegisterConfigurationTasksEvent" && field == "registration")
-                || (event_type == "ModifyCustomSpawnersEvent" && field == "spawners")
-                || (event_type == "ItemStackedOnOtherEvent" && field == "click")
-                || (event_type == "RegisterGoalsEvent" && field == "goals")
-                || (event_type == "RegisterBehaviorsEvent" && field == "behaviors")
+            // A checkpointed field (the task sink, the lent click, a staged mob registrar)
+            // saves and restores its own working state; it cannot be cloned.
+            if hook.marked(field, FieldMark::Checkpoint) || hook.marked(field, FieldMark::Registrar)
             {
                 snaps.push(format!("{event}.{field}.checkpoint()"));
                 let restore = format!("{event}.{field}.rollback({saved}.{index});");
@@ -1341,8 +1324,7 @@ pub(super) fn emit<'a>(
                 continue;
             }
             if (registration_append.is_some() && Some(field.as_str()) == out)
-                || (event_type == "RegisterRenderPipelinesEvent" && field == "render_types")
-                || (event_type == "RegisterRenderPipelinesEvent" && field == "compute_pipelines")
+                || hook.marked(field, FieldMark::AppendOnly)
             {
                 // Only the tail is writable; never clone or restore earlier registrations.
                 snaps.push(format!("{event}.{field}.len()"));

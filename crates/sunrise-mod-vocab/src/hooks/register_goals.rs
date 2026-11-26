@@ -21,5 +21,5 @@ pub trait Hooks {
         registrar_owner = true,
         listener_transaction = "always"
     )]
-    fn register_goals(goals: &mut GoalRegistrar<'_>);
+    fn register_goals(#[registrar] goals: &mut GoalRegistrar<'_>);
 }

@@ -43,7 +43,7 @@ Output clears every view, and callbacks don't run on the title or connect screen
         version = 4
     )]
     fn register_debug_renderers(
-        entries: &dyn mod_api::__private::DebugEntryStates,
+        #[sealed] entries: &dyn mod_api::__private::DebugEntryStates,
         renderers: &mut Vec<Answered<DebugRenderer>>,
     );
 }

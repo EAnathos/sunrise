@@ -24,5 +24,5 @@ pub trait Hooks {
         registrar_owner = true,
         listener_transaction = "always"
     )]
-    fn register_behaviors(behaviors: &mut BehaviorRegistrar<'_>);
+    fn register_behaviors(#[registrar] behaviors: &mut BehaviorRegistrar<'_>);
 }

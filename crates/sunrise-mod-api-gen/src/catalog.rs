@@ -175,6 +175,27 @@ pub enum ListenerTransaction {
     WhenOpen,
 }
 
+/// A property of one hook argument (its event field), spelled as a bare attribute on the
+/// parameter in the declaration: `#[checkpoint] registration: &mut T`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldMark {
+    /// The field's type has `checkpoint()` and `rollback(saved)`: a failing listener's writes are
+    /// undone through them, not by copying the field.
+    Checkpoint,
+    /// A mob registrar the owning sink publishes: a live callback surface, checkpointed like
+    /// [`FieldMark::Checkpoint`] and never cloned.
+    Registrar,
+    /// Only the tail of the field's vector is writable: a failing listener's writes are undone by
+    /// truncating to the saved length, and earlier entries are never cloned.
+    AppendOnly,
+    /// The field is `pub(super)` on the event: the vocabulary crate supplies the methods mods use.
+    Sealed,
+    /// The `&mut bool` a cancellable collect hook's listener returning `Flow::Cancel` sets: the
+    /// event's `cancelled` is read from and written to it.
+    Veto,
+}
+
 /// One hook point: a moment the game tells mods about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hook {
@@ -221,6 +242,8 @@ pub struct Hook {
     pub cancellable: Option<bool>,
     /// Dispatch parameters (name and vocabulary type in order), apart from the Host/phase context.
     pub call: Vec<(String, String)>,
+    /// The marks the declaration puts on its `call` arguments, as (argument, mark) in order.
+    pub marks: Vec<(String, FieldMark)>,
     pub receiver: Receiver,
     pub dispatch: DispatchStyle,
     /// The engine passes its tick queue to the level host, not to the listener.
@@ -396,6 +419,8 @@ struct HookEntry {
     #[serde(default)]
     call: Vec<(String, String)>,
     #[serde(default)]
+    marks: Vec<(String, FieldMark)>,
+    #[serde(default)]
     receiver: Receiver,
     #[serde(default)]
     dispatch: DispatchStyle,
@@ -477,6 +502,20 @@ enum AnsweredBy {
 }
 
 impl Hook {
+    /// Whether the declaration puts `mark` on the argument `field`.
+    pub fn marked(&self, field: &str, mark: FieldMark) -> bool {
+        self.marks
+            .iter()
+            .any(|(marked, found)| marked == field && *found == mark)
+    }
+
+    /// The argument the declaration puts `mark` on, for a mark only one argument carries.
+    pub fn marked_field(&self, mark: FieldMark) -> Option<&str> {
+        self.marks
+            .iter()
+            .find_map(|(field, found)| (*found == mark).then_some(field.as_str()))
+    }
+
     fn parse(value: serde_json::Value) -> Result<Self, CatalogError> {
         let name = value
             .get("name")
@@ -708,6 +747,34 @@ impl Hook {
                     .into(),
             });
         }
+        for (field, mark) in &entry.marks {
+            let error = if !entry.call.iter().any(|(argument, _)| argument == field) {
+                Some(format!("{mark:?} marks {field}, which is not an argument"))
+            } else if entry
+                .marks
+                .iter()
+                .any(|(other, found)| other == field && *found == FieldMark::Registrar)
+                && *mark == FieldMark::Checkpoint
+            {
+                Some(format!("{field} is a registrar or a checkpoint, not both"))
+            } else if *mark == FieldMark::Veto
+                && (api.contract != Contract::Collect
+                    || entry.cancellable != Some(true)
+                    || entry
+                        .marks
+                        .iter()
+                        .filter(|(_, found)| *found == FieldMark::Veto)
+                        .count()
+                        > 1)
+            {
+                Some("one Veto argument needs a collect hook with a cancellable counterpart".into())
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                return Err(CatalogError::InvalidHook { hook: name, error });
+            }
+        }
         let counterparts = Counterparts {
             neoforge: counterparts(&name, "neoforge", entry.neoforge)?,
             fabric: counterparts(&name, "fabric", entry.fabric)?,
@@ -735,6 +802,7 @@ impl Hook {
             version: entry.version.unwrap_or(1),
             cancellable: entry.cancellable,
             call: entry.call,
+            marks: entry.marks,
             receiver: entry.receiver,
             dispatch: entry.dispatch,
             engine_ticks,
@@ -982,6 +1050,7 @@ impl Declared {
                         entry.insert("name".into(), name.clone().into());
                         let mut call = Vec::new();
                         let mut engine = Vec::new();
+                        let mut marks = Vec::new();
                         let mut names = HashSet::new();
                         for input in &function.sig.inputs {
                             let syn::FnArg::Typed(input) = input else {
@@ -1001,17 +1070,36 @@ impl Declared {
                                     "{name}: expected a unique parameter name"
                                 )));
                             }
-                            let params = match &input.attrs[..] {
-                                [] => &mut call,
-                                [attr] if matches!(&attr.meta, syn::Meta::Path(path) if path.is_ident("engine")) => {
-                                    &mut engine
-                                }
-                                _ => {
+                            let mut engine_only = false;
+                            let mut marked = Vec::new();
+                            for attr in &input.attrs {
+                                let Some(mark) = attr
+                                    .meta
+                                    .path()
+                                    .get_ident()
+                                    .filter(|_| matches!(attr.meta, syn::Meta::Path(_)))
+                                else {
                                     return Err(invalid(format!(
-                                        "{name}: only #[engine] is allowed on parameters"
+                                        "{name}: a parameter takes only bare attributes such as #[engine] or #[sealed]"
                                     )));
+                                };
+                                if mark == "engine" {
+                                    engine_only = true;
+                                } else {
+                                    marked.push(mark.to_string());
                                 }
-                            };
+                            }
+                            if engine_only && !marked.is_empty() {
+                                return Err(invalid(format!(
+                                    "{name}: an #[engine] parameter takes no other attribute"
+                                )));
+                            }
+                            marks.extend(
+                                marked
+                                    .into_iter()
+                                    .map(|mark| serde_json::json!([pat.ident.to_string(), mark])),
+                            );
+                            let params = if engine_only { &mut engine } else { &mut call };
                             params.push(serde_json::json!([
                                 pat.ident.to_string(),
                                 input.ty.to_token_stream().to_string()
@@ -1019,6 +1107,7 @@ impl Declared {
                         }
                         entry.insert("call".into(), call.into());
                         entry.insert("engine".into(), engine.into());
+                        entry.insert("marks".into(), marks.into());
                         if let Some(doc) = doc(&function.attrs) {
                             entry.insert("doc".into(), doc.into());
                         }
@@ -1144,6 +1233,7 @@ impl Hook {
             version: 1,
             cancellable: None,
             call: Vec::new(),
+            marks: Vec::new(),
             receiver: Receiver::default(),
             dispatch: DispatchStyle::default(),
             engine_ticks: false,
@@ -1432,6 +1522,61 @@ mod tests {
             parse("pub trait Hooks { /// Doc.\n #[hook(side = \"server\", contract = \"listen\", unknown = 1)] fn bare(); }")
                 .contains("unknown field `unknown`")
         );
+    }
+
+    #[test]
+    fn parameter_attributes_become_field_marks() {
+        let parse = |parameters: &str, hook: &str| {
+            Catalog::parse(&[file(
+                "a.rs",
+                &format!(
+                    "pub trait Hooks {{ /// Doc.\n #[hook(side = \"server\", {hook})] fn marked({parameters}); }}"
+                ),
+            )])
+        };
+        let catalog = parse(
+            "#[sealed] #[checkpoint] sink: &mut u8, #[engine] ticks: i32, plain: u8",
+            "contract = \"listen\"",
+        )
+        .unwrap();
+        let marked = &catalog.hooks[0];
+        assert!(
+            marked.marked("sink", FieldMark::Sealed)
+                && marked.marked("sink", FieldMark::Checkpoint)
+        );
+        assert!(!marked.marked("plain", FieldMark::Sealed));
+        assert_eq!(marked.call.len(), 2);
+        for (parameters, hook, error) in [
+            (
+                "#[unknown] sink: u8",
+                "contract = \"listen\"",
+                "unknown variant",
+            ),
+            (
+                "#[engine] #[sealed] sink: u8",
+                "contract = \"listen\"",
+                "no other attribute",
+            ),
+            (
+                "#[veto] cancel: &mut bool",
+                "contract = \"listen\"",
+                "Veto argument",
+            ),
+            (
+                "#[registrar] #[checkpoint] sink: &mut u8",
+                "contract = \"listen\"",
+                "not both",
+            ),
+        ] {
+            let refused = parse(parameters, hook).unwrap_err().to_string();
+            assert!(refused.contains(error), "{refused}");
+        }
+        let veto = parse(
+            "out: &mut u8, #[veto] cancel: &mut bool",
+            "contract = \"collect\", out = \"out\", cancellable = true",
+        )
+        .unwrap();
+        assert_eq!(veto.hooks[0].marked_field(FieldMark::Veto), Some("cancel"));
     }
 
     #[test]

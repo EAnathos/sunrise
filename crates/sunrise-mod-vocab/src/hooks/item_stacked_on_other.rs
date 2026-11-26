@@ -53,7 +53,7 @@ pub trait Hooks {
         version = 7
     )]
     fn item_stacked_on_other(
-        click: &mut mod_api::item::menu::StackedOnOther<'_>,
+        #[checkpoint] click: &mut mod_api::item::menu::StackedOnOther<'_>,
         canceled: &mut bool,
     );
 }

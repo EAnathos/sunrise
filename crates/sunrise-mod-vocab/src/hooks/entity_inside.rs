@@ -22,6 +22,6 @@ pub trait Hooks {
         state: BlockState,
         pos: BlockPos,
         precise: bool,
-        effects: &mut InsideEffects,
+        #[sealed] effects: &mut InsideEffects,
     );
 }

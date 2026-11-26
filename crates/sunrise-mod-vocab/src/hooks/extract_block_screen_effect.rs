@@ -37,6 +37,6 @@ After extraction, the game calls each selected renderer's `submit` in block, wat
         partial_tick: f32,
         player_partial_tick: f32,
         canceled: &mut bool,
-        renderer: &mut Option<mod_api::__private::SelectedBlockScreenEffectRenderer>,
+        #[sealed] renderer: &mut Option<mod_api::__private::SelectedBlockScreenEffectRenderer>,
     );
 }

@@ -60,6 +60,18 @@
 //! | `receiver` | a game target borrows `&mut self` by default; `"read"` borrows `&self`, `"associated"` has no receiver |
 //! | `dispatch` | a game target takes the generated engine carrier by default; existing flat, already-converted (`"api_carrier"`), and direct bindings name their shape explicitly |
 //!
+//! A parameter's attributes, bare names on the parameter (`#[sealed] effects: &mut T`) that state a
+//! property of that event field for the generator:
+//!
+//! | Attribute | Meaning |
+//! |---|---|
+//! | `#[engine]` | the engine uses the parameter and the listener does not; it takes no other attribute |
+//! | `#[checkpoint]` | the field's type has `checkpoint()` and `rollback(saved)`: a failing listener's writes are undone through them, and the field is never cloned |
+//! | `#[registrar]` | a mob registrar the owning sink publishes: a live callback surface, checkpointed like `#[checkpoint]` (not both) |
+//! | `#[append_only]` | only the tail of the field's vector is writable: a failing listener's writes are undone by truncating to the saved length |
+//! | `#[sealed]` | the event field is `pub(super)`: the vocabulary crate supplies the methods mods use |
+//! | `#[veto]` | on a collect hook with a cancellable counterpart, the one `&mut bool` argument a listener's `Flow::Cancel` sets; the event's `cancelled` reads and writes it |
+//!
 //! Every hook needs `///` lines: they are the rustdoc of its trait method, and a hook without them
 //! is refused. `HookId` values are process-local dispatch indexes, not serialized or persistent
 //! API identities (SDK records identify hooks by name as `hook:<name>`).

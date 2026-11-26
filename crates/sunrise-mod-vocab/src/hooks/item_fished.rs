@@ -32,6 +32,6 @@ pub trait Hooks {
         fished: &ItemFished,
         drops: &mut Vec<ItemStack>,
         rod_damage: &mut i32,
-        cancel: &mut bool,
+        #[veto] cancel: &mut bool,
     );
 }

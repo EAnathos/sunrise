@@ -41,7 +41,7 @@ pub trait Hooks {
         max_health: f32,
         food: Option<PlayerFood>,
         active_effects: &[EffectKey],
-        changes: &mut Vec<EffectTickChange>,
+        #[sealed] changes: &mut Vec<EffectTickChange>,
         keep: &mut bool,
         #[engine] tick_count: i32,
         #[engine] make_call: impl FnOnce(EffectKey, i32) -> ApplyEffectTickCall<'_>,

@@ -27,6 +27,8 @@ pub trait Hooks {
         connection: mod_api::ConfigurationConnection,
         player: u128,
         name: &str,
+        #[checkpoint]
+        #[sealed]
         registration: &mut mod_api::__private::ConfigurationTaskRegistration,
     );
 }

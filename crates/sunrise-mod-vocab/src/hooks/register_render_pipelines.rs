@@ -149,7 +149,11 @@ reload like every pipeline handle: resolve it again in `client_resources_reloade
     )]
     fn register_render_pipelines(
         pipelines: &mut Vec<mod_api::RenderPipeline>,
+        #[append_only]
+        #[sealed]
         render_types: &mut Vec<mod_api::RenderSetup>,
+        #[append_only]
+        #[sealed]
         compute_pipelines: &mut Vec<mod_api::ComputePipeline>,
     );
 }

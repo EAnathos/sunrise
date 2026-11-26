@@ -40,6 +40,6 @@ Sunrise ticks every entry in the custom spawner list in one ordered walk during 
     )]
     fn modify_custom_spawners(
         level: mod_api::LevelRef,
-        spawners: &mut mod_api::CustomSpawnersEditor,
+        #[checkpoint] spawners: &mut mod_api::CustomSpawnersEditor,
     );
 }

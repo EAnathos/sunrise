@@ -45,6 +45,6 @@ pub trait Hooks {
         stepping_carefully: bool,
         bounds: [[f64; 3]; 2],
         movement: &mut [f64; 3],
-        writes: &mut StepOnWrites,
+        #[sealed] writes: &mut StepOnWrites,
     );
 }
