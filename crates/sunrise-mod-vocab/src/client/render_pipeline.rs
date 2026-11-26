@@ -4521,18 +4521,25 @@ pub struct RenderTypeTexture {
     pub name: String,
     /// Texture source bound to this sampler.
     pub source: RenderTypeTextureSource,
-    /// How the sampler reads the texture (address modes, filters and `max_lod`), as
-    /// [`RenderPipeline::sampler`] takes it.
-    pub sampler: Sampler,
+    /// Sampler filtering mode.
+    pub filter: SamplerFilter,
+    /// Sampler address/wrap mode.
+    pub address: SamplerAddress,
 }
 
 impl RenderTypeTexture {
     /// Describe one named texture binding for a [`RenderSetup`].
-    pub fn new(name: impl Into<String>, source: RenderTypeTextureSource, sampler: Sampler) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        source: RenderTypeTextureSource,
+        filter: SamplerFilter,
+        address: SamplerAddress,
+    ) -> Self {
         Self {
             name: name.into(),
             source,
-            sampler,
+            filter,
+            address,
         }
     }
 }
@@ -4600,10 +4607,11 @@ impl RenderSetup {
         mut self,
         name: impl Into<String>,
         source: RenderTypeTextureSource,
-        sampler: Sampler,
+        filter: SamplerFilter,
+        address: SamplerAddress,
     ) -> Self {
         self.textures
-            .push(RenderTypeTexture::new(name, source, sampler));
+            .push(RenderTypeTexture::new(name, source, filter, address));
         self
     }
 
@@ -5903,8 +5911,6 @@ mod tests {
             render_types: &mut render_types,
             compute_pipelines: &mut compute_pipelines,
         };
-        let mut sampler = Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge);
-        sampler.max_lod = Some(3.0);
         let setup = RenderSetup::new(
             Identifier::parse("example:glowing").unwrap(),
             Identifier::parse("example:core/glow").unwrap(),
@@ -5914,7 +5920,8 @@ mod tests {
             RenderTypeTextureSource::StandaloneTexture(
                 Identifier::parse("example:textures/glow.png").unwrap(),
             ),
-            sampler,
+            SamplerFilter::Linear,
+            SamplerAddress::ClampToEdge,
         )
         .use_lightmap(true)
         .use_overlay(true)
@@ -5930,7 +5937,6 @@ mod tests {
         event.register_render_type(setup);
         assert_eq!(render_types.len(), 1);
         assert_eq!(render_types[0].owner(), "example");
-        assert_eq!(render_types[0].textures[0].sampler, sampler);
         assert_eq!(
             render_types[0].layering,
             LayeringTransform::ViewOffsetZForward
@@ -5957,7 +5963,8 @@ mod tests {
             RenderTypeTextureSource::StandaloneTexture(
                 Identifier::parse("example:textures/a.png").unwrap(),
             ),
-            Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+            SamplerFilter::Nearest,
+            SamplerAddress::Repeat,
         );
         assert!(sampler2_clash.validate().is_err());
 
@@ -5970,14 +5977,16 @@ mod tests {
             RenderTypeTextureSource::StandaloneTexture(
                 Identifier::parse("example:textures/a.png").unwrap(),
             ),
-            Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+            SamplerFilter::Nearest,
+            SamplerAddress::Repeat,
         )
         .with_texture(
             "Sampler0",
             RenderTypeTextureSource::StandaloneTexture(
                 Identifier::parse("example:textures/b.png").unwrap(),
             ),
-            Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+            SamplerFilter::Nearest,
+            SamplerAddress::Repeat,
         );
         assert!(dup_sampler.validate().is_err());
     }
