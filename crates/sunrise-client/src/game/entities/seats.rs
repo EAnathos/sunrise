@@ -204,7 +204,7 @@ impl Game<'_> {
         let at = self
             .player
             .as_ref()
-            .and_then(|p| self.rider_position_override(vehicle, p.entity_id as u32, 1.0))
+            .and_then(|p| self.rider_position_override(vehicle, p.entity_id as u32))
             .unwrap_or_else(|| seat.player_seat());
         if let Some(p) = self.player.as_mut() {
             self.previous_position = p.position;
@@ -219,12 +219,7 @@ impl Game<'_> {
     /// (`rider_position`): where `passenger` goes, or none to keep the default placement. Only a
     /// general row is asked, and only when a part of its type subscribes. A component that is not
     /// finite is refused, and the default placement stands for the call.
-    pub(super) fn rider_position_override(
-        &self,
-        vehicle: u32,
-        passenger: u32,
-        partial_tick: f32,
-    ) -> Option<Vec3> {
+    pub(super) fn rider_position_override(&self, vehicle: u32, passenger: u32) -> Option<Vec3> {
         if !mod_api::__private::has_scoped_hook(mod_api::HookId::RiderPosition) {
             return None;
         }
@@ -246,7 +241,6 @@ impl Game<'_> {
             mod_api::__private::RiderPositionCall {
                 vehicle: mod_api::EntityRef::new(epoch, vehicle),
                 passenger: mod_api::EntityRef::new(epoch, passenger),
-                partial_tick,
                 position: &mut position,
             },
             kind,
@@ -268,7 +262,7 @@ impl Game<'_> {
                 continue;
             };
             for &j in js {
-                match self.rider_position_override(vehicle, self.mobs[j].id, 1.0) {
+                match self.rider_position_override(vehicle, self.mobs[j].id) {
                     Some(at) => Seat::place_mob(&mut self.mobs[j], at),
                     None => seat.position_mob(&mut self.mobs[j]),
                 }

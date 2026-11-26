@@ -787,9 +787,8 @@ mod tests {
     }
 
     /// `rider_position` on the window: a mod vehicle type's part places the passenger the server
-    /// listed on it where it answers, asked for that vehicle and passenger at the end-of-tick partial
-    /// tick; none, or an answer that is not finite, keeps the declared passenger point. The default
-    /// is the same point the server's own placement gives (vehicle at `[2.5, 70, 0.5]`, yaw 90,
+    /// listed on it where it answers, asked for that vehicle and passenger; none, or an answer
+    /// that is not finite, keeps the declared passenger point. The default is the same point the server's own placement gives (vehicle at `[2.5, 70, 0.5]`, yaw 90,
     /// attachment `[1, 1.25, 0]`).
     #[test]
     #[ignore = "daily"]
@@ -799,7 +798,7 @@ mod tests {
         #[derive(Default)]
         struct Lever {
             answer: Mutex<Option<[f64; 3]>>,
-            asked: Mutex<Vec<(u32, u32, f32)>>,
+            asked: Mutex<Vec<(u32, u32)>>,
         }
         struct Places(Arc<Lever>);
         #[mod_api::sunrise_part]
@@ -810,11 +809,11 @@ mod tests {
                 event: &mut mod_api::RiderPositionEvent,
             ) -> Option<[f64; 3]> {
                 assert!(event.passenger.kind(host).is_some());
-                self.0.asked.lock().unwrap().push((
-                    event.vehicle.id(),
-                    event.passenger.id(),
-                    event.partial_tick,
-                ));
+                self.0
+                    .asked
+                    .lock()
+                    .unwrap()
+                    .push((event.vehicle.id(), event.passenger.id()));
                 *self.0.answer.lock().unwrap()
             }
         }
@@ -882,7 +881,7 @@ mod tests {
                 lever.asked.lock().unwrap().clear();
                 game.position_riders();
                 assert_eq!(row.position(game), Some([10.0, 80.0, -3.0]));
-                assert!(lever.asked.lock().unwrap().contains(&(9, 12, 1.0)));
+                assert!(lever.asked.lock().unwrap().contains(&(9, 12)));
 
                 *lever.answer.lock().unwrap() = Some([f64::NAN, 80.0, -3.0]);
                 game.position_riders();

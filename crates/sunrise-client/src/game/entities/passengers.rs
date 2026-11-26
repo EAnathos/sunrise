@@ -545,7 +545,7 @@ impl Game<'_> {
     pub(super) fn general_passenger_position(&self, vehicle: u32, rider: u32) -> Option<Vec3> {
         if let Some(seat) = self.seat(vehicle) {
             return Some(
-                self.rider_position_override(vehicle, rider, 1.0)
+                self.rider_position_override(vehicle, rider)
                     .unwrap_or_else(|| seat.passenger_position(0.0)),
             );
         }

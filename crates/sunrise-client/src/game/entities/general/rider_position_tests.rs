@@ -8,11 +8,11 @@ use mod_api::{EntityPart, GeneralEntityCategory, GeneralSavePolicy, Hooks, Regis
 use std::sync::{Arc, Mutex};
 use sunrise_core::geometry::Vec3;
 
-/// What the fixture part answers, and which calls it heard (vehicle, passenger, partial tick).
+/// What the fixture part answers, and which calls it heard (vehicle, passenger).
 #[derive(Default)]
 struct Lever {
     answer: Mutex<Option<[f64; 3]>>,
-    asked: Mutex<Vec<(u32, u32, f32)>>,
+    asked: Mutex<Vec<(u32, u32)>>,
 }
 
 struct Places(Arc<Lever>);
@@ -27,11 +27,11 @@ impl EntityPart for Places {
             event.passenger.kind(host).is_some(),
             "the passenger is readable through the host"
         );
-        self.0.asked.lock().unwrap().push((
-            event.vehicle.id(),
-            event.passenger.id(),
-            event.partial_tick,
-        ));
+        self.0
+            .asked
+            .lock()
+            .unwrap()
+            .push((event.vehicle.id(), event.passenger.id()));
         *self.0.answer.lock().unwrap()
     }
 }
@@ -139,9 +139,8 @@ fn rider_at(game: &Game<'_>, id: u32) -> Vec3 {
 }
 
 /// The part's answer is where the passenger goes on the server tick, asked once for the
-/// vehicle and passenger at the end-of-tick partial tick; none, or an answer with a component
-/// that is not finite, leaves the declared passenger point (the vehicle's position and its
-/// attachment `[0, 2, 0]`).
+/// vehicle and passenger; none, or an answer with a component that is not finite, leaves the
+/// declared passenger point (the vehicle's position and its attachment `[0, 2, 0]`).
 #[test]
 #[ignore = "daily"]
 fn a_vehicle_types_part_places_its_passenger_on_the_server_tick() {
@@ -152,7 +151,7 @@ fn a_vehicle_types_part_places_its_passenger_on_the_server_tick() {
         *lever.answer.lock().unwrap() = Some([10.0, 80.0, -3.0]);
         tick(game);
         assert_eq!(rider_at(game, rider), Vec3::new(10.0, 80.0, -3.0));
-        assert_eq!(*lever.asked.lock().unwrap(), [(vehicle, rider, 1.0)]);
+        assert_eq!(*lever.asked.lock().unwrap(), [(vehicle, rider)]);
 
         *lever.answer.lock().unwrap() = None;
         tick(game);

@@ -216,7 +216,7 @@ impl Game<'_> {
             while let Some(mob) = self.mobs.get(at) {
                 if !mob.removed && mob.extra.mount == Some(id) {
                     let rider = mob.id;
-                    match self.rider_position_override(id, rider, 1.0) {
+                    match self.rider_position_override(id, rider) {
                         Some(to) => Seat::place_mob(&mut self.mobs[at], to),
                         None => seat.position_mob(&mut self.mobs[at]),
                     }

@@ -86,11 +86,11 @@ impl EntityPart for Seat {
 ```
 
 - **Where it is asked.** Where Sunrise seats a passenger of that vehicle (a mob, a general entity or a player),
-  on the server's tick and on a client's own simulation, with the `partial_tick` of the position wanted (`1.0`
-  the tick's end, `0.0` its start). Both sides compute the answer, so a part that places a player needs its mod
+  on the server's tick and on a client's own simulation, once per tick as vanilla's `positionRider` is; a renderer
+  interpolates between ticks. Both sides compute the answer, so a part that places a player needs its mod
   on both sides and answers from what both know that tick; the server keeps vanilla's movement checks and its
   position wins.
-- **What it answers.** The passenger's own position, not the vehicle's attachment point. `None` keeps vanilla's
+- **What it answers.** The passenger's world position (its feet), used as it is. `None` keeps vanilla's
   placement (the vehicle's passenger attachment turned by its yaw, less the rider's own vehicle attachment). A
   component that is not finite is refused, and vanilla's placement stands for that call.
 - **Who may attach it.** Only the mod that declares the vehicle type. A `rider_position` part another mod attaches
