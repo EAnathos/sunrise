@@ -23,6 +23,7 @@ pub fn native_living_travel(
     canceled: &mut bool,
 ) {
     let reader = sunrise_client_render::api_context::LoopReader(context);
+    // This target holds only the entity's type name, so the flag is derived here.
     mod_api::dispatch_living_travel(
         &reader.context(),
         entity,
@@ -31,6 +32,7 @@ pub fn native_living_travel(
         input,
         velocity,
         canceled,
+        kind == "minecraft:player",
     );
 }
 
@@ -62,25 +64,14 @@ fn mode_of(mode: GameTravelMode) -> TravelMode {
 /// and that callback is disabled for this hook for the session. Earlier edits
 /// stand and later eligible listeners still run.
 ///
+/// `client_controlled` is whether the entity is a body a client controls (a
+/// player, or a vehicle a player is driving): `side = "server"` listeners are
+/// skipped for those bodies.
+///
 /// Returns whether the travel runs; `input` and `velocity` are the values
 /// the branch starts from.
 #[inline(never)]
 pub fn decide(
-    context: &LoopContext,
-    entity: u32,
-    kind: &str,
-    mode: impl FnOnce() -> GameTravelMode,
-    input: &mut Vec3,
-    velocity: &mut Vec3,
-) -> bool {
-    decide_controlled(context, entity, kind, mode, input, velocity, false)
-}
-
-/// [`decide`] with an explicit `client_controlled` flag for a body a client
-/// controls (a player, or a vehicle a player is driving): `side = "server"`
-/// listeners are skipped for those bodies.
-#[inline(never)]
-pub fn decide_controlled(
     context: &LoopContext,
     entity: u32,
     kind: &str,
@@ -92,13 +83,12 @@ pub fn decide_controlled(
     if !mod_api::__private::listened(mod_api::HookId::LivingTravel) {
         return true;
     }
-    let client_controlled = client_controlled || kind == "minecraft:player";
     let mode = mode_of(mode());
     let mut replaced_input = [input.x, input.y, input.z];
     let mut replaced_velocity = [velocity.x, velocity.y, velocity.z];
     let mut canceled = false;
     let reader = sunrise_client_render::api_context::LoopReader(context);
-    mod_api::dispatch_living_travel_for(
+    mod_api::dispatch_living_travel(
         &reader.context(),
         entity,
         kind,

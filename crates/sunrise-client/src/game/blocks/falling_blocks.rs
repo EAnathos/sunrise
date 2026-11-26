@@ -201,6 +201,7 @@ impl Game<'_> {
             "minecraft:falling_block",
             MoverType::SelfMovement,
             wanted,
+            false,
         );
         let mut wanted = gate.delta();
         // Entity.move: a cobweb it was in scales this move, which then

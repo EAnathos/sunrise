@@ -32,7 +32,16 @@ pub fn native_entity_move(
     canceled: &mut bool,
 ) {
     let reader = sunrise_client_render::api_context::LoopReader(context);
-    mod_api::dispatch_entity_move(&reader.context(), entity, kind, cause, delta, canceled);
+    // This target holds only the entity's type name, so the flag is derived here.
+    mod_api::dispatch_entity_move(
+        &reader.context(),
+        entity,
+        kind,
+        cause,
+        delta,
+        canceled,
+        kind == "minecraft:player",
+    );
 }
 
 /// The cause the mod API names for a `MoverType` (`entity_move` of #2414):
@@ -72,27 +81,77 @@ pub fn mover_of(cause: MoveCause) -> Option<MoverType> {
 /// drops only its edits and disables that callback for this hook. Earlier
 /// results stand and later eligible listeners still get the move.
 ///
-/// `kind` names the entity's type (`minecraft:zombie`) only when called: a
-/// listener needs it, a move nobody listens to must not pay for it. It runs
-/// after the subscriber check, so with no listener a move costs one branch
-/// and builds no string.
-#[inline(never)]
-pub fn arm_with<'k>(
+/// `client_controlled` is whether the entity is a body a client controls (a
+/// player, or a vehicle a player is driving): `side = "server"` listeners are
+/// skipped for those bodies.
+#[inline]
+pub fn arm(
     gate: &mut MoveGate,
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    cause: MoverType,
+    delta: Vec3,
+    client_controlled: bool,
+) {
+    arm_lazy(
+        gate,
+        context,
+        entity,
+        || Cow::Borrowed(kind),
+        cause,
+        delta,
+        client_controlled,
+    );
+}
+
+/// [`arm`] for a fresh gate, in one line at a move site.
+#[inline]
+pub fn armed(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    cause: MoverType,
+    delta: Vec3,
+    client_controlled: bool,
+) -> MoveGate {
+    armed_with(
+        context,
+        entity,
+        || Cow::Borrowed(kind),
+        cause,
+        delta,
+        client_controlled,
+    )
+}
+
+/// [`armed`] at a move site whose type name would cost a string to build (a
+/// boat's, a ridden vehicle's): `kind` runs only after the subscriber check, so
+/// with no listener a move costs one branch and builds no string.
+#[inline]
+pub fn armed_with<'k>(
     context: &LoopContext,
     entity: u32,
     kind: impl FnOnce() -> Cow<'k, str>,
     cause: MoverType,
     delta: Vec3,
-) {
-    arm_with_controlled(gate, context, entity, kind, cause, delta, false);
+    client_controlled: bool,
+) -> MoveGate {
+    let mut gate = MoveGate::new();
+    arm_lazy(
+        &mut gate,
+        context,
+        entity,
+        kind,
+        cause,
+        delta,
+        client_controlled,
+    );
+    gate
 }
 
-/// [`arm_with`] with an explicit `client_controlled` flag for a body a client
-/// controls (a player, or a vehicle a player is driving): `side = "server"`
-/// listeners are skipped for those bodies.
 #[inline(never)]
-pub fn arm_with_controlled<'k>(
+fn arm_lazy<'k>(
     gate: &mut MoveGate,
     context: &LoopContext,
     entity: u32,
@@ -109,11 +168,10 @@ pub fn arm_with_controlled<'k>(
         return;
     }
     let kind = kind();
-    let client_controlled = client_controlled || &*kind == "minecraft:player";
     let mut replaced = [delta.x, delta.y, delta.z];
     let mut canceled = false;
     let reader = sunrise_client_render::api_context::LoopReader(context);
-    mod_api::dispatch_entity_move_for(
+    mod_api::dispatch_entity_move(
         &reader.context(),
         entity,
         &kind,
@@ -145,92 +203,6 @@ fn mod_move_deltas_use_an_inclusive_finite_bound_on_every_axis() {
             assert!(!valid_mod_move_delta(delta));
         }
     }
-}
-
-/// [`arm_with`] for a mover whose type name is already a borrowed `&str`.
-#[inline]
-pub fn arm(
-    gate: &mut MoveGate,
-    context: &LoopContext,
-    entity: u32,
-    kind: &str,
-    cause: MoverType,
-    delta: Vec3,
-) {
-    arm_with(gate, context, entity, || Cow::Borrowed(kind), cause, delta);
-}
-
-/// [`arm_with_controlled`] for a mover whose type name is already a borrowed `&str`.
-#[inline]
-pub fn arm_controlled(
-    gate: &mut MoveGate,
-    context: &LoopContext,
-    entity: u32,
-    kind: &str,
-    cause: MoverType,
-    delta: Vec3,
-    client_controlled: bool,
-) {
-    arm_with_controlled(
-        gate,
-        context,
-        entity,
-        || Cow::Borrowed(kind),
-        cause,
-        delta,
-        client_controlled,
-    );
-}
-
-/// [`arm_with_controlled`] for a fresh gate, in one line at a move site whose
-/// type name would cost a string to build.
-#[inline]
-pub fn armed_with_controlled<'k>(
-    context: &LoopContext,
-    entity: u32,
-    kind: impl FnOnce() -> Cow<'k, str>,
-    cause: MoverType,
-    delta: Vec3,
-    client_controlled: bool,
-) -> MoveGate {
-    let mut gate = MoveGate::new();
-    arm_with_controlled(
-        &mut gate,
-        context,
-        entity,
-        kind,
-        cause,
-        delta,
-        client_controlled,
-    );
-    gate
-}
-
-/// [`arm_with`] for a fresh gate, in one line at a move site whose type name
-/// would cost a string to build (a boat's, a ridden vehicle's).
-#[inline]
-pub fn armed_with<'k>(
-    context: &LoopContext,
-    entity: u32,
-    kind: impl FnOnce() -> Cow<'k, str>,
-    cause: MoverType,
-    delta: Vec3,
-) -> MoveGate {
-    let mut gate = MoveGate::new();
-    arm_with(&mut gate, context, entity, kind, cause, delta);
-    gate
-}
-
-/// [`arm`] for a fresh gate, in one line at a move site.
-#[inline]
-pub fn armed(
-    context: &LoopContext,
-    entity: u32,
-    kind: &str,
-    cause: MoverType,
-    delta: Vec3,
-) -> MoveGate {
-    armed_with(context, entity, || Cow::Borrowed(kind), cause, delta)
 }
 
 /// The collide entries: the move gate's own (#2414). The `clippy.toml` ban

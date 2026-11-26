@@ -119,6 +119,7 @@ impl ItemEntity {
                 "minecraft:item",
                 sunrise_world::entity_move::MoverType::SelfMovement,
                 wanted,
+                false,
             );
             let mut wanted = gate.delta();
             // Entity.move with noPhysics: straight through, the ground as it

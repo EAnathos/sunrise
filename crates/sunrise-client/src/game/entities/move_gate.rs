@@ -36,7 +36,7 @@ impl Game<'_> {
         let client_controlled = self.move_who_client_controlled(who);
         // The type name is built only if a listener asks for it (#2414: a
         // move nobody listens to costs one branch and no string).
-        sunrise_client::move_gate::armed_with_controlled(
+        sunrise_client::move_gate::armed_with(
             &self.loop_context,
             entity,
             || self.move_who_kind(who),

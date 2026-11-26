@@ -56,6 +56,7 @@ pub trait Hooks {
         out = "canceled",
         context = "loop",
         cancellable = true,
+        client_controlled_side_filter = true,
         output_validator = "crate::entity::types::refused_move_output",
         neoforge = "none (fork addition, #2308)",
         target = "sunrise_client_lib::move_gate::native_entity_move"

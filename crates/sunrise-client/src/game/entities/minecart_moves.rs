@@ -82,6 +82,7 @@ impl Game<'_> {
             c.kind.id(),
             sunrise_world::entity_move::MoverType::SelfMovement,
             delta,
+            false,
         );
         let mut delta = gate.delta();
         // Entity.move: a stuck multiplier scales this move and zeroes the velocity.

@@ -53,6 +53,7 @@ hidden data packs for operators."##]
         side = "both",
         contract = "listen",
         staged_surface = "packs",
+        filtered_subscribers = true,
         neoforge = "AddPackFindersEvent",
         version = 4
     )]

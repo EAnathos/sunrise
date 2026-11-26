@@ -1512,6 +1512,7 @@ impl Game<'_> {
             "minecraft:fishing_bobber",
             sunrise_world::entity_move::MoverType::SelfMovement,
             h.velocity,
+            false,
         );
         let wanted = gate.delta();
         if let Ok(moved) = sunrise_client::move_gate::scene_resolve(
@@ -2517,6 +2518,7 @@ impl Game<'_> {
             "minecraft:fishing_bobber",
             sunrise_world::entity_move::MoverType::SelfMovement,
             velocity,
+            false,
         );
         let wanted = gate.delta();
         if let Ok(moved) = sunrise_client::move_gate::scene_resolve(

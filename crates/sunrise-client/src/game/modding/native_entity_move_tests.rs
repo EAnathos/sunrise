@@ -71,6 +71,7 @@ fn armed_with(answer: Answer) -> (MoveGate, Heard) {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
     });
     (gate, std::mem::take(&mut *log.lock().unwrap()))
@@ -152,6 +153,7 @@ fn a_panicking_listener_keeps_the_requested_move_and_is_disabled() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         assert!(!gate.skipped());
         assert_eq!(gate.delta(), Vec3::new(1.0, 0.0, 0.0));
@@ -164,6 +166,7 @@ fn a_panicking_listener_keeps_the_requested_move_and_is_disabled() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(2.0, 0.0, 0.0),
+            false,
         );
         assert_eq!(gate.delta(), Vec3::new(2.0, 0.0, 0.0));
     });
@@ -203,6 +206,7 @@ fn a_panic_after_a_replacement_keeps_the_accepted_delta() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         assert!(!gate.skipped());
         assert_eq!(gate.delta(), Vec3::new(0.0, 0.0, 9.0));
@@ -224,6 +228,7 @@ fn without_listeners_the_move_stands() {
                 "minecraft:zombie",
                 MoverType::Piston,
                 Vec3::new(0.5, 0.0, 0.0),
+                false,
             );
         },
     );
@@ -275,6 +280,7 @@ fn a_poisoned_move_listener_keeps_its_other_hooks() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         assert_eq!(gate.delta(), Vec3::new(1.0, 0.0, 0.0));
         // The other hook of the same mod still runs, on the same session.
@@ -373,6 +379,7 @@ fn a_panic_elsewhere_does_not_poison_the_move_listener() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         assert_eq!(
             moves.lock().unwrap().len(),
@@ -415,6 +422,7 @@ fn client_context_fires_entity_move_with_client_side() {
             "minecraft:player",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            true,
         );
         assert_eq!(gate.delta(), Vec3::new(0.5, 0.0, 0.0));
     });
@@ -449,6 +457,7 @@ fn server_only_mod_hears_zombie_and_skips_player_and_driven_vehicle() {
             "minecraft:zombie",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         sunrise_client::move_gate::arm(
             &mut gate,
@@ -457,8 +466,9 @@ fn server_only_mod_hears_zombie_and_skips_player_and_driven_vehicle() {
             "minecraft:player",
             MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            true,
         );
-        sunrise_client::move_gate::arm_controlled(
+        sunrise_client::move_gate::arm(
             &mut gate,
             &context,
             3,

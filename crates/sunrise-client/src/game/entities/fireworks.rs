@@ -356,6 +356,7 @@ impl Rocket {
             "minecraft:firework_rocket",
             sunrise_world::entity_move::MoverType::SelfMovement,
             wanted,
+            false,
         );
         let wanted = gate.delta();
         let Ok(moved) =

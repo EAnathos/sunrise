@@ -2977,6 +2977,7 @@ impl Game<'_> {
                     d.velocity.y * step,
                     d.velocity.z * step,
                 ),
+                false,
             );
             if !gate.skipped() {
                 let moved = gate.delta();

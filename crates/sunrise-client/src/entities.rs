@@ -1190,6 +1190,7 @@ impl ExperienceOrb {
             "minecraft:experience_orb",
             sunrise_world::entity_move::MoverType::SelfMovement,
             wanted,
+            false,
         );
         let wanted = gate.delta();
         // Entity.collide: the world border's walls and the entities that
@@ -2519,6 +2520,7 @@ impl ArmorStand {
             "minecraft:armor_stand",
             sunrise_world::entity_move::MoverType::SelfMovement,
             wanted,
+            false,
         );
         let wanted = gate.delta();
         // Entity.collide: the world border's walls and the entities that
@@ -2570,8 +2572,14 @@ impl ArmorStand {
     ) {
         // The lid's `Entity.move(mover, delta)` goes through the
         // move gate (#2414); PR 1a records the movement unchanged.
-        let mut gate =
-            crate::move_gate::armed(context, self.id, "minecraft:armor_stand", mover, delta);
+        let mut gate = crate::move_gate::armed(
+            context,
+            self.id,
+            "minecraft:armor_stand",
+            mover,
+            delta,
+            false,
+        );
         let delta = gate.delta();
         let Ok(moved) = self.collide(&mut gate, &scene, delta, border, entities) else {
             return;

@@ -249,6 +249,7 @@ impl PrimedTnt {
             "minecraft:tnt",
             sunrise_world::entity_move::MoverType::SelfMovement,
             wanted,
+            false,
         );
         let mut wanted = gate.delta();
         if let Some(multiplier) = self.take_stuck() {

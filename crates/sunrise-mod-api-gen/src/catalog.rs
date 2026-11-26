@@ -236,6 +236,13 @@ pub struct Hook {
     /// A setter callback skips its own reentry. A fault quarantines that subscriber without
     /// aborting an enclosing action that called the setter.
     pub independent_listener: bool,
+    /// A movement hook of a body a client controls (a player, or a vehicle a player is driving):
+    /// its dispatch function takes a `client_controlled` flag and skips a `side = "server"` mod's
+    /// listener when it is set.
+    pub client_controlled_side_filter: bool,
+    /// The dispatch function has a `_for` form that takes an `allow` filter over the mod ids it
+    /// calls, beside the form that calls every subscriber.
+    pub filtered_subscribers: bool,
 }
 
 /// A drawing surface of the game's that drawing hooks get as a trait object (the catalog's
@@ -362,6 +369,10 @@ struct HookEntry {
     listener_transaction: Option<ListenerTransaction>,
     #[serde(default)]
     independent_listener: bool,
+    #[serde(default)]
+    client_controlled_side_filter: bool,
+    #[serde(default)]
+    filtered_subscribers: bool,
     inert: Option<String>,
     neoforge: Option<serde_json::Value>,
     fabric: Option<serde_json::Value>,
@@ -445,6 +456,29 @@ impl Hook {
                             .into(),
                 });
             }
+        }
+        if entry.client_controlled_side_filter
+            && (api.contract != Contract::Cancel
+                || scope.is_some()
+                || api.owner.is_some()
+                || api.part.is_some()
+                || entry.filtered_subscribers)
+        {
+            return Err(CatalogError::InvalidHook {
+                hook: name,
+                error: "client_controlled_side_filter requires a plain global cancel hook".into(),
+            });
+        }
+        if entry.filtered_subscribers
+            && (api.contract != Contract::Listen
+                || scope.is_some()
+                || api.owner.is_some()
+                || entry.independent_listener)
+        {
+            return Err(CatalogError::InvalidHook {
+                hook: name,
+                error: "filtered_subscribers requires a plain global listen hook".into(),
+            });
         }
         if matches!(
             (api.contract, &api.out),
@@ -620,6 +654,8 @@ impl Hook {
             event_per_listener: entry.event_per_listener,
             listener_transaction: entry.listener_transaction,
             independent_listener: entry.independent_listener,
+            client_controlled_side_filter: entry.client_controlled_side_filter,
+            filtered_subscribers: entry.filtered_subscribers,
         })
     }
 }
@@ -1008,6 +1044,8 @@ impl Hook {
             event_per_listener: false,
             listener_transaction: None,
             independent_listener: false,
+            client_controlled_side_filter: false,
+            filtered_subscribers: false,
         }
     }
 }

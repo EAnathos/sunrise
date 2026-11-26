@@ -54,7 +54,7 @@ impl Mob {
             return ControlFlow::Continue(());
         };
         let mut velocity = self.velocity;
-        if !crate::travel_gate::decide_controlled(
+        if !crate::travel_gate::decide(
             w.loop_context,
             self.id,
             &self.kind.id,

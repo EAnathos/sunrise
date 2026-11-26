@@ -2126,6 +2126,7 @@ impl MotionWorld<'_, '_, '_> {
             "minecraft:player",
             mover,
             movement,
+            true,
         );
         if gate.skipped() {
             return Ok(None);

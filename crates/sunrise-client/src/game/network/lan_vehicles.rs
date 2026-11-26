@@ -547,7 +547,7 @@ impl Game<'_> {
             // Unreachable: the vehicle was a boat or a mount, or it returned.
             (None, None) => std::borrow::Cow::Borrowed(""),
         };
-        let mut gate = sunrise_client::move_gate::armed_with_controlled(
+        let mut gate = sunrise_client::move_gate::armed_with(
             &self.loop_context,
             id,
             kind,

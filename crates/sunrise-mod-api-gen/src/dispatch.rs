@@ -1026,7 +1026,7 @@ pub(super) fn emit<'a>(
                 parameter("panicked", "&mut bool");
                 passed.push("panicked".to_owned());
             }
-            if name == "add_pack_finders" {
+            if hook.filtered_subscribers {
                 parameter("allow", "impl FnMut(&str) -> bool");
             }
             if entity_kind_param {
@@ -1045,7 +1045,7 @@ pub(super) fn emit<'a>(
                 .collect::<Vec<_>>()
                 .join(", ");
             let passed = passed.join(", ");
-            let dispatch_call = if name == "add_pack_finders" {
+            let dispatch_call = if hook.filtered_subscribers {
                 format!("mod_api::dispatch_{name}_for({passed}, allow);")
             } else {
                 format!("mod_api::dispatch_{name}({passed});")
@@ -1069,7 +1069,7 @@ pub(super) fn emit<'a>(
             if panic_signal {
                 forwarded.push("panicked".into());
             }
-            if name == "add_pack_finders" {
+            if hook.filtered_subscribers {
                 forwarded.push("|_| true".into());
             }
             fills.push(Fill {
@@ -1091,8 +1091,8 @@ pub(super) fn emit<'a>(
             && host
                 .as_ref()
                 .is_some_and(|(_, param)| param.ty == "LevelRandomSide");
-        let filtered_subscribers = name == "add_pack_finders";
-        let movement_side_filter = matches!(name, "entity_move" | "living_travel");
+        let filtered_subscribers = hook.filtered_subscribers;
+        let movement_side_filter = hook.client_controlled_side_filter;
         let allow_subscriber = fresh_name("allow", &mut used);
         let client_controlled = fresh_name("client_controlled", &mut used);
         let invoke_part = fresh_name("invoke_part", &mut used);
@@ -2036,22 +2036,8 @@ pub(super) fn emit<'a>(
                 "#[doc(hidden)] pub fn dispatch_{name}({dispatch_signature}, mut {invoke_part}: impl FnMut(&dyn {part_trait}, LevelRandomSide<'_>, &mut {event_type}{elided})) {{ {unpack}{early_return}\n{body} }}\n"
             ));
         } else if movement_side_filter {
-            let wrapper_params = dispatch_params
-                .iter()
-                .map(|param| param.trim().strip_prefix("mut ").unwrap_or(param.trim()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let args = dispatch_params
-                .iter()
-                .map(|param| {
-                    let binding = param.split_once(':').unwrap().0.trim();
-                    binding.strip_prefix("mut ").unwrap_or(binding)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
             dispatch.push_str(&format!(
-                "#[doc(hidden)] pub fn dispatch_{name}({wrapper_params}) {{ dispatch_{name}_for({args}, kind == \"minecraft:player\"); }}\n\
-                 #[doc(hidden)] pub fn dispatch_{name}_for({dispatch_signature}, {client_controlled}: bool) {{ {unpack}{early_return}\n{body} }}\n"
+                "#[doc(hidden)] pub fn dispatch_{name}({dispatch_signature}, {client_controlled}: bool) {{ {unpack}{early_return}\n{body} }}\n"
             ));
         } else if filtered_subscribers {
             let wrapper_params = dispatch_params

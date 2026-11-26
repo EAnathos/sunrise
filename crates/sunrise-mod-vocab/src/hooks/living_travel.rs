@@ -60,6 +60,7 @@ pub trait Hooks {
         out = "canceled",
         context = "loop",
         cancellable = true,
+        client_controlled_side_filter = true,
         version = 5,
         neoforge = "none (fork addition, #2308)",
         target = "sunrise_client_lib::travel_gate::native_living_travel"

@@ -64,6 +64,7 @@ fn dispatch(mut delta: [f64; 3]) -> ([f64; 3], bool) {
         MoveCause::SelfMovement,
         &mut delta,
         &mut canceled,
+        false,
     );
     (delta, canceled)
 }

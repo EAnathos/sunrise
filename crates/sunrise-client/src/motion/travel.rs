@@ -52,6 +52,7 @@ impl MotionWorld<'_, '_, '_> {
             },
             &mut input,
             &mut velocity,
+            true,
         ) {
             return Ok(());
         }

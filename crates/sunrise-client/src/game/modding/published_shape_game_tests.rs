@@ -217,6 +217,7 @@ fn collision_selection_and_support_read_the_published_shape() {
             "minecraft:zombie",
             sunrise_world::entity_move::MoverType::SelfMovement,
             fall,
+            false,
         );
         let moved = sunrise_client::move_gate::scene_resolve(
             &mut gate, &mut scene, falling, fall, 0.6, false,

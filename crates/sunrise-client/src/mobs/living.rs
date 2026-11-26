@@ -927,7 +927,7 @@ impl Mob {
         gate: &mut MoveGate,
         pause: bool,
     ) -> Option<MovePause> {
-        crate::move_gate::arm_controlled(
+        crate::move_gate::arm(
             gate,
             w.loop_context,
             self.id,

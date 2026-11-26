@@ -188,6 +188,7 @@ impl Hub {
             "minecraft:player",
             sunrise_world::entity_move::MoverType::Player,
             requested,
+            true,
         );
         let movement = gate.delta();
         // A listener's decision that is not the request (#2414, ruling 5): the

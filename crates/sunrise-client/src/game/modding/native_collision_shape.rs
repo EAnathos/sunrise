@@ -367,6 +367,7 @@ mod tests {
                     "minecraft:player",
                     sunrise_world::entity_move::MoverType::Player,
                     delta,
+                    true,
                 );
                 let player = CollisionContext::for_entity(
                     CollisionEntity {

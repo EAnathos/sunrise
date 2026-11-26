@@ -1075,7 +1075,7 @@ impl Game<'_> {
             border: Some((self.border.geometry(), [b.position.x, b.position.z])),
         };
         let movement = b.take_movement();
-        let mut gate = sunrise_client::move_gate::armed_with_controlled(
+        let mut gate = sunrise_client::move_gate::armed_with(
             &self.loop_context,
             b.id,
             || std::borrow::Cow::Owned(b.entity_type()),

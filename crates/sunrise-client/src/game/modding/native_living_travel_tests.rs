@@ -69,6 +69,7 @@ fn server_only_mod_hears_zombie_and_skips_player_and_driven_mount() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         ));
         assert!(sunrise_client::travel_gate::decide(
             &context,
@@ -77,8 +78,9 @@ fn server_only_mod_hears_zombie_and_skips_player_and_driven_mount() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            true,
         ));
-        assert!(sunrise_client::travel_gate::decide_controlled(
+        assert!(sunrise_client::travel_gate::decide(
             &context,
             3,
             "minecraft:horse",
@@ -140,6 +142,7 @@ fn decided_with(
             },
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(runs, "the travel always runs in these tests' answers");
     });
@@ -201,6 +204,7 @@ fn cancel_skips_the_invocation() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(!runs, "a cancelled travel does not run");
     });
@@ -260,6 +264,7 @@ fn cancellation_is_independent_of_non_finite_edits() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(!runs, "non-finite edits must not roll back cancellation");
         assert_eq!(
@@ -287,6 +292,7 @@ fn a_panicking_listener_keeps_the_resolved_travel_and_is_disabled() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(runs, "the travel carries on past the panic");
         assert_eq!(
@@ -302,6 +308,7 @@ fn a_panicking_listener_keeps_the_resolved_travel_and_is_disabled() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut Vec3::new(0.0, 0.0, 0.0),
+            false,
         );
         assert!(runs);
         assert_eq!(input, Vec3::new(2.0, 0.0, 0.0));
@@ -346,6 +353,7 @@ fn a_panic_after_a_replacement_keeps_the_accepted_values() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(runs);
         assert_eq!(
@@ -391,6 +399,7 @@ fn a_client_side_travel_asks_the_listeners_and_applies_their_edits() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            true,
         )
     });
     assert!(
@@ -421,6 +430,7 @@ fn without_listeners_the_mode_is_never_built() {
                 },
                 &mut input,
                 &mut velocity,
+                false,
             );
             assert!(runs);
         },
@@ -475,6 +485,7 @@ fn a_poisoned_travel_listener_keeps_its_move_hook() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(runs);
         // The other hook of the same mod still runs, on the same session.
@@ -486,6 +497,7 @@ fn a_poisoned_travel_listener_keeps_its_move_hook() {
             "minecraft:zombie",
             sunrise_world::entity_move::MoverType::SelfMovement,
             Vec3::new(1.0, 0.0, 0.0),
+            false,
         );
         assert_eq!(*moves.lock().unwrap(), 1, "the move hook still runs");
     });
@@ -546,6 +558,7 @@ fn sequential_edits_stand_and_receive_cancelled_can_clear_cancellation() {
             || sunrise_world::travel::TravelMode::Air,
             &mut input,
             &mut velocity,
+            false,
         );
         assert!(runs, "clearing cancellation lets the travel branch run");
         assert_eq!(

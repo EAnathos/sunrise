@@ -396,6 +396,7 @@ mod collision_parts_bench {
                     "minecraft:player",
                     sunrise_world::entity_move::MoverType::Player,
                     delta,
+                    true,
                 );
                 let moved =
                     crate::move_gate::scene_resolve(&mut gate, &mut scene, body, delta, 0.6, true)
