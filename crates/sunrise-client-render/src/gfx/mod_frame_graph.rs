@@ -14,8 +14,8 @@ use super::mod_render_targets::{
 use super::world_primitives::WorldPrimitives;
 use mod_api::{
     FrameGraphError, FramePassDescriptor, FramePassId, FramePassRef, FrameTarget, OffscreenPass,
-    OitStage, RenderLevelStage, RenderTargetDepth, RenderTargetDescriptor, RenderTargetFormat,
-    TransientTargetId,
+    OitStage, RenderLevelStage, RenderTargetDepth, RenderTargetDescriptor, RenderTargetError,
+    RenderTargetFormat, TransientTargetId,
 };
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, VecDeque};
@@ -44,6 +44,8 @@ pub struct RecordedFramePass {
     pub label: String,
     /// The render target the pass draws into; `None` for a compute node.
     pub target: Option<FrameTarget>,
+    /// The mip level of `target` the pass renders into.
+    pub mip_level: u32,
     pub clear_color: Vec<Option<[f32; 4]>>,
     pub clear_depth: Option<f32>,
     pub clear_stencil: Option<u32>,
@@ -70,6 +72,7 @@ impl RecordedFramePass {
         Self {
             label: desc.label,
             target: Some(desc.target),
+            mip_level: desc.mip_level,
             clear_color: desc.clear_color,
             clear_depth: desc.clear_depth,
             clear_stencil: desc.clear_stencil,
@@ -98,6 +101,7 @@ impl RecordedFramePass {
         Self {
             label: desc.label,
             target: None,
+            mip_level: 0,
             clear_color: Vec::new(),
             clear_depth: None,
             clear_stencil: None,
@@ -174,8 +178,13 @@ impl RecordedFrameGraph {
         match desc.target {
             None | Some(FrameTarget::Mod(_)) => {}
             Some(FrameTarget::Transient(id)) => {
-                if self.transient_desc(id).is_none() {
+                let Some(transient) = self.transient_desc(id) else {
                     return Err(FrameGraphError::UnknownTransientTarget(id));
+                };
+                if desc.mip_level >= transient.mip_levels {
+                    return Err(FrameGraphError::InvalidTarget(
+                        RenderTargetError::InvalidMipLevels,
+                    ));
                 }
             }
             Some(other) => return Err(FrameGraphError::UnsupportedTarget(other)),
@@ -240,6 +249,7 @@ impl RecordedFrameGraph {
 struct PassGraphSpec<'a> {
     label: &'a str,
     target: Option<FrameTarget>,
+    mip_level: u32,
     reads: &'a [FrameTarget],
     writes: &'a [FrameTarget],
     after: &'a [FramePassRef],
@@ -252,6 +262,7 @@ impl<'a> PassGraphSpec<'a> {
         Self {
             label: &p.label,
             target: p.target,
+            mip_level: p.mip_level,
             reads: &p.reads,
             writes: &p.writes,
             after: &p.after,
@@ -264,6 +275,7 @@ impl<'a> PassGraphSpec<'a> {
         Self {
             label: &d.label,
             target: None,
+            mip_level: 0,
             reads: &d.reads,
             writes: &d.writes,
             after: &d.after,
@@ -276,6 +288,7 @@ impl<'a> PassGraphSpec<'a> {
         Self {
             label: &d.label,
             target: Some(d.target),
+            mip_level: d.mip_level,
             reads: &d.reads,
             writes: &d.writes,
             after: &d.after,
@@ -865,9 +878,9 @@ impl FrameGraphRunner {
                 );
             }
             let resolved_target = match pass.target {
-                Some(FrameTarget::Mod(rt)) => {
-                    mod_render_targets.resolve_target(pass.owner, rt, 0).ok()
-                }
+                Some(FrameTarget::Mod(rt)) => mod_render_targets
+                    .resolve_target(pass.owner, rt, pass.mip_level)
+                    .ok(),
                 Some(FrameTarget::Transient(id)) => {
                     self.active_transients.get(&id).map(|t| t.as_resolved())
                 }
@@ -877,7 +890,7 @@ impl FrameGraphRunner {
             if let Some(target) = resolved_target {
                 let resolved_draws =
                     resolve_pass_transient_bindings(&pass.draws, &self.active_transients);
-                let mut offscreen = OffscreenPass::new(target.handle);
+                let mut offscreen = OffscreenPass::new(target.handle).mip_level(pass.mip_level);
                 offscreen.clear_color = pass.clear_color.clone();
                 offscreen.clear_depth = pass.clear_depth;
                 offscreen.clear_stencil = pass.clear_stencil;
@@ -1204,6 +1217,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_keeps_its_mip_level_and_a_transient_target_has_only_level_zero() {
+        let mut graph = RecordedFrameGraph::default();
+        let tmp = graph.add_transient(rgba8_desc([8, 8]));
+        let out = rt(1, 0);
+
+        let pass = FramePassDescriptor::offscreen("mip", OffscreenPass::new(out).mip_level(1));
+        assert_eq!(pass.mip_level, 1);
+        assert_eq!(RecordedFramePass::from_descriptor(pass, None).mip_level, 1);
+
+        let transient_level_one =
+            FramePassDescriptor::new("tmp", FrameTarget::Transient(tmp)).mip_level(1);
+        assert_eq!(
+            graph.validate_new_pass(&transient_level_one, false),
+            Err(FrameGraphError::InvalidTarget(
+                RenderTargetError::InvalidMipLevels
+            ))
+        );
+        let transient_level_zero = FramePassDescriptor::new("tmp", FrameTarget::Transient(tmp));
+        assert_eq!(
+            graph.validate_new_pass(&transient_level_zero, false),
+            Ok(())
+        );
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn gpu_frame_graph_runs_two_pass_transient_chain_culls_unused_and_rejects_cycle() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -1452,6 +1490,183 @@ mod tests {
         assert!(
             px[0] > 240 && px[1] < 15 && px[2] < 15,
             "expected red pixel from Pass A -> transient -> Pass B, got {px:?}"
+        );
+    }
+    #[test]
+    #[ignore = "daily"]
+    fn gpu_frame_graph_pass_renders_into_the_requested_mip_level() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+
+        use crate::mod_pipelines::Pipelines;
+        use mod_api::{
+            Identifier, MeshDraw, PipelineBlend, RenderPipeline, VertexAttributeFormat,
+            VertexFormat, VertexStepMode, WorldDepth,
+        };
+
+        let write_id = Identifier::parse("test:fg_mip_red").unwrap();
+        let write_vsh = "\
+            #version 330\n\
+            in vec3 Pos;\n\
+            void main() { gl_Position = vec4(Pos, 1.0); }\n";
+        let write_fsh = "\
+            #version 330\n\
+            out vec4 fragColor;\n\
+            void main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+        let write_fmt = VertexFormat::builder(VertexStepMode::Vertex)
+            .attribute("Pos", VertexAttributeFormat::Float32x3)
+            .build()
+            .unwrap();
+        let p_write = RenderPipeline::new(
+            write_id.clone(),
+            write_id,
+            PipelineBlend::Opaque,
+            WorldDepth::ThroughWalls,
+        )
+        .vertex_binding(0, write_fmt);
+        let set = Pipelines::build(&[p_write], 1, |path| {
+            if path.contains("fg_mip_red") && path.ends_with(".vsh") {
+                Ok(Some(write_vsh.to_owned()))
+            } else if path.contains("fg_mip_red") && path.ends_with(".fsh") {
+                Ok(Some(write_fsh.to_owned()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("translate frame graph mip test pipeline");
+
+        let mut targets = ModRenderTargets::default();
+        let two_levels = RenderTargetDescriptor::new([8, 8])
+            .color_target(RenderTargetFormat::Rgba8Unorm)
+            .mip_levels(2);
+        let out_rt = targets
+            .create(&device, Some("test_mod"), &two_levels)
+            .expect("create two-level render target");
+        let mut transient_pool = TransientTargetPool::default();
+
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut primitives = WorldPrimitives::new(&device, (format, false));
+        primitives
+            .pipelines
+            .build(&device, &set, None)
+            .expect("build frame graph mip test pipeline");
+
+        let quad_pos: [[f32; 3]; 4] = [
+            [-1.0, -1.0, 0.5],
+            [1.0, -1.0, 0.5],
+            [1.0, 1.0, 0.5],
+            [-1.0, 1.0, 0.5],
+        ];
+        let quad_pos_bytes: &[u8] = bytemuck::cast_slice(&quad_pos);
+
+        let mut recorded = RecordedFrameGraph::default();
+        // Pass A clears level 0 to blue and draws nothing.
+        let level_zero = FramePassDescriptor::new("clear_level_0", FrameTarget::Mod(out_rt))
+            .clear_color_0([0.0, 0.0, 1.0, 1.0]);
+        recorded
+            .validate_new_pass(&level_zero, false)
+            .expect("valid level 0 pass");
+        let id_a = recorded.push_pass(RecordedFramePass::from_descriptor(
+            level_zero,
+            Some("test_mod"),
+        ));
+        // Pass B clears level 1 to black and draws a red full-screen quad into it.
+        let level_one = FramePassDescriptor::offscreen(
+            "draw_level_1",
+            OffscreenPass::new(out_rt)
+                .mip_level(1)
+                .clear_color_0([0.0, 0.0, 0.0, 1.0]),
+        )
+        .after_pass(id_a);
+        recorded
+            .validate_new_pass(&level_one, false)
+            .expect("valid level 1 pass");
+        let mut pass_b = RecordedFramePass::from_descriptor(level_one, Some("test_mod"));
+        pass_b.transient_vertices.extend_from_slice(quad_pos_bytes);
+        pass_b.draws.push(PipelineDraw {
+            slot: 0,
+            stage: 0,
+            modifier_stack: 0,
+            draw: MeshDraw::vertices(0..4),
+            source: super::super::mod_pipelines::PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, 0..quad_pos_bytes.len() as u64)],
+                index_range: None,
+            },
+            bindings: None,
+        });
+        recorded.push_pass(pass_b);
+
+        let mut warned = std::collections::HashSet::new();
+        let mut runner =
+            FrameGraphRunner::prepare(recorded, false, &mut warned).expect("compiled graph");
+        let mut enc = device.create_command_encoder(&Default::default());
+        runner.execute_slot(
+            FrameGraphSlot::BeforeWorld,
+            &device,
+            &queue,
+            &mut enc,
+            &mut primitives,
+            &targets,
+            &mut transient_pool,
+        );
+        runner.finish(&mut transient_pool);
+
+        // One texel from the middle of each level.
+        let out_tex = targets.color_texture(out_rt, 0).expect("output texture");
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fg mip test readback"),
+            size: 512,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        for (mip, centre) in [(0u32, 4u32), (1, 2)] {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: out_tex,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d {
+                        x: centre,
+                        y: centre,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 256 * u64::from(mip),
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        queue.submit([enc.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+        let data = data.unwrap();
+        let level_0 = &data[0..4];
+        let level_1 = &data[256..260];
+        assert!(
+            level_0[0] < 15 && level_0[1] < 15 && level_0[2] > 240,
+            "level 0 must keep the blue clear, got {level_0:?}"
+        );
+        assert!(
+            level_1[0] > 240 && level_1[1] < 15 && level_1[2] < 15,
+            "level 1 must hold the red draw, got {level_1:?}"
         );
     }
 }

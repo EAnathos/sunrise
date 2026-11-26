@@ -129,6 +129,12 @@ pub struct FramePassDescriptor {
     pub label: String,
     /// Render target this pass draws into ([`FrameTarget::Mod`] or [`FrameTarget::Transient`]).
     pub target: FrameTarget,
+    /// The mip level of `target`'s attachments the pass renders into, at that level's size
+    /// (`GpuTextureView.getWidth(mipLevel)`); default 0. Must be below the target's
+    /// [`crate::RenderTargetDescriptor::mip_levels`]; a transient target has one level. A level
+    /// the target lacks is refused with [`FrameGraphError::InvalidTarget`] carrying
+    /// [`RenderTargetError::InvalidMipLevels`].
+    pub mip_level: u32,
     /// Per-attachment colour clear values (`None` = `LoadOp::Load` preserving existing contents;
     /// `Some([r, g, b, a])` = `LoadOp::Clear`). Missing trailing entries default to `Load`.
     pub clear_color: Vec<Option<[f32; 4]>>,
@@ -161,6 +167,7 @@ impl FramePassDescriptor {
         Self {
             label: label.into(),
             target,
+            mip_level: 0,
             clear_color: Vec::new(),
             clear_depth: None,
             clear_stencil: None,
@@ -180,6 +187,7 @@ impl FramePassDescriptor {
         Self {
             label: label.into(),
             target: FrameTarget::Mod(pass.target),
+            mip_level: pass.mip_level,
             clear_color: pass.clear_color,
             clear_depth: pass.clear_depth,
             clear_stencil: pass.clear_stencil,
@@ -191,6 +199,12 @@ impl FramePassDescriptor {
             before: Vec::new(),
             disable_culling: false,
         }
+    }
+
+    /// Render into mip level `mip_level` of the target (default 0).
+    pub fn mip_level(mut self, mip_level: u32) -> Self {
+        self.mip_level = mip_level;
+        self
     }
 
     /// Set per-attachment colour clear operations.
@@ -389,6 +403,7 @@ mod tests {
         let desc = FramePassDescriptor::offscreen(
             "far_composite",
             OffscreenPass::new(rt)
+                .mip_level(2)
                 .clear_color_0([0.0, 0.0, 0.0, 1.0])
                 .clear_depth(0.0),
         )
@@ -400,6 +415,7 @@ mod tests {
 
         assert_eq!(desc.label, "far_composite");
         assert_eq!(desc.target, FrameTarget::Mod(rt));
+        assert_eq!(desc.mip_level, 2);
         assert_eq!(desc.clear_color, vec![Some([0.0, 0.0, 0.0, 1.0])]);
         assert_eq!(desc.clear_depth, Some(0.0));
         assert_eq!(desc.reads, vec![FrameTarget::MainDepth]);

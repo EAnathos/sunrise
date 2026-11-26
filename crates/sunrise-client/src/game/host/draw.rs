@@ -1030,10 +1030,10 @@ impl FrameGraphContext for GameFrameGraphContext<'_, '_> {
             return Err(FrameGraphError::Unavailable);
         };
         let owner = mod_api::content::crash::current_native_mod();
-        // Validate imported mod render target ownership/liveness up front.
+        // Validate imported mod render target ownership, liveness and mip level up front.
         if let FrameTarget::Mod(rt) = desc.target {
             renderer
-                .render_target_size(owner, rt)
+                .resolve_mod_render_target(owner, rt, desc.mip_level)
                 .map_err(FrameGraphError::InvalidTarget)?;
         }
         for &t in desc.reads.iter().chain(desc.writes.iter()) {

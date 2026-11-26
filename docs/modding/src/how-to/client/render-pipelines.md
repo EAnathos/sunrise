@@ -289,6 +289,11 @@ conflicting draws of one pass are skipped with one warning per target. Sample le
 of a different pass than the one that writes level `k + 1`, or sample only levels the pass does not
 write.
 
+A frame-graph pass draws into one level of a mod target: `FramePassDescriptor::offscreen(label,
+OffscreenPass::new(target).mip_level(k))` or `FramePassDescriptor::new(label,
+FrameTarget::Mod(target)).mip_level(k)` renders at that level's size, and `add_pass` refuses a level
+the target lacks with `FrameGraphError::InvalidTarget(RenderTargetError::InvalidMipLevels)`.
+
 For a shader that writes a level directly (a depth pyramid, a blur chain), create the target with
 `.storage(StorageImageAccess::WriteOnly)`, declare the image in the layout with
 `BindEntry::new("Next", BindingKind::StorageImage { access: StorageImageAccess::WriteOnly })`, write

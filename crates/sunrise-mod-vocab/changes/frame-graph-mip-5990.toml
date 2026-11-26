@@ -1,0 +1,5 @@
+ids = [
+    "type:FramePassDescriptor",
+]
+why = "FramePassDescriptor gains mip_level (default 0) and a mip_level builder, and FramePassDescriptor::offscreen keeps OffscreenPass::mip_level instead of dropping it. A frame-graph pass into a mod render target now renders at that mip level and its size (GpuTextureView.getWidth(mipLevel)) rather than always level 0; add_pass refuses a level the target lacks, and a transient target's level other than 0, with FrameGraphError::InvalidTarget(RenderTargetError::InvalidMipLevels)."
+migrate = "Additive. A pass built from OffscreenPass::new(target).mip_level(k), or FramePassDescriptor::new(label, FrameTarget::Mod(target)).mip_level(k), draws into level k; passes that never set a level still draw into level 0. A mod that builds a FramePassDescriptor with a full struct literal must add mip_level, but the type is non_exhaustive, so none outside the game can."
