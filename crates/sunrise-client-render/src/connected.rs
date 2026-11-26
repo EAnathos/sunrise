@@ -180,7 +180,7 @@ pub struct ConnectedTextures {
     /// By block state: the highest point of its collision shape, for the rules that join by
     /// height ([`Self::set_heights`]); an empty shape has none.
     heights: Vec<f64>,
-    /// True if any loaded rule has `connect_group: true`. Cached at build time so the mesher
+    /// True if any rule has `connect_group: true` or `"required"`. Cached so the mesher
     /// skips group-map checks completely when no rule uses connection groups.
     has_group_rules: bool,
     /// The masks of the `Connect::Entries` rules, with the tags as the rules loaded them.
