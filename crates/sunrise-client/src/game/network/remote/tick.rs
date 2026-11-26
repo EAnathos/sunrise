@@ -740,24 +740,18 @@ impl Game<'_> {
                 .next_float()
         };
         if running {
-            // One loop for both: each orb's turn is `tick_remote_orb`, bracketed by its Pre and
-            // Post only while a mod listens.
-            let mut i = 0;
-            while i < self.orbs.len() {
-                let id = self.orbs[i].id;
-                if told {
+            if !told {
+                self.tick_remote_orbs(None, &followed, &mut next_float);
+            } else {
+                let mut i = 0;
+                while i < self.orbs.len() {
+                    let id = self.orbs[i].id;
                     visited.insert(id);
                     if !self.client_tick_pre_one(&mut round, id, "minecraft:experience_orb") {
                         i += 1;
                         continue;
                     }
-                }
-                if self.tick_remote_orb(i, &followed, &mut next_float) {
-                    i += 1;
-                } else {
-                    self.orbs.remove(i);
-                }
-                if told {
+                    self.tick_remote_orbs(Some(&mut i), &followed, &mut next_float);
                     self.native_tick_post_one(&round, id, "minecraft:experience_orb");
                 }
             }
@@ -968,86 +962,97 @@ impl Game<'_> {
             .move_id(id, a.position.components());
     }
 
-    /// `ExperienceOrb.tick` on a client for the orb at `orbs[i]`, the one body of every orb's
-    /// turn (told or not): whether it stays.
-    fn tick_remote_orb(
+    /// `ExperienceOrb.tick` on the client. Without a cursor, compact the resident list in
+    /// one pass. With a cursor, finish this row's retirement before Post and advance only
+    /// if the row survived.
+    fn tick_remote_orbs(
         &mut self,
-        i: usize,
+        cursor: Option<&mut usize>,
         followed: &[([f64; 3], [f64; 3])],
         next_float: &mut dyn FnMut() -> f32,
-    ) -> bool {
+    ) {
         let (world, facts, collision) = (&self.world, self.res.facts(), self.collision);
         let border = Some(self.border.geometry());
         let sections = self.client_pick.sections.get_mut();
-        let o = &mut self.orbs[i];
-        let distance = |feet: &[f64; 3]| -> f64 {
-            (feet[0] - o.position.x).powi(2)
-                + (feet[1] - o.position.y).powi(2)
-                + (feet[2] - o.position.z).powi(2)
-        };
-        let target = followed
-            .iter()
-            .filter(|(feet, _)| distance(feet) < 64.0)
-            .min_by(|a, b| distance(&a.0).total_cmp(&distance(&b.0)))
-            .map(|(_, target)| *target);
-        // Entity.commonTick: setOldPosAndRot, then
-        // LinearInterpolationHandler.doInterpolate moves 1/remaining of
-        // the way to the server's position, so the frame draws the step
-        // from the old position.
-        let old = o.position;
-        if let Some(l) = self
-            .remote
-            .as_mut()
-            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-            .filter(|l| l.steps > 0)
-        {
-            let alpha = 1.0 / f64::from(l.steps);
-            o.position = Vec3::new(
-                o.position.x + (l.target[0] - o.position.x) * alpha,
-                o.position.y + (l.target[1] - o.position.y) * alpha,
-                o.position.z + (l.target[2] - o.position.z) * alpha,
+        let tick = |o: &mut ExperienceOrb| {
+            let distance = |feet: &[f64; 3]| -> f64 {
+                (feet[0] - o.position.x).powi(2)
+                    + (feet[1] - o.position.y).powi(2)
+                    + (feet[2] - o.position.z).powi(2)
+            };
+            let target = followed
+                .iter()
+                .filter(|(feet, _)| distance(feet) < 64.0)
+                .min_by(|a, b| distance(&a.0).total_cmp(&distance(&b.0)))
+                .map(|(_, target)| *target);
+            // Entity.commonTick: setOldPosAndRot, then
+            // LinearInterpolationHandler.doInterpolate moves 1/remaining of
+            // the way to the server's position, so the frame draws the step
+            // from the old position.
+            let old = o.position;
+            if let Some(l) = self
+                .remote
+                .as_mut()
+                .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+                .filter(|l| l.steps > 0)
+            {
+                let alpha = 1.0 / f64::from(l.steps);
+                o.position = Vec3::new(
+                    o.position.x + (l.target[0] - o.position.x) * alpha,
+                    o.position.y + (l.target[1] - o.position.y) * alpha,
+                    o.position.z + (l.target[2] - o.position.z) * alpha,
+                );
+                l.steps -= 1;
+                sections.move_id(o.id, o.position.components());
+            }
+            let before = o.position;
+            let side = game_side!(self);
+            let kept = o.tick(
+                world,
+                facts,
+                collision,
+                target,
+                false,
+                next_float,
+                border,
+                &self.res.motion().fluids,
+                &self.loop_context,
+                Some(&self.res.motion().blocks),
+                &side,
+                &mut |_, _| {},
             );
-            l.steps -= 1;
-            sections.move_id(o.id, o.position.components());
-        }
-        let before = o.position;
-        let side = game_side!(self);
-        let kept = o.tick(
-            world,
-            facts,
-            collision,
-            target,
-            false,
-            next_float,
-            border,
-            &self.res.motion().fluids,
-            &self.loop_context,
-            Some(&self.res.motion().blocks),
-            &side,
-            &mut |_, _| {},
-        );
-        // `tick` set `previous` to the stepped position: keep the
-        // pre-step one, as `xo` is in vanilla.
-        o.previous = old;
-        // AbstractInterpolationHandler.applyPredictedMovement: the orb's
-        // own move carries the target along (vanilla also checks the
-        // moved target for collisions; that check is left out here).
-        if let Some(l) = self
-            .remote
-            .as_mut()
-            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-            .filter(|l| l.steps > 0)
-        {
-            l.target[0] += o.position.x - before.x;
-            l.target[1] += o.position.y - before.y;
-            l.target[2] += o.position.z - before.z;
-        }
-        if kept {
-            sections.move_id(o.id, o.position.components());
+            // `tick` set `previous` to the stepped position: keep the
+            // pre-step one, as `xo` is in vanilla.
+            o.previous = old;
+            // AbstractInterpolationHandler.applyPredictedMovement: the orb's
+            // own move carries the target along (vanilla also checks the
+            // moved target for collisions; that check is left out here).
+            if let Some(l) = self
+                .remote
+                .as_mut()
+                .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+                .filter(|l| l.steps > 0)
+            {
+                l.target[0] += o.position.x - before.x;
+                l.target[1] += o.position.y - before.y;
+                l.target[2] += o.position.z - before.z;
+            }
+            if kept {
+                sections.move_id(o.id, o.position.components());
+            } else {
+                sections.remove(o.id);
+            }
+            kept
+        };
+        if let Some(i) = cursor {
+            if self.orbs.update(*i, tick) {
+                *i += 1;
+            } else {
+                self.orbs.remove(*i);
+            }
         } else {
-            sections.remove(o.id);
+            self.orbs.retain_mut(tick);
         }
-        kept
     }
 
     /// Fires `entity_tick_pre` / `.post` (and counts `Entity.commonTick`) for any ticking

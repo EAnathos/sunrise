@@ -586,22 +586,18 @@ impl Game<'_> {
         // fuse down (the swell and flash follow it) between the server's
         // updates (every 10 ticks), and a client discards it when the fuse
         // runs out; only the server explodes it.
-        let mut i = 0;
-        while i < self.tnts.len() {
-            let id = self.tnts[i].id;
-            if told {
+        if !told {
+            self.tick_remote_tnts(None);
+        } else {
+            let mut i = 0;
+            while i < self.tnts.len() {
+                let id = self.tnts[i].id;
                 visited.insert(id);
                 if !self.client_tick_pre_one(round, id, "minecraft:tnt") {
                     i += 1;
                     continue;
                 }
-            }
-            if self.tick_remote_tnt(i) {
-                i += 1;
-            } else {
-                self.tnts.remove(i);
-            }
-            if told {
+                self.tick_remote_tnts(Some(&mut i));
                 self.native_tick_post_one(round, id, "minecraft:tnt");
             }
         }
@@ -766,10 +762,10 @@ impl Game<'_> {
         self.tick_remote_clouds_with(round, visited);
     }
 
-    /// `PrimedTnt.tick` on a client for the TNT at `tnts[i]`, the one body of every TNT's turn:
-    /// it falls, bounces and burns its fuse down, and a client discards it when the fuse runs
-    /// out (the caller removes it); only the server explodes it. Whether it stays.
-    fn tick_remote_tnt(&mut self, i: usize) -> bool {
+    /// `PrimedTnt.tick` on the client. Without a cursor, compact the resident list in
+    /// one pass. With a cursor, finish this row's retirement before Post and advance only
+    /// if the row survived.
+    fn tick_remote_tnts(&mut self, cursor: Option<&mut usize>) {
         let (world, collision, assets, facts, fluids, border, blocks) = (
             &self.world,
             self.collision,
@@ -781,38 +777,45 @@ impl Game<'_> {
         );
         let side = game_side!(self);
         let sections = self.client_pick.sections.get_mut();
-        let t = &mut self.tnts[i];
-        // A fluid lookup that fails leaves it where its move put it.
-        let _ = t.tick_among(
-            world,
-            collision,
-            assets,
-            facts,
-            fluids,
-            &self.loop_context,
-            border,
-            blocks,
-            Some(&side),
-            &[],
-        );
-        let kept = t.fuse > 0;
-        let at = t.position;
-        if kept {
-            sections.move_id(t.id, t.position.components());
-        } else {
-            sections.remove(t.id);
-        }
-        // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
-        // particle at (x, y + 0.5, z). The server's Level.addParticle never
-        // reaches this window.
-        if kept {
-            self.particles.add(
-                &ParticleOptions::simple(ParticleType::Smoke),
-                [at.x, at.y + 0.5, at.z],
-                [0.0; 3],
+        let tick = |t: &mut super::tnt::PrimedTnt| {
+            // A fluid lookup that fails leaves it where its move put it.
+            let _ = t.tick_among(
+                world,
+                collision,
+                assets,
+                facts,
+                fluids,
+                &self.loop_context,
+                border,
+                blocks,
+                Some(&side),
+                &[],
             );
+            let kept = t.fuse > 0;
+            if kept {
+                let at = t.position;
+                sections.move_id(t.id, at.components());
+                // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
+                // particle after the fluid update. The server's particle never reaches here.
+                self.particles.add(
+                    &ParticleOptions::simple(ParticleType::Smoke),
+                    [at.x, at.y + 0.5, at.z],
+                    [0.0; 3],
+                );
+            } else {
+                sections.remove(t.id);
+            }
+            kept
+        };
+        if let Some(i) = cursor {
+            if self.tnts.update(*i, tick) {
+                *i += 1;
+            } else {
+                self.tnts.remove(*i);
+            }
+        } else {
+            self.tnts.retain_mut(tick);
         }
-        kept
     }
 
     /// One falling block's client tick, the body of both loops: motion and drag; only the
