@@ -15,7 +15,6 @@ use sunrise_client::{
     assets::Assets,
     blocks::BlockFacts,
     crafting::{Recipe, Recipes},
-    enchant::Enchantments,
     items::{ItemStack, Items},
     mod_content::{self, ContentMod},
     stations::StationRecipes,
@@ -118,7 +117,6 @@ fn main() -> Result<()> {
     let recipes = Recipes::load(&root, &items, &PackOverlay::NONE, &server_load())
         .map_err(step("recipes"))?;
     let stations = StationRecipes::load(&root, &items, &PackOverlay::NONE, &server_load())?;
-    let enchantments = Enchantments::load(&root, &defaults)?;
     let collisions =
         sunrise_client::collisions::load(&root, registry).map_err(step("collisions"))?;
     let loaded = began.elapsed().as_secs_f64() - built;
@@ -241,7 +239,7 @@ fn main() -> Result<()> {
             name.clone(),
             match items.items.get(name.as_str()) {
                 Some(i) => {
-                    let props = enchantments.props(name);
+                    let props = items.enchantments.props(name);
                     let repairable: Vec<String> = props
                         .into_iter()
                         .flat_map(|p| &p.repairable)
