@@ -52,6 +52,14 @@ pub enum RegistrationError {
         id: Identifier,
     },
     InvalidPackBinding(String),
+    ConflictingPackUniformMapping {
+        owner: String,
+        name: String,
+        earlier: Identifier,
+        earlier_mapping: Option<String>,
+        pipeline: Identifier,
+        mapping: Option<String>,
+    },
     InvalidShaderDefine(String),
     InvalidPipelineState(String),
     InvalidVertexFormat(String),
@@ -110,6 +118,17 @@ impl std::fmt::Display for RegistrationError {
                 "mod {owner}: pipeline {id} collides with earlier registration from mod {earlier}"
             ),
             Self::InvalidPackBinding(reason) => f.write_str(reason),
+            Self::ConflictingPackUniformMapping {
+                owner,
+                name,
+                earlier,
+                earlier_mapping,
+                pipeline,
+                mapping,
+            } => write!(
+                f,
+                "mod {owner}: conflicting pack uniform mapping for {name:?}: pipeline {earlier} maps it to {earlier_mapping:?}, but pipeline {pipeline} maps it to {mapping:?}"
+            ),
             Self::InvalidShaderDefine(reason) => f.write_str(reason),
             Self::InvalidPipelineState(reason) => f.write_str(reason),
             Self::InvalidVertexFormat(reason) => f.write_str(reason),
@@ -228,7 +247,7 @@ pub fn register(
             )));
         }
     }
-    validate_pack_bindings(&pipelines).map_err(RegistrationError::InvalidPackBinding)?;
+    validate_pack_bindings(&pipelines)?;
     REGISTERED
         .set(pipelines)
         .map_err(|_| RegistrationError::AlreadyPublished)
@@ -283,15 +302,19 @@ fn reserved_pack_identifier(name: &str) -> Option<&'static str> {
 
 /// Validate GLSL syntax, reserved Iris/OptiFine names, and cross-mod uniqueness across every
 /// registered `RenderPipeline::pack_binding`. Multiple pipelines owned by the same mod may
-/// share one `PackDepthTarget.id` (with identical samplers), compatible defines, and typed
-/// uniforms; cross-mod collisions and GLSL uniform/sampler namespace collisions fail startup
-/// naming the offending mod(s) and identifier.
-fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
+/// share one `PackDepthTarget.id` (with identical samplers), compatible defines, and identical
+/// typed uniform declarations. Each current name has one previous-frame mapping (possibly none),
+/// and each previous-frame name maps back to one current name. Cross-mod and GLSL uniform/sampler
+/// namespace collisions fail startup naming the offending mod(s) and identifier.
+fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), RegistrationError> {
+    use RegistrationError::InvalidPackBinding;
+
     let mut depth_targets: BTreeMap<&Identifier, (&str, &mod_api::PackDepthTarget)> =
         BTreeMap::new();
     let mut samplers: BTreeMap<&str, (&str, &Identifier)> = BTreeMap::new();
-    // Value uniforms keyed by GLSL name: `(owner, ty, is_previous)`.
-    let mut uniforms: BTreeMap<&str, (&str, mod_api::PackUniformType, bool)> = BTreeMap::new();
+    // Both current and previous names point to the declaration that first claimed them.
+    let mut uniforms: BTreeMap<&str, (&RenderPipeline, &mod_api::PackUniformDecl, bool)> =
+        BTreeMap::new();
     let mut defines: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
 
     for pipeline in pipelines {
@@ -300,10 +323,10 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
         };
         let owner = pipeline.owner();
         binding.validate_syntax().map_err(|reason| {
-            format!(
+            InvalidPackBinding(format!(
                 "Invalid pack binding on render pipeline {} (registered by {}): {reason}",
                 pipeline.id, owner
-            )
+            ))
         })?;
 
         if let Some(target) = &binding.depth_target
@@ -316,51 +339,52 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
         {
             if let Some(&(first_owner, first_target)) = depth_targets.get(id) {
                 if first_owner != owner {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Duplicate pack depth target registration: {} (registered by {} and {})",
                         id, first_owner, owner
-                    ));
+                    )));
                 }
                 if first_target != target {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Conflicting pack depth target declaration for {} in mod {}: shared targets must declare identical samplers",
                         id, owner
-                    ));
+                    )));
                 }
             } else {
                 depth_targets.insert(id, (owner, target));
             }
             for sampler in depth_samplers.iter().chain(opaque_depth_samplers.iter()) {
                 if let Some(kind) = reserved_pack_identifier(sampler) {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Reserved pack sampler name {:?} on render pipeline {} (registered by {}) collides with a {kind}",
                         sampler, pipeline.id, owner
-                    ));
+                    )));
                 }
-                if let Some(&(u_owner, _, _)) = uniforms.get(sampler.as_str()) {
+                if let Some(&(uniform_pipeline, _, _)) = uniforms.get(sampler.as_str()) {
+                    let u_owner = uniform_pipeline.owner();
                     if u_owner != owner {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Pack GLSL identifier collision on {:?}: registered as a uniform by {} and as a sampler by {}",
                             sampler, u_owner, owner
-                        ));
+                        )));
                     }
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Conflicting pack GLSL identifier {:?} in mod {}: declared as both a uniform and a sampler",
                         sampler, owner
-                    ));
+                    )));
                 }
                 if let Some(&(first_owner, first_target_id)) = samplers.get(sampler.as_str()) {
                     if first_owner != owner {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Duplicate pack sampler registration: {:?} (registered by {} and {})",
                             sampler, first_owner, owner
-                        ));
+                        )));
                     }
                     if first_target_id != id {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Conflicting pack sampler registration {:?} in mod {}: bound to both {} and {}",
                             sampler, owner, first_target_id, id
-                        ));
+                        )));
                     }
                 } else {
                     samplers.insert(sampler.as_str(), (owner, id));
@@ -373,44 +397,68 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
                 .chain(uniform.previous_name.as_deref().map(|n| (n, true)));
             for (name, is_previous) in names {
                 if let Some(kind) = reserved_pack_identifier(name) {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Reserved pack uniform name {:?} on render pipeline {} (registered by {}) collides with a {kind}",
                         name, pipeline.id, owner
-                    ));
+                    )));
                 }
                 if let Some(&(s_owner, _)) = samplers.get(name) {
                     if s_owner != owner {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Pack GLSL identifier collision on {:?}: registered as a sampler by {} and as a uniform by {}",
                             name, s_owner, owner
-                        ));
+                        )));
                     }
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Conflicting pack GLSL identifier {:?} in mod {}: declared as both a sampler and a uniform",
                         name, owner
-                    ));
+                    )));
                 }
-                if let Some(&(first_owner, first_ty, first_is_previous)) = uniforms.get(name) {
+                if let Some(&(first_pipeline, first_uniform, first_is_previous)) =
+                    uniforms.get(name)
+                {
+                    let first_owner = first_pipeline.owner();
                     if first_owner != owner {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Duplicate pack uniform registration: {:?} (registered by {} and {})",
                             name, first_owner, owner
-                        ));
+                        )));
                     }
-                    if first_ty != uniform.ty {
-                        return Err(format!(
+                    if first_uniform.ty != uniform.ty {
+                        return Err(InvalidPackBinding(format!(
                             "Conflicting pack uniform type for {:?} in mod {}: declared as {:?} and {:?}",
-                            name, owner, first_ty, uniform.ty
-                        ));
+                            name, owner, first_uniform.ty, uniform.ty
+                        )));
                     }
                     if first_is_previous != is_previous {
-                        return Err(format!(
+                        return Err(InvalidPackBinding(format!(
                             "Conflicting pack uniform role for {:?} in mod {}: declared as both current and previous_name",
                             name, owner
-                        ));
+                        )));
+                    }
+                    let (earlier_mapping, mapping) = if is_previous {
+                        (
+                            Some(first_uniform.name.as_str()),
+                            Some(uniform.name.as_str()),
+                        )
+                    } else {
+                        (
+                            first_uniform.previous_name.as_deref(),
+                            uniform.previous_name.as_deref(),
+                        )
+                    };
+                    if earlier_mapping != mapping {
+                        return Err(RegistrationError::ConflictingPackUniformMapping {
+                            owner: owner.to_owned(),
+                            name: name.to_owned(),
+                            earlier: first_pipeline.id.clone(),
+                            earlier_mapping: earlier_mapping.map(str::to_owned),
+                            pipeline: pipeline.id.clone(),
+                            mapping: mapping.map(str::to_owned),
+                        });
                     }
                 } else {
-                    uniforms.insert(name, (owner, uniform.ty, is_previous));
+                    uniforms.insert(name, (pipeline, uniform, is_previous));
                 }
             }
         }
@@ -419,16 +467,16 @@ fn validate_pack_bindings(pipelines: &[RenderPipeline]) -> Result<(), String> {
             let val = value.as_deref();
             if let Some(&(first_owner, first_val)) = defines.get(name.as_str()) {
                 if first_owner != owner {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Duplicate pack define registration: {:?} (registered by {} and {})",
                         name, first_owner, owner
-                    ));
+                    )));
                 }
                 if first_val != val {
-                    return Err(format!(
+                    return Err(InvalidPackBinding(format!(
                         "Conflicting pack define value for {:?} in mod {}: {:?} vs {:?}",
                         name, owner, first_val, val
-                    ));
+                    )));
                 }
             } else {
                 defines.insert(name.as_str(), (owner, val));
@@ -1947,7 +1995,10 @@ pub(crate) fn lookup_pack_uniform_type_in(
 mod tests {
     use super::*;
     use mod_api::__private::game::RegistrationContextNew;
-    use mod_api::WorldDepth;
+    use mod_api::{
+        Hooks, ModEntry, PackBinding, PackUniformDecl, RegisterRenderPipelinesEvent,
+        RegistrationContext, WorldDepth,
+    };
 
     const VSH: &str = "\
 #version 330
@@ -2267,41 +2318,45 @@ void main() {
         );
     }
 
+    struct Custom(Box<dyn Fn(&mut RegisterRenderPipelinesEvent<'_>) + Send + Sync>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Custom {
+        fn register_render_pipelines(
+            &self,
+            _: &RegistrationContext,
+            event: &mut RegisterRenderPipelinesEvent<'_>,
+        ) {
+            (self.0)(event);
+        }
+    }
+
+    fn dispatch_and_validate_pack_bindings(
+        mods: Vec<ModEntry>,
+    ) -> Result<Vec<RenderPipeline>, RegistrationError> {
+        mod_platform::testing::with_mods(mods.into(), || {
+            let mut staged = Vec::new();
+            let mut staged_render_types = Vec::new();
+            let mut staged_compute = Vec::new();
+            mod_api::dispatch_register_render_pipelines(
+                &RegistrationContext::new(),
+                &mut staged_render_types,
+                &mut staged_compute,
+                &mut staged,
+            );
+            validate_pack_bindings(&staged)?;
+            Ok(staged)
+        })
+    }
+
     #[test]
     fn register_validates_pack_bindings_collisions_reserved_names_and_ordering() {
-        use mod_api::{
-            Hooks, ModEntry, PackBinding, PackDepthTarget, PackPassSlot, PackUniformDecl,
-            PackUniformType, PipelineGeometryClass, RegisterRenderPipelinesEvent,
-            RegistrationContext,
-        };
+        use mod_api::{PackDepthTarget, PipelineGeometryClass};
 
-        struct Custom(Box<dyn Fn(&mut RegisterRenderPipelinesEvent<'_>) + Send + Sync>);
-        #[mod_api::__subscriptions]
-        impl Hooks for Custom {
-            fn register_render_pipelines(
-                &self,
-                _: &RegistrationContext,
-                event: &mut RegisterRenderPipelinesEvent<'_>,
-            ) {
-                (self.0)(event);
-            }
-        }
-
-        let run = |mods: Vec<ModEntry>| -> Result<Vec<RenderPipeline>, String> {
-            let mut result = Err(String::new());
-            mod_platform::testing::with_mods(mods.into(), || {
-                let mut staged = Vec::new();
-                let mut staged_render_types = Vec::new();
-                let mut staged_compute = Vec::new();
-                mod_api::dispatch_register_render_pipelines(
-                    &RegistrationContext::new(),
-                    &mut staged_render_types,
-                    &mut staged_compute,
-                    &mut staged,
-                );
-                result = validate_pack_bindings(&staged).map(|()| staged);
-            });
-            result
+        let run = |mods| {
+            dispatch_and_validate_pack_bindings(mods).map_err(|error| match error {
+                RegistrationError::InvalidPackBinding(reason) => reason,
+                other => panic!("unexpected registration error: {other}"),
+            })
         };
 
         // Same mod sharing one auxiliary depth target, uniform, and define across opaque +
@@ -2331,7 +2386,11 @@ void main() {
                                             PackUniformType::Mat4,
                                         )
                                         .with_previous("alphaPreviousProjection"),
-                                    ),
+                                    )
+                                    .frame_uniform(PackUniformDecl::new(
+                                        "alphaExposure",
+                                        PackUniformType::Float,
+                                    )),
                             ),
                     );
                     ev.register(
@@ -2350,7 +2409,11 @@ void main() {
                                             PackUniformType::Mat4,
                                         )
                                         .with_previous("alphaPreviousProjection"),
-                                    ),
+                                    )
+                                    .frame_uniform(PackUniformDecl::new(
+                                        "alphaExposure",
+                                        PackUniformType::Float,
+                                    )),
                             ),
                     );
                 }))),
@@ -2622,6 +2685,86 @@ void main() {
         .unwrap_err();
         assert!(bad_define.contains("mod_one"), "{bad_define}");
         assert!(bad_define.contains("VALID"), "{bad_define}");
+    }
+
+    fn assert_pack_uniform_mapping_conflict(
+        name: &str,
+        declarations: [PackUniformDecl; 2],
+        mappings: [Option<&str>; 2],
+    ) {
+        let pipeline_ids = ["effect:first", "effect:second"];
+        for [first, second] in [[0, 1], [1, 0]] {
+            let declarations = declarations.clone();
+            let error = dispatch_and_validate_pack_bindings(vec![ModEntry::new(
+                "effect_mod",
+                Box::new(Custom(Box::new(move |event| {
+                    for i in [first, second] {
+                        event.register(pipeline(pipeline_ids[i], "effect:core/glow").pack_binding(
+                            PackBinding::new().frame_uniform(declarations[i].clone()),
+                        ));
+                    }
+                }))),
+            )])
+            .unwrap_err();
+            let RegistrationError::ConflictingPackUniformMapping {
+                owner,
+                name: found_name,
+                earlier,
+                earlier_mapping,
+                pipeline: later,
+                mapping,
+            } = error
+            else {
+                panic!("expected conflicting uniform mapping, got {error:?}");
+            };
+            assert_eq!(owner, "effect_mod");
+            assert_eq!(found_name, name);
+            assert_eq!(
+                (earlier, later),
+                (id(pipeline_ids[first]), id(pipeline_ids[second]))
+            );
+            assert_eq!(
+                (earlier_mapping.as_deref(), mapping.as_deref()),
+                (mappings[first], mappings[second])
+            );
+        }
+    }
+
+    #[test]
+    fn register_refuses_pack_uniform_with_different_aliases() {
+        let uniform = PackUniformDecl::new("effectAmount", PackUniformType::Float);
+        assert_pack_uniform_mapping_conflict(
+            "effectAmount",
+            [
+                uniform.clone().with_previous("effectPreviousA"),
+                uniform.with_previous("effectPreviousB"),
+            ],
+            [Some("effectPreviousA"), Some("effectPreviousB")],
+        );
+    }
+
+    #[test]
+    fn register_refuses_pack_uniform_with_alias_and_no_alias() {
+        let uniform = PackUniformDecl::new("effectAmount", PackUniformType::Float);
+        assert_pack_uniform_mapping_conflict(
+            "effectAmount",
+            [uniform.clone().with_previous("effectPreviousA"), uniform],
+            [Some("effectPreviousA"), None],
+        );
+    }
+
+    #[test]
+    fn register_refuses_pack_uniform_alias_for_two_current_names() {
+        assert_pack_uniform_mapping_conflict(
+            "effectPreviousA",
+            [
+                PackUniformDecl::new("effectAmount", PackUniformType::Float)
+                    .with_previous("effectPreviousA"),
+                PackUniformDecl::new("effectStrength", PackUniformType::Float)
+                    .with_previous("effectPreviousA"),
+            ],
+            [Some("effectAmount"), Some("effectStrength")],
+        );
     }
 
     #[test]
