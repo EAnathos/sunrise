@@ -9,13 +9,16 @@ use super::{
     item_draw::owner_at,
     living_attributes::AttributeWrite,
 };
-use mod_api::{EffectApplicable, EffectTickChange, EntityRef, LivingRef, PlayerFood};
+use mod_api::{ActiveEffect, EffectApplicable, EffectTickChange, EntityRef, LivingRef, PlayerFood};
 use sunrise_assets::item_model::DisplayContext;
-use sunrise_client::health::Attack;
+use sunrise_client::health::{Attack, DirectEntity};
 use sunrise_client::{
     block_entity_render::vertex_light,
     brewing,
-    effects::{EffectAction, EffectInstance, OmenTick, PlayerEffects, effect_modifier},
+    effects::{
+        EffectAction, EffectInstance, EffectTickHost, OmenTick, PlayerEffects, TickingEffect,
+        effect_modifiers,
+    },
     hud::HudBatch,
     hud_layout, hud_overlays, inventory_effects,
     items::ItemStack,
@@ -55,7 +58,7 @@ impl CloudSettings {
 #[derive(Clone, Debug)]
 pub(super) struct ThrownPotion {
     /// Its entity id once a server's clients track it (0 until then).
-    id: u32,
+    pub(in crate::game) id: u32,
     stack: ItemStack,
     /// The position before the last tick, for drawing between ticks.
     previous: Vec3,
@@ -392,18 +395,71 @@ impl PotionOwner {
         }
     }
 }
+/// Convert a player's `EffectInstance` to an `ActiveEffect` when its registry key is resolved.
+fn try_active_effect(e: &EffectInstance) -> Option<ActiveEffect> {
+    let key = e
+        .registry_index
+        .and_then(mod_api::__private::effect_key_by_index)?;
+    Some(ActiveEffect::new(
+        key,
+        e.duration,
+        e.amplifier,
+        e.ambient,
+        e.visible,
+        e.show_icon,
+    ))
+}
+
+/// Convert a mob's stored effect to an `ActiveEffect` when its registry key is resolved.
+fn try_mob_effect(m: &Mob, e: &sunrise_client::mobs::StoredEffect) -> Option<ActiveEffect> {
+    let key = e
+        .registry_index
+        .and_then(mod_api::__private::effect_key_by_index)?;
+    Some(ActiveEffect::new(
+        key,
+        e.duration,
+        e.amplifier,
+        m.extra.ambient_effects.contains(&e.id),
+        !m.extra.hidden_effects.contains(&e.id),
+        e.show_icon,
+    ))
+}
+
 impl Game<'_> {
+    /// Resolve a potion or projectile owner into an `EntityRef` when live.
+    fn potion_owner_entity(&self, owner: Option<Who>, guest: Option<u32>) -> Option<EntityRef> {
+        let id = match owner? {
+            Who::Mob(id) => id,
+            Who::Player => match guest {
+                Some(conn) => self.lan.as_ref()?.hub.guest(conn)?.entity_id as u32,
+                None => self.own_entity_id() as u32,
+            },
+        };
+        self.entity(id)
+    }
     /// The attack of a potion's or cloud's hit: its thrower and what they hold, for
-    /// `living_knockback`.
-    fn potion_attack(&self, owner: Option<Who>, guest: Option<u32>) -> Attack {
-        match owner {
+    /// `living_knockback`, and the cloud or potion as the direct entity
+    /// (`DamageSources.indirectMagic`), separately from the causing owner.
+    fn potion_attack(
+        &self,
+        owner: Option<Who>,
+        guest: Option<u32>,
+        direct: Option<(u32, DirectEntity, &str)>,
+    ) -> Attack {
+        let mut attack = match owner {
             Some(Who::Mob(id)) => self.attack_of(id as i32),
             Some(Who::Player) => self.attack_of(
                 self.player_entity_id_by_connection(guest)
                     .unwrap_or_default(),
             ),
             None => Attack::default(),
+        };
+        if let Some((id, kind, entity_type)) = direct {
+            attack.direct = Some(id as i32);
+            attack.direct_kind = Some(kind);
+            attack.direct_type = Some(entity_type.to_owned());
         }
+        attack
     }
 }
 /// A mob's effect ids carry the `minecraft:` namespace; a mod's has its own.
@@ -448,7 +504,13 @@ impl Game<'_> {
     /// The dragon's breath (`AreaEffectCloud` with instant damage at
     /// `amplifier`) on a mob: what a cloud puts on it, `indirectMagic(cloud,
     /// dragon)` with no owner to credit (the dragon is not a mob here).
-    pub(super) fn breath_affect_mob(&mut self, mob: u32, amplifier: i32, at: [f64; 3]) {
+    pub(super) fn breath_affect_mob(
+        &mut self,
+        mob: u32,
+        amplifier: i32,
+        at: [f64; 3],
+        cloud: Option<u32>,
+    ) {
         let source = Text::translate("entity.minecraft.area_effect_cloud", &[]);
         let effect = [("instant_damage", 1, amplifier)];
         // DragonFireball.onHit and the flame phase: `setPotionDurationScale(0.25)`.
@@ -459,6 +521,7 @@ impl Game<'_> {
             at,
             &source,
             (None, None),
+            cloud,
         );
     }
 }
@@ -626,8 +689,7 @@ impl Game<'_> {
             {
                 m.velocity = velocity;
             }
-            self.audio
-                .play("minecraft:entity.silverfish.hurt", Some(at), 1.0, 1.0);
+            self.play_audio("minecraft:entity.silverfish.hurt", Some(at), 1.0, 1.0);
         }
     }
 }
@@ -827,7 +889,7 @@ impl Game<'_> {
                     }
                     _ => ("minecraft:entity.lingering_potion.throw", 0.5),
                 };
-                self.audio.play(sound, Some(eye), 0.5, pitch);
+                self.play_audio(sound, Some(eye), 0.5, pitch);
                 // Projectile.shootFromRotation(xRot, yRot, -20, power, 1.0), with
                 // what the thrower last moved (getKnownMovement).
                 let velocity = self.known_player_movement();
@@ -842,7 +904,7 @@ impl Game<'_> {
                     self.pitch, self.yaw, -20.0, power, 1.0, velocity, on_ground,
                 );
                 shot.guest = self.server.lan_acting;
-                self.add_projectile(shot);
+                self.add_fresh_projectile(shot);
                 // ThrowablePotionItem.use / ExperienceBottleItem.use: awardStat(ITEM_USED).
                 self.award_stat("used", &stack.item, 1);
                 self.swing_arm();
@@ -861,7 +923,7 @@ impl Game<'_> {
                         collect_dragon_breath(player.bounds(), &mut self.breath_clouds)
                 {
                     let player_pos = [player.position.x, player.position.y, player.position.z];
-                    self.audio.play(
+                    self.play_audio(
                         "minecraft:item.bottle.fill_dragonbreath",
                         Some(player_pos),
                         1.0,
@@ -898,8 +960,7 @@ impl Game<'_> {
                 else {
                     return Ok(false);
                 };
-                self.audio
-                    .play("minecraft:item.bottle.fill", Some(at), 1.0, 1.0);
+                self.play_audio("minecraft:item.bottle.fill", Some(at), 1.0, 1.0);
                 self.post_block_game_event(
                     "minecraft:fluid_pickup",
                     hit.pos,
@@ -932,8 +993,7 @@ impl Game<'_> {
             return Ok(false);
         }
         let centre = pos.map(|v| f64::from(v) + 0.5);
-        self.audio
-            .play("minecraft:entity.generic.splash", Some(centre), 1.0, 1.0);
+        self.play_audio("minecraft:entity.generic.splash", Some(centre), 1.0, 1.0);
         self.fill_held(ItemStack::new("minecraft:glass_bottle", 1));
         // PotionItem.useOn: five ServerLevel.sendParticles(SPLASH). The level
         // random places each one (count 1, no spread, speed 1). The packet is
@@ -958,8 +1018,7 @@ impl Game<'_> {
                 randomization: 0,
             });
         }
-        self.audio
-            .play("minecraft:item.bottle.empty", Some(centre), 1.0, 1.0);
+        self.play_audio("minecraft:item.bottle.empty", Some(centre), 1.0, 1.0);
         self.post_block_game_event("minecraft:fluid_place", pos, None, None);
         if let Some(mud) = self.pack.assets.registry.default_state("minecraft:mud") {
             self.level_set(pos, mud)?;
@@ -994,12 +1053,12 @@ impl Game<'_> {
         let duration = self.use_duration;
         let remaining = duration.saturating_sub_unsigned(ticks);
         let ticks = ticks + 1;
-        let eye = self.eye_position().unwrap_or_default();
-        // Consumable.emitParticlesAndSounds: the drink sound every 4 ticks near the end.
-        if remaining > 0 && remaining <= 25 && remaining % 4 == 0 {
-            let pitch = self.world.random.next_float() * 0.1 + 0.9;
-            self.audio
-                .play("minecraft:entity.generic.drink", Some(eye), 0.5, pitch);
+        // ItemStack.onUseTick runs the consumable's own emission before the item's tick.
+        if remaining > 0
+            && let Some(consumable) = self.consumable(stack)
+            && consumable.should_emit(remaining)
+        {
+            self.emit_consume(&consumable, stack, 5);
         }
         // ItemStack.onUseTick: the item's own tick after the consumable's.
         if !self.item_on_use_tick(stack, ticks - 1) {
@@ -1023,6 +1082,10 @@ impl Game<'_> {
         let eye = self.eye_position().unwrap_or_default();
         self.using = None;
         self.send_use_item_complete();
+        let consumable = self.consumable(stack);
+        if let Some(consumable) = &consumable {
+            self.emit_consume(consumable, stack, 16);
+        }
         // Consumable.onConsume: the used statistic and the consume_item
         // trigger, with the stack as drunk (before it shrinks).
         self.award_stat("used", &stack.item, 1);
@@ -1043,7 +1106,9 @@ impl Game<'_> {
                 self.apply_effect_action(a);
             }
         }
-        self.apply_drink_effects(stack);
+        if let Some(consumable) = &consumable {
+            self.apply_drink_effects(stack, consumable);
+        }
         self.post_entity_event("minecraft:drink", sunrise_client::mobs::Who::Player);
         if !self.creative && self.stack_in(slot) == Some(stack) {
             self.consume_player_slot(slot, 1);
@@ -1096,6 +1161,10 @@ impl Game<'_> {
         if effects.is_empty() {
             return;
         }
+        // `Projectile.getEffectSource`: owner when present, otherwise the projectile itself.
+        let effect_source = self
+            .potion_owner_entity(p.owner, None)
+            .or_else(|| self.entity(p.id));
         match who {
             Who::Player => {
                 for (id, duration, amp) in effects {
@@ -1104,7 +1173,10 @@ impl Game<'_> {
                             self.apply_effect_action(a);
                         }
                     } else {
-                        self.add_player_effect(EffectInstance::new(id, duration, amp));
+                        self.add_player_effect_from(
+                            EffectInstance::new(id, duration, amp),
+                            effect_source,
+                        );
                     }
                 }
             }
@@ -1139,24 +1211,19 @@ impl Game<'_> {
                                 );
                                 self.finish_mob_damage_at(index);
                             } else {
-                                m.heal(&self.loop_context, (4 << amp.min(30)) as f32);
+                                m.heal(
+                                    &self.loop_context,
+                                    &|| crate::game::entity::hit_reads_of!(self),
+                                    (4 << amp.min(30)) as f32,
+                                );
                             }
                         }
                         _ => {
-                            // `LivingEntity.addEffect` refuses what the mob
-                            // cannot be affected by: the borrow ends before
-                            // the hook asks, and the mob is found again.
-                            let kind = m.kind.id.clone();
-                            if self.can_be_affected(Some(id as i32), &kind, effect)
-                                && let Some(name) = mob_effect_id(effect)
-                            {
-                                let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {
-                                    return;
-                                };
-                                let new = !m.has_effect(name);
-                                m.add_effect(name, duration, amp);
-                                self.mod_effect_added(name, Some(id as i32), amp, new);
-                            }
+                            self.add_mob_effect(
+                                id,
+                                EffectInstance::new(effect, duration, amp),
+                                effect_source,
+                            );
                         }
                     }
                 }
@@ -1168,9 +1235,17 @@ impl Game<'_> {
             EffectAction::Heal(mut amount) => {
                 if let Some(player) = self.player.as_ref() {
                     let mut cancel = false;
+                    let reads = || crate::game::entity::hit_reads_of!(self);
+                    let healed = sunrise_client::health::LivingLend::player(
+                        player.entity_id,
+                        &player.attributes,
+                        &player.health.data,
+                        player.health.ids,
+                        &reads,
+                    );
                     sunrise_client::hunger::native_living_heal(
                         &self.loop_context,
-                        player.entity_id as u32,
+                        healed,
                         &mut amount,
                         &mut cancel,
                     );
@@ -1183,6 +1258,9 @@ impl Game<'_> {
             action => action,
         };
         let rules = self.world.health_rules;
+        // An instant effect can land in a lent attack (a cloud's or a splash
+        // potion's indirectMagic): its attacker is the source's causing entity.
+        let causing = self.combat.attack().attacker;
         let Some(p) = self.player.as_mut() else {
             self.combat.forget_noted(false);
             return;
@@ -1198,7 +1276,7 @@ impl Game<'_> {
             EffectAction::Hurt(source, amount) => {
                 let mut canceled = false;
                 if let Some(id) = self.health_resources.damage.id(source)
-                    && let Ok(o) = p.hurt_blocking(
+                    && let Ok(o) = p.hurt_caused_by(
                         crate::game::entity::damage_level_of!(
                             self,
                             self.combat.attack(),
@@ -1211,6 +1289,9 @@ impl Game<'_> {
                         id,
                         amount,
                         None,
+                        false,
+                        causing,
+                        false,
                     )
                 {
                     canceled = o.canceled;
@@ -1248,10 +1329,10 @@ impl Game<'_> {
                 food.saturation = (food.saturation + nutrition as f32 * saturation * 2.0)
                     .clamp(0.0, food.food as f32);
             }
-            EffectAction::Update(id, amplifier) => {
-                self.update_player_effect_attributes(id, amplifier, true)
+            EffectAction::Update(_, index, amplifier) => {
+                self.update_player_effect_attributes(index, amplifier, true)
             }
-            EffectAction::Remove(id) => self.remove_player_effect_attributes(&[id]),
+            EffectAction::Remove(_, index) => self.remove_player_effect_attributes(&[index]),
         }
     }
     /// The local player's effects (`tick_mob_effects`), then the potions
@@ -1291,125 +1372,25 @@ impl Game<'_> {
                 ),
             );
             let ids: Vec<&'static str> = self.potions.effects.list.iter().map(|e| e.id).collect();
+            let indices: Vec<_> = self
+                .potions
+                .effects
+                .list
+                .iter()
+                .map(|e| e.registry_index)
+                .collect();
             self.potions.effects.clear();
             if !ids.is_empty() {
-                self.remove_player_effect_attributes(&ids);
+                self.remove_player_effect_attributes(&indices);
                 self.effects_on_death(&ids, bounds, self.player_silent(), None, None);
             }
         }
-        // The omens act from inside the effect tick (BadOmenMobEffect,
-        // RaidOmenMobEffect), as a content mod's effects do.
-        let absorption_empty = self
-            .player
-            .as_ref()
-            .is_some_and(|p| p.health.absorption() <= 0.0);
-        let mut effects = std::mem::take(&mut self.potions.effects);
-        // `MobEffectEvent.Expired`: ask before the pass, for the effects at
-        // zero ticks and the ones reaching it in this pass (the last tick of
-        // their countdown); a canceled expiry keeps the effect at no ticks,
-        // asking again next tick. Only on the server, where the effects tick.
-        let keep_expired: Vec<&'static str> = if self.remote.is_none() {
-            let player = self.effect_living_ref(None);
-            effects
-                .list
-                .iter()
-                .filter(|e| matches!(e.duration, 0 | 1))
-                .filter(|e| {
-                    let Some(player) = player else {
-                        return false;
-                    };
-                    let mut cancel = false;
-                    self.native_mob_effect_expired(
-                        player,
-                        mod_api::__private::effect_key_by_index(
-                            e.registry_index.expect("active effect registry index"),
-                        )
-                        .expect("effects resolved at load"),
-                        e.amplifier,
-                        &mut cancel,
-                    );
-                    cancel
-                })
-                .map(|e| e.id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let (actions, raid_omen_added) = effects.tick_with(
-            &mut |e, t, actions, dispatch, active_effects| {
-                for action in actions.drain(..) {
-                    self.apply_effect_action(action);
-                }
-                if !dispatch {
-                    return OmenTick::Continue;
-                }
-                if !brewing::is_mod_effect(e.id) {
-                    self.omen_tick(e)
-                } else {
-                    let Some(player) = self.player.as_mut() else {
-                        return OmenTick::Remove;
-                    };
-                    let Some(epoch) = self.native_lifecycle.epoch() else {
-                        return OmenTick::Continue;
-                    };
-                    let holder = LivingRef::new(EntityRef::new(epoch, player.entity_id as u32));
-                    let health = player.health.health();
-                    let max_health =
-                        player.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
-                    let food = &player.health.food;
-                    let food = Some(PlayerFood::from(mod_api::__private::built::PlayerFood {
-                        level: food.food,
-                        saturation: food.saturation,
-                        exhaustion: food.exhaustion,
-                    }));
-                    let (keep, changes) = self.mod_effect_tick(
-                        e.registry_index,
-                        None,
-                        t,
-                        e.amplifier,
-                        holder,
-                        health,
-                        max_health,
-                        food,
-                        active_effects
-                            .iter()
-                            .filter_map(|effect| effect.registry_index),
-                    );
-                    let registry = &self.health_resources.damage;
-                    actions.extend(changes.into_iter().filter_map(|change| {
-                        match change {
-                            EffectTickChange::Heal(amount) => Some(EffectAction::Heal(amount)),
-                            // An unregistered damage type hurts nothing.
-                            EffectTickChange::Hurt(source, amount) => {
-                                NamedDamage::registered(registry, &source)
-                                    .map(|damage| EffectAction::Hurt(damage.name, amount))
-                            }
-                            EffectTickChange::AddExhaustion(amount) => {
-                                Some(EffectAction::Exhaust(amount))
-                            }
-                            EffectTickChange::Eat(nutrition, saturation) => {
-                                Some(EffectAction::Eat(nutrition, saturation))
-                            }
-                            _ => unreachable!("EffectTickChange: unhandled variant"),
-                        }
-                    }));
-                    if keep {
-                        OmenTick::Continue
-                    } else {
-                        OmenTick::Remove
-                    }
-                }
-            },
-            absorption_empty,
-            &keep_expired,
-        );
-        self.potions.effects = effects;
-        if raid_omen_added {
-            self.raid_omen_added();
-        }
-        for action in actions {
-            self.apply_effect_action(action);
-        }
+        // Keep `self.potions.effects` live on `Game` during the pass so
+        // tick-driven `addEffect` (`BadOmenMobEffect` -> `RaidOmen`) runs
+        // `add_player_effect` with the live active-effect map, borrowing effect
+        // metadata without cloning `EffectInstance`s and checking
+        // `MobEffectEvent.Expired` only when an effect expires and has a listener.
+        PlayerEffects::tick_on(self);
         self.turtle_helmet_tick();
         self.apply_effect_status();
     }
@@ -1429,7 +1410,7 @@ impl Game<'_> {
         {
             let mut effect = EffectInstance::new("water_breathing", 200, 0);
             effect.visible = false;
-            self.apply_player_effect(effect);
+            self.add_player_effect(effect);
         }
     }
     /// A client's own effects (`LivingEntity.tickEffects` on the client,
@@ -1482,6 +1463,20 @@ impl Game<'_> {
         }
     }
     pub(super) fn add_player_effect(&mut self, effect: EffectInstance) -> bool {
+        self.add_player_effect_from(effect, None)
+    }
+    /// `LivingEntity.addEffect(MobEffectInstance, @Nullable Entity)` for the
+    /// acting player (or a guest swapped in via `as_guest`): checks
+    /// `canBeAffected` / `mob_effect_applicable`, fires NeoForge's
+    /// `MobEffectEvent.Added` before mutating active effects, updates the
+    /// active map and status modifiers, runs `MobEffect.onEffectAdded`
+    /// (vanilla sound + `MobEffectPart::on_effect_added`) only on first
+    /// insertion, and then runs `AbsorptionMobEffect.onEffectStarted`.
+    pub(super) fn add_player_effect_from(
+        &mut self,
+        effect: EffectInstance,
+        source: Option<EntityRef>,
+    ) -> bool {
         // `LivingEntity.addEffect` refuses what cannot affect the entity;
         // players pass the tag check, but the `mob_effect_applicable` hook
         // is asked for every add.
@@ -1493,17 +1488,44 @@ impl Game<'_> {
         }
         let id = effect.id;
         let amp = effect.amplifier;
+        // NeoForge's `MobEffectEvent.Added`: fires for every accepted effect
+        // (vanilla or mod, new or reapplied, changed or unchanged) before
+        // `activeEffects` is mutated.
+        if self.remote.is_none()
+            && mod_api::__private::listened(mod_api::HookId::MobEffectAdded)
+            && let Some(key) = key
+            && let Some(living) = self.effect_living_ref(None)
+        {
+            let old = self.potions.effects.get(id).and_then(try_active_effect);
+            let incoming = ActiveEffect::new(
+                key,
+                effect.duration,
+                effect.amplifier,
+                effect.ambient,
+                effect.visible,
+                effect.show_icon,
+            );
+            self.native_mob_effect_added(living, old.as_ref(), &incoming, source);
+        }
         let new = self.potions.effects.get(id).is_none();
         let changed = self.apply_player_effect(effect);
-        // MobEffect.onEffectAdded: an omen's sound when it is new, at the
-        // player's feet (#11373).
-        if new
-            && changed
-            && let Some(sound) = sound_on_added(id)
-            && let Some(p) = self.player.as_ref()
-        {
-            let at = [p.position.x, p.position.y, p.position.z];
-            self.audio.play(sound, Some(at), 1.0, 1.0);
+        // `LivingEntity.onEffectAdded` + `MobEffect.onEffectAdded`: only on
+        // first insertion (`existing == null`), after insertion and status
+        // modifiers and before `onEffectStarted` (absorption).
+        if new && changed {
+            if let Some(sound) = sound_on_added(id)
+                && let Some(p) = self.player.as_ref()
+            {
+                let at = [p.position.x, p.position.y, p.position.z];
+                self.play_audio(sound, Some(at), 1.0, 1.0);
+            }
+            if self.remote.is_none()
+                && mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
+                && let Some(key) = key
+                && let Some(living) = self.effect_living_ref(None)
+            {
+                self.native_on_effect_added(key, living, amp);
+            }
         }
         if id == "absorption"
             && let Some(p) = self.player.as_mut()
@@ -1512,8 +1534,93 @@ impl Game<'_> {
             let current = p.health.absorption();
             let _ = p.set_health(current.max(target), true);
         }
-        if let Some(key) = key {
-            self.mod_effect_added_resolved(key, None, amp, new);
+        changed
+    }
+    /// `LivingEntity.addEffect(MobEffectInstance, @Nullable Entity)` for a mob
+    /// by entity `id`: refuses removed mobs and withers (`WitherBoss.addEffect`
+    /// returns false for every effect), checks `canBeAffected` /
+    /// `mob_effect_applicable`, fires NeoForge's `MobEffectEvent.Added` before
+    /// mutating active effects, updates the mob's active effects and attribute
+    /// modifiers (through `mutate_mob_effects` so open transactions journal
+    /// the write), and on first insertion plays the vanilla added sound and
+    /// dispatches `MobEffectPart::on_effect_added`.
+    pub(super) fn add_mob_effect(
+        &mut self,
+        id: u32,
+        instance: EffectInstance,
+        source: Option<EntityRef>,
+    ) -> bool {
+        let Some(name) = instance
+            .registry_index
+            .and_then(sunrise_client_core::potions::effect_by_index)
+            .map(|e| brewing::namespaced(e.id))
+            .or_else(|| mob_effect_id(instance.id))
+        else {
+            return false;
+        };
+        let Some(kind) = self.mobs.iter().find_map(|m| {
+            (m.id == id && !m.removed && m.species() != sunrise_client::mobs::Species::Wither)
+                .then(|| m.kind.id.clone())
+        }) else {
+            return false;
+        };
+        let key = instance
+            .registry_index
+            .and_then(mod_api::__private::effect_key_by_index);
+        if !self.can_be_affected_resolved(Some(id as i32), &kind, name, key) {
+            return false;
+        }
+        let amplifier = instance.amplifier;
+        // NeoForge's `MobEffectEvent.Added`: fires for every accepted effect
+        // (vanilla or mod, new or reapplied, changed or unchanged) before
+        // `activeEffects` is mutated.
+        if self.remote.is_none()
+            && mod_api::__private::listened(mod_api::HookId::MobEffectAdded)
+            && let Some(key) = key
+            && let Some(living) = self.effect_living_ref(Some(id as i32))
+        {
+            let old = self
+                .mobs
+                .iter()
+                .find(|m| m.id == id && !m.removed)
+                .and_then(|m| {
+                    m.extra
+                        .effects
+                        .iter()
+                        .find(|e| e.id == name)
+                        .and_then(|e| try_mob_effect(m, e))
+                });
+            let incoming = ActiveEffect::new(
+                key,
+                instance.duration,
+                instance.amplifier,
+                instance.ambient,
+                instance.visible,
+                instance.show_icon,
+            );
+            self.native_mob_effect_added(living, old.as_ref(), &incoming, source);
+        }
+        let Some((new, changed)) = self.mutate_mob_effects(id, Some(name), |mob| {
+            let new = !mob.has_effect(name);
+            let changed = mob.add_effect_instance(name, instance);
+            (new, changed)
+        }) else {
+            return false;
+        };
+        if new && changed {
+            if let Some(sound) = sound_on_added(name)
+                && let Some(m) = self.mobs.iter().find(|m| m.id == id && !m.removed)
+            {
+                let at = [m.position.x, m.position.y, m.position.z];
+                self.play_audio(sound, Some(at), 1.0, 1.0);
+            }
+            if self.remote.is_none()
+                && mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
+                && let Some(key) = key
+                && let Some(living) = self.effect_living_ref(Some(id as i32))
+            {
+                self.native_on_effect_added(key, living, amplifier);
+            }
         }
         changed
     }
@@ -1524,8 +1631,9 @@ impl Game<'_> {
         let new = self.potions.effects.get(id).is_none();
         let changed = self.potions.effects.add(effect);
         if changed {
-            let amplifier = self.potions.effects.get(id).unwrap().amplifier;
-            self.update_player_effect_attributes(id, amplifier, !new);
+            let active = self.potions.effects.get(id).unwrap();
+            let (index, amplifier) = (active.registry_index, active.amplifier);
+            self.update_player_effect_attributes(index, amplifier, !new);
             self.apply_effect_status();
         }
         changed
@@ -1562,7 +1670,7 @@ impl Game<'_> {
             if cancel {
                 index += 1;
             } else {
-                removed.push(self.potions.effects.list.remove(index).id);
+                removed.push(self.potions.effects.list.remove(index).registry_index);
             }
         }
         if !removed.is_empty() {
@@ -1570,41 +1678,6 @@ impl Game<'_> {
             self.apply_effect_status();
         }
         !removed.is_empty()
-    }
-    /// `LivingEntity.addEffect` for a content mod's effect: its
-    /// `onEffectAdded` when it is new, then its `onEffectStarted`, on a
-    /// server. `entity` is a mob's id, None for the player.
-    pub(super) fn mod_effect_added(
-        &mut self,
-        effect: &str,
-        entity: Option<i32>,
-        amplifier: i32,
-        new: bool,
-    ) {
-        if let Some(effect) = brewing::effect(effect)
-            .and_then(|def| mod_api::__private::effect_key_by_index(def.index))
-        {
-            self.mod_effect_added_resolved(effect, entity, amplifier, new);
-        }
-    }
-    /// Dispatch an already resolved effect's added notices, without a registry name lookup.
-    pub(super) fn mod_effect_added_resolved(
-        &mut self,
-        effect: mod_api::EffectKey,
-        entity: Option<i32>,
-        amplifier: i32,
-        new: bool,
-    ) {
-        if self.remote.is_none()
-            && mod_api::__private::effect_index(effect)
-                .and_then(sunrise_client_core::potions::effect_by_index)
-                .is_some_and(|def| def.index >= brewing::EFFECTS.len())
-        {
-            if new {
-                self.native_on_effect_added(effect, entity, amplifier);
-            }
-            self.native_mob_effect_added(effect, entity, amplifier);
-        }
     }
     /// `MobEffectInstance.tickServer` for a content mod's effect: its
     /// `shouldApplyEffectTickThisTick`, then its `applyEffectTick`, which
@@ -1675,12 +1748,24 @@ impl Game<'_> {
     }
 
     /// `LivingEntity.onEffectAdded` and `onEffectUpdated`: only a server
-    /// writes the modifier. The client receives it with its attributes.
-    fn update_player_effect_attributes(&mut self, effect: &str, amplifier: i32, refresh: bool) {
+    /// writes the modifiers, vanilla's or a content mod's declared ones; an
+    /// attribute the player has no instance of takes none. The client
+    /// receives them with its attributes. `index` is the effect's resolved
+    /// registry index (`EffectInstance::registry_index`).
+    fn update_player_effect_attributes(
+        &mut self,
+        index: Option<usize>,
+        amplifier: i32,
+        refresh: bool,
+    ) {
         if self.remote.is_some() {
             return;
         }
-        if let Some((attribute, id, amount, operation)) = effect_modifier(effect) {
+        let modifiers = index
+            .and_then(sunrise_client_core::potions::effect_by_index)
+            .into_iter()
+            .flat_map(effect_modifiers);
+        for (attribute, id, amount, operation) in modifiers {
             let amount = amount * f64::from(amplifier.wrapping_add(1));
             // MobEffect.addAttributeModifiers replaces by id and stores permanently.
             if let Some(write) = AttributeWrite::add(id, amount, operation, true, true) {
@@ -1694,12 +1779,16 @@ impl Game<'_> {
 
     /// `LivingEntity.onEffectsRemoved`: refresh even if there was no modifier
     /// to remove; other writes can still have attributes pending.
-    fn remove_player_effect_attributes(&mut self, effects: &[&str]) {
+    fn remove_player_effect_attributes(&mut self, effects: &[Option<usize>]) {
         if self.remote.is_some() {
             return;
         }
-        for effect in effects {
-            if let Some((attribute, id, _, _)) = effect_modifier(effect) {
+        for index in effects {
+            for (attribute, id, _, _) in index
+                .and_then(sunrise_client_core::potions::effect_by_index)
+                .into_iter()
+                .flat_map(effect_modifiers)
+            {
                 self.write_attribute(
                     Target::Player,
                     attribute,
@@ -1742,15 +1831,7 @@ impl Game<'_> {
                 let total: f32 = armor
                     .iter()
                     .flatten()
-                    .map(|s| {
-                        e.modify_value(
-                            Some(s),
-                            "minecraft:damage_protection",
-                            &ctx,
-                            &mut random,
-                            0.0,
-                        )
-                    })
+                    .map(|s| e.preview_value(s, "minecraft:damage_protection", &ctx, &mut random))
                     .sum();
                 if total > 0.0 {
                     table.push((def.name.clone(), total));
@@ -1895,6 +1976,7 @@ impl Game<'_> {
                     target_pos,
                     None,
                     t.age,
+                    t.id,
                     &potion_owner,
                     silent,
                     t.velocity,
@@ -1926,6 +2008,7 @@ impl Game<'_> {
                     None,
                     Some((pos, dir)),
                     t.age,
+                    t.id,
                     &potion_owner,
                     silent,
                     t.velocity,
@@ -2034,6 +2117,7 @@ impl Game<'_> {
     }
     fn tick_potion_cloud(&mut self, c: &mut Breath, players: &[FightPlayer]) -> bool {
         c.age = c.age.wrapping_add(1);
+        let cloud_id = c.id;
         let Some(potion) = c.potion.as_mut() else {
             return true;
         };
@@ -2096,7 +2180,14 @@ impl Game<'_> {
                 victim,
                 c.age.wrapping_add(potion.settings.reapplication_delay),
             ));
-            self.cloud_affect(
+            let cloud_source = (c.id != 0)
+                .then(|| {
+                    self.native_lifecycle
+                        .epoch()
+                        .map(|epoch| EntityRef::new(epoch, c.id))
+                })
+                .flatten();
+            self.cloud_affect_from(
                 victim,
                 &effects,
                 (
@@ -2107,6 +2198,8 @@ impl Game<'_> {
                 c.at,
                 &potion.source,
                 (potion.owner, potion.guest),
+                Some(cloud_id),
+                cloud_source,
             );
             if potion.settings.radius_on_use != 0.0 {
                 c.radius += potion.settings.radius_on_use;
@@ -2172,10 +2265,24 @@ impl Game<'_> {
         &mut self,
         victim: Victim,
         effects: &[(&'static str, i32, i32)],
+        flags: (&[&'static str], &[&'static str], f32),
+        at: [f64; 3],
+        source: &Text,
+        owners: (Option<Who>, Option<u32>),
+        cloud: Option<u32>,
+    ) {
+        self.cloud_affect_from(victim, effects, flags, at, source, owners, cloud, None);
+    }
+    fn cloud_affect_from(
+        &mut self,
+        victim: Victim,
+        effects: &[(&'static str, i32, i32)],
         (hidden, ambient, duration_scale): (&[&'static str], &[&'static str], f32),
         at: [f64; 3],
         source: &Text,
         (owner, guest): (Option<Who>, Option<u32>),
+        cloud: Option<u32>,
+        effect_source: Option<EntityRef>,
     ) {
         // `indirectMagic(cloud, owner)` names the cloud in the death message
         // (it gives no kill credit).
@@ -2188,19 +2295,27 @@ impl Game<'_> {
         let scaled = |duration| sunrise_client::effects::scaled_duration(duration, duration_scale);
         match victim {
             Victim::Player(who) => self.as_fight_player(who, |g| {
+                let mut attack = g.potion_attack(
+                    owner,
+                    guest,
+                    cloud.map(|id| (id, DirectEntity::Other, "minecraft:area_effect_cloud")),
+                );
+                attack.position = Some(at);
                 for (id, duration, amp) in effects {
                     let Some(e) = brewing::effect(id) else {
                         continue;
                     };
                     if e.instant {
                         if let Some(a) = sunrise_client::effects::instant(id, *amp, 0.5) {
-                            g.apply_indirect_effect_action(a, &cloud_owner);
+                            g.with_attack(attack.clone(), |g| {
+                                g.apply_indirect_effect_action(a, &cloud_owner)
+                            });
                         }
                     } else {
                         let mut instance = EffectInstance::new(e.id, scaled(*duration), *amp);
                         instance.visible = !hidden.contains(id);
                         instance.ambient = ambient.contains(id);
-                        g.add_player_effect(instance);
+                        g.add_player_effect_from(instance, effect_source);
                     }
                 }
             }),
@@ -2214,7 +2329,7 @@ impl Game<'_> {
                     sunrise_client::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
                 for (id, duration, amp) in effects {
-                    // A mod's `onEffectAdded` may have changed the mobs.
+                    // A mod's effect hooks may have changed the mobs.
                     let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) else {
                         return;
                     };
@@ -2226,8 +2341,18 @@ impl Game<'_> {
                             };
                             if (*id == "instant_damage") != inverted {
                                 // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(cloud, owner).
-                                let source = Damage::indirect_magic(owner, at);
-                                let attack = self.potion_attack(owner, guest);
+                                let source = Damage::indirect_magic(
+                                    "minecraft:area_effect_cloud",
+                                    owner,
+                                    at,
+                                );
+                                let attack = self.potion_attack(
+                                    owner,
+                                    guest,
+                                    cloud.map(|id| {
+                                        (id, DirectEntity::Other, "minecraft:area_effect_cloud")
+                                    }),
+                                );
                                 let plan =
                                     self.prepare_knockback_credit(mob as i32, owner, &attack);
                                 let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
@@ -2247,30 +2372,18 @@ impl Game<'_> {
                                 );
                                 self.finish_mob_damage_at(index);
                             } else {
-                                m.heal(&self.loop_context, amount(4));
+                                m.heal(
+                                    &self.loop_context,
+                                    &|| crate::game::entity::hit_reads_of!(self),
+                                    amount(4),
+                                );
                             }
                         }
                         _ => {
-                            // `LivingEntity.addEffect` refuses what the mob
-                            // cannot be affected by: the borrow ends before
-                            // the hook asks, and the mob is found again.
-                            let kind = m.kind.id.clone();
-                            if self.can_be_affected(Some(mob as i32), &kind, id)
-                                && let Some(name) = mob_effect_id(id)
-                            {
-                                let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) else {
-                                    return;
-                                };
-                                let new = !m.has_effect(name);
-                                m.add_effect_with(
-                                    name,
-                                    scaled(*duration),
-                                    *amp,
-                                    ambient.contains(id),
-                                    !hidden.contains(id),
-                                );
-                                self.mod_effect_added(name, Some(mob as i32), *amp, new);
-                            }
+                            let mut instance = EffectInstance::new(id, scaled(*duration), *amp);
+                            instance.ambient = ambient.contains(id);
+                            instance.visible = !hidden.contains(id);
+                            self.add_mob_effect(mob, instance, effect_source);
                         }
                     }
                 }
@@ -2418,6 +2531,7 @@ impl Game<'_> {
         effects: &[(&'static str, i32, i32)],
         at: Vec3,
         age: u32,
+        potion_id: u32,
         owner: &PotionOwner,
         duration_scale: f64,
     ) {
@@ -2433,18 +2547,34 @@ impl Game<'_> {
             );
             if let Some(d2) = splash_distance_sqr(at, age, bounds) {
                 let intensity = 1.0 - d2.sqrt() / 4.0;
+                let mut attack = self.potion_attack(
+                    owner.who(),
+                    owner.guest,
+                    (potion_id != 0).then_some((
+                        potion_id,
+                        DirectEntity::Projectile,
+                        "minecraft:splash_potion",
+                    )),
+                );
+                attack.position = Some([at.x, at.y, at.z]);
                 for (id, duration, amp) in effects {
                     let instant = brewing::effect(id).is_some_and(|e| e.instant);
                     if instant {
                         if let Some(a) = sunrise_client::effects::instant(id, *amp, intensity) {
-                            self.apply_indirect_effect_action(a, owner);
+                            self.with_attack(attack.clone(), |g| {
+                                g.apply_indirect_effect_action(a, owner)
+                            });
                         }
                     } else {
                         let d = (intensity * f64::from(*duration) * duration_scale + 0.5) as i32;
                         if d > 20
                             && let Some(e) = brewing::effect(id)
                         {
-                            self.add_player_effect(EffectInstance::new(e.id, d, *amp));
+                            let effect_source = self.potion_owner_entity(owner.who(), owner.guest);
+                            self.add_player_effect_from(
+                                EffectInstance::new(e.id, d, *amp),
+                                effect_source,
+                            );
                         }
                     }
                 }
@@ -2482,6 +2612,7 @@ impl Game<'_> {
         mob: Option<Vec3>,
         hit: Option<([i32; 3], Direction)>,
         age: u32,
+        potion_id: u32,
         owner: &PotionOwner,
         silent: bool,
         motion: Vec3,
@@ -2585,11 +2716,14 @@ impl Game<'_> {
         let duration_scale = f64::from(stack.potion_duration_scale());
         // Every player in range (`ThrownSplashPotion.applySplash` over
         // `LivingEntity`s, the players among them).
-        self.for_each_player(|g| g.splash_on_player(&effects, at, age, owner, duration_scale));
+        self.for_each_player(|g| {
+            g.splash_on_player(&effects, at, age, potion_id, owner, duration_scale)
+        });
         // Mobs take the instant effects (undead invert healing and harming).
         let undead = &self.items().entity_type_tags;
+        let effect_source = self.potion_owner_entity(owner.who(), owner.guest);
         let mut hits = Vec::new();
-        for (i, m) in self.mobs.iter().enumerate() {
+        for m in &self.mobs {
             if m.alive()
                 && let Some(d2) = splash_distance_sqr(at, age, m.bounds())
             {
@@ -2597,10 +2731,10 @@ impl Game<'_> {
                     m.kind.flags.entity_tag_slot,
                     sunrise_client::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
-                hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
+                hits.push((m.id, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
-        for (i, intensity, inverted) in hits {
+        for (mob_id, intensity, inverted) in hits {
             for (id, duration, amp) in &effects {
                 let harm = match *id {
                     "instant_damage" => !inverted,
@@ -2609,13 +2743,18 @@ impl Game<'_> {
                         // `Potion.applySplash`: timed effects last in
                         // proportion to how close the mob was.
                         let d = (intensity * f64::from(*duration) * duration_scale + 0.5) as i32;
-                        if d > 20
-                            && let Some(name) = mob_effect_id(id)
-                        {
-                            self.mobs[i].add_effect(name, d, *amp);
+                        if d > 20 {
+                            self.add_mob_effect(
+                                mob_id,
+                                EffectInstance::new(id, d, *amp),
+                                effect_source,
+                            );
                         }
                         continue;
                     }
+                };
+                let Some(i) = self.mobs.iter().position(|m| m.id == mob_id && !m.removed) else {
+                    break;
                 };
                 let m = &mut self.mobs[i];
                 if harm && m.species() == sunrise_client::mobs::Species::Enderman {
@@ -2628,13 +2767,26 @@ impl Game<'_> {
                 } else if harm {
                     // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(potion, owner).
                     let harm = (intensity * f64::from(6 << amp) + 0.5) as i32 as f32;
-                    let source = Damage::indirect_magic(owner.who(), [at.x, at.y, at.z]);
-                    let id = m.id;
-                    let mut attack = self.potion_attack(owner.who(), owner.guest);
+                    let source = Damage::indirect_magic(
+                        "minecraft:splash_potion",
+                        owner.who(),
+                        [at.x, at.y, at.z],
+                    );
+                    let mob = m.id;
+                    let mut attack = self.potion_attack(
+                        owner.who(),
+                        owner.guest,
+                        (potion_id != 0).then_some((
+                            potion_id,
+                            DirectEntity::Projectile,
+                            "minecraft:splash_potion",
+                        )),
+                    );
                     attack.projectile = self.combat.attack().projectile;
                     attack.projectile_kind = self.combat.attack().projectile_kind;
                     attack.projectile_type = self.combat.attack().projectile_type;
-                    let plan = self.prepare_knockback_credit(id as i32, owner.who(), &attack);
+                    attack.enchantment_direct = self.combat.attack().enchantment_direct.clone();
+                    let plan = self.prepare_knockback_credit(mob as i32, owner.who(), &attack);
                     let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
                     self.mobs[i].damage_by(
                         crate::game::entity::damage_level_of!(self, &attack, &mut credit, None),
@@ -2646,6 +2798,7 @@ impl Game<'_> {
                 } else {
                     m.heal(
                         &self.loop_context,
+                        &|| crate::game::entity::hit_reads_of!(self),
                         (intensity * f64::from(4 << amp) + 0.5) as i32 as f32,
                     );
                 }
@@ -2825,6 +2978,137 @@ impl Game<'_> {
             "active": self.potions.effects.list.iter().map(|e| serde_json::json!({ "id": e.id, "duration": e.duration, "amplifier": e.amplifier })).collect::<Vec<_>>(),
             "thrown": self.potions.thrown.iter().map(|t| [t.position.x, t.position.y, t.position.z]).collect::<Vec<_>>(),
         })
+    }
+}
+
+/// The live player's effect pass (`PlayerEffects::tick_on`), keeping
+/// `self.potions.effects` resident on `Game` without cloning `EffectInstance`s
+/// and checking `MobEffectEvent.Expired` only when an effect actually expires
+/// and a listener is subscribed.
+impl EffectTickHost for Game<'_> {
+    fn effects(&self) -> &PlayerEffects {
+        &self.potions.effects
+    }
+    fn effects_mut(&mut self) -> &mut PlayerEffects {
+        &mut self.potions.effects
+    }
+    fn apply_action(&mut self, action: EffectAction) {
+        self.apply_effect_action(action);
+    }
+    fn tick_special(&mut self, e: TickingEffect, t: i32) -> OmenTick {
+        match e.id {
+            "bad_omen" => self.omen_tick(e),
+            "raid_omen" if t == 1 => self.omen_tick(e),
+            id if brewing::is_mod_effect(id) => {
+                let Some((holder_id, health, max_health, food)) =
+                    self.player.as_mut().map(|player| {
+                        let max_health =
+                            player.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
+                        let food = &player.health.food;
+                        (
+                            player.entity_id as u32,
+                            player.health.health(),
+                            max_health,
+                            Some(PlayerFood::from(mod_api::__private::built::PlayerFood {
+                                level: food.food,
+                                saturation: food.saturation,
+                                exhaustion: food.exhaustion,
+                            })),
+                        )
+                    })
+                else {
+                    return OmenTick::Remove;
+                };
+                if let Some(epoch) = self.native_lifecycle.epoch() {
+                    let holder = LivingRef::new(EntityRef::new(epoch, holder_id));
+                    let (keep, changes) = self.mod_effect_tick(
+                        e.registry_index,
+                        None,
+                        t,
+                        e.amplifier,
+                        holder,
+                        health,
+                        max_health,
+                        food,
+                        self.potions
+                            .effects
+                            .list
+                            .iter()
+                            .filter_map(|effect| effect.registry_index),
+                    );
+                    let actions: Vec<EffectAction> = {
+                        let registry = &self.health_resources.damage;
+                        changes
+                            .into_iter()
+                            .filter_map(|change| match change {
+                                EffectTickChange::Heal(amount) => Some(EffectAction::Heal(amount)),
+                                // An unregistered damage type hurts nothing.
+                                EffectTickChange::Hurt(source, amount) => {
+                                    NamedDamage::registered(registry, &source)
+                                        .map(|damage| EffectAction::Hurt(damage.name, amount))
+                                }
+                                EffectTickChange::AddExhaustion(amount) => {
+                                    Some(EffectAction::Exhaust(amount))
+                                }
+                                EffectTickChange::Eat(nutrition, saturation) => {
+                                    Some(EffectAction::Eat(nutrition, saturation))
+                                }
+                                _ => unreachable!("EffectTickChange: unhandled variant"),
+                            })
+                            .collect()
+                    };
+                    for action in actions {
+                        self.apply_effect_action(action);
+                    }
+                    if keep {
+                        OmenTick::Continue
+                    } else {
+                        OmenTick::Remove
+                    }
+                } else {
+                    OmenTick::Continue
+                }
+            }
+            "absorption"
+                if self
+                    .player
+                    .as_ref()
+                    .is_some_and(|p| p.health.absorption() <= 0.0) =>
+            {
+                OmenTick::Remove
+            }
+            _ => OmenTick::Continue,
+        }
+    }
+    fn add_effect(&mut self, effect: EffectInstance) -> bool {
+        let target_id = effect.id;
+        let had = self.potions.effects.get(target_id).is_some();
+        self.add_player_effect(effect);
+        !had && self.potions.effects.get(target_id).is_some()
+    }
+    fn on_promoted(&mut self, _: &'static str, registry_index: Option<usize>, amplifier: i32) {
+        self.update_player_effect_attributes(registry_index, amplifier, true);
+    }
+    fn on_removed(&mut self, _: &'static str, registry_index: Option<usize>) {
+        self.remove_player_effect_attributes(&[registry_index]);
+    }
+    fn keep_expired(&self, effect: TickingEffect) -> bool {
+        if self.remote.is_some() || !mod_api::__private::listened(mod_api::HookId::MobEffectExpired)
+        {
+            return false;
+        }
+        let Some(player) = self.effect_living_ref(None) else {
+            return false;
+        };
+        let index = effect.registry_index.expect("active effect registry index");
+        let mut cancel = false;
+        self.native_mob_effect_expired(
+            player,
+            mod_api::__private::effect_key_by_index(index).expect("effects resolved at load"),
+            effect.amplifier,
+            &mut cancel,
+        );
+        cancel
     }
 }
 
@@ -3323,12 +3607,11 @@ pub(super) mod tests {
                         ("test:nourishment", "effect-owner"),
                         ("other-mod:foreign", "other-mod"),
                     ]
-                    .map(|(id, owner)| (
-                        id.into(),
+                    .map(|(id, owner)| brewing::ModEffect::new(
+                        id,
                         0,
                         brewing::Category::Beneficial,
-                        None,
-                        owner.into(),
+                        owner,
                     ))
                 ));
                 super::super::native_entity_refs::tests::with_game(|game| {
@@ -3553,12 +3836,11 @@ pub(super) mod tests {
                 .collect::<Vec<_>>()
                 .into(),
         );
-        assert!(brewing::register_mod_effects([(
-            "test:effect".into(),
+        assert!(brewing::register_mod_effects([brewing::ModEffect::new(
+            "test:effect",
             0,
             brewing::Category::Neutral,
-            None,
-            "test-potions".into(),
+            "test-potions",
         )]));
         applied
     }
@@ -3688,6 +3970,246 @@ pub(super) mod tests {
             game.tick_mob_effects();
             assert_eq!(game.player.as_ref().unwrap().health.health(), 1.0);
         });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn mob_effect_added_event_and_part_on_effect_added_contract() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::potions::tests::mob_effect_added_event_and_part_on_effect_added_contract",
+            "SUNRISE_EFFECT_ADDED_CHILD",
+            &["added"],
+        ) {
+            return;
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        enum Record {
+            Bus {
+                entity: u32,
+                effect: Option<String>,
+                old: Option<(i32, i32)>,
+                new: (i32, i32),
+                live: Option<(i32, i32)>,
+                source: Option<u32>,
+            },
+            Part {
+                entity: u32,
+                effect: Option<String>,
+                amplifier: i32,
+                live: Option<(i32, i32)>,
+            },
+        }
+        #[derive(Clone)]
+        struct Observer {
+            log: Arc<Mutex<Vec<Record>>>,
+            deny: Arc<AtomicBool>,
+        }
+        #[mod_api::sunrise_part]
+        impl mod_api::MobEffectPart for Observer {
+            fn on_effect_added(
+                &self,
+                host: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::OnEffectAddedEvent,
+            ) {
+                let live = event
+                    .entity
+                    .effect(host, event.effect)
+                    .map(|e| (e.duration, e.amplifier));
+                self.log.lock().unwrap().push(Record::Part {
+                    entity: event.entity.entity().id(),
+                    effect: event.effect.id(host).map(str::to_owned),
+                    amplifier: event.amplifier,
+                    live,
+                });
+            }
+        }
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Observer {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                let effect = r.effect_key("test:comfort");
+                r.mob_effect_part(&effect, self.clone()).unwrap();
+            }
+            fn mob_effect_applicable(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::MobEffectApplicableEvent,
+            ) -> Option<mod_api::EffectApplicable> {
+                self.deny
+                    .load(Ordering::SeqCst)
+                    .then_some(mod_api::EffectApplicable::Deny)
+            }
+            fn mob_effect_added(
+                &self,
+                host: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::MobEffectAddedEvent<'_>,
+            ) {
+                let live = event
+                    .entity
+                    .effect(host, event.new_effect.id)
+                    .map(|e| (e.duration, e.amplifier));
+                self.log.lock().unwrap().push(Record::Bus {
+                    entity: event.entity.entity().id(),
+                    effect: event.new_effect.id.id(host).map(str::to_owned),
+                    old: event.old_effect.map(|e| (e.duration, e.amplifier)),
+                    new: (event.new_effect.duration, event.new_effect.amplifier),
+                    live,
+                    source: event.source.map(|s| s.id()),
+                });
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let deny = Arc::new(AtomicBool::new(false));
+        let observer = Observer {
+            log: log.clone(),
+            deny: deny.clone(),
+        };
+        mod_platform::testing::with_mods(
+            Arc::from([mod_api::ModEntry::new("effect-owner", Box::new(observer))]),
+            || {
+                assert!(brewing::register_mod_effects([brewing::ModEffect::new(
+                    "test:comfort",
+                    0,
+                    brewing::Category::Beneficial,
+                    "effect-owner",
+                )]));
+                super::super::native_entity_refs::tests::with_game(|game| {
+                    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+                    game.player.as_mut().unwrap().entity_id = 20;
+                    super::super::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                    let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+                    let spider = game
+                        .res
+                        .mob_types()
+                        .get("minecraft:spider")
+                        .unwrap()
+                        .clone();
+                    let wither = game
+                        .res
+                        .mob_types()
+                        .get("minecraft:wither")
+                        .unwrap()
+                        .clone();
+                    game.mobs.push(Mob::new(21, cow, Vec3::ZERO, 0.0));
+                    game.mobs.push(Mob::new(22, spider, Vec3::ZERO, 0.0));
+                    game.mobs.push(Mob::new(23, wither, Vec3::ZERO, 0.0));
+
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let player_source = game.entity(20);
+                    let cow_source = game.entity(21);
+
+                    // 1. Vanilla effect on player: first add and unchanged reapplication both fire
+                    //    the global bus event pre-mutation, with source and old/new snapshots.
+                    assert!(
+                        game.add_player_effect_from(
+                            EffectInstance::new("speed", 200, 0),
+                            cow_source,
+                        )
+                    );
+                    assert!(!game.add_player_effect(EffectInstance::new("speed", 100, 0)));
+                    assert_eq!(
+                        std::mem::take(&mut *log.lock().unwrap()),
+                        vec![
+                            Record::Bus {
+                                entity: 20,
+                                effect: Some("minecraft:speed".into()),
+                                old: None,
+                                new: (200, 0),
+                                live: None,
+                                source: Some(21),
+                            },
+                            Record::Bus {
+                                entity: 20,
+                                effect: Some("minecraft:speed".into()),
+                                old: Some((200, 0)),
+                                new: (100, 0),
+                                live: Some((200, 0)),
+                                source: None,
+                            },
+                        ]
+                    );
+
+                    // 2. Mod effect on mob: first add fires bus pre-mutation then Part post-insert;
+                    //    stronger and unchanged reapplications fire bus pre-mutation only.
+                    let comfort = brewing::effect("test:comfort").unwrap();
+                    assert!(game.add_mob_effect(
+                        21,
+                        EffectInstance::from_def(comfort, 100, 1),
+                        player_source,
+                    ));
+                    assert!(game.add_mob_effect(
+                        21,
+                        EffectInstance::from_def(comfort, 200, 2),
+                        None,
+                    ));
+                    assert!(!game.add_mob_effect(
+                        21,
+                        EffectInstance::from_def(comfort, 50, 0),
+                        None,
+                    ));
+                    assert_eq!(
+                        std::mem::take(&mut *log.lock().unwrap()),
+                        vec![
+                            Record::Bus {
+                                entity: 21,
+                                effect: Some("test:comfort".into()),
+                                old: None,
+                                new: (100, 1),
+                                live: None,
+                                source: Some(20),
+                            },
+                            Record::Part {
+                                entity: 21,
+                                effect: Some("test:comfort".into()),
+                                amplifier: 1,
+                                live: Some((100, 1)),
+                            },
+                            Record::Bus {
+                                entity: 21,
+                                effect: Some("test:comfort".into()),
+                                old: Some((100, 1)),
+                                new: (200, 2),
+                                live: Some((100, 1)),
+                                source: None,
+                            },
+                            Record::Bus {
+                                entity: 21,
+                                effect: Some("test:comfort".into()),
+                                old: Some((200, 2)),
+                                new: (50, 0),
+                                live: Some((200, 2)),
+                                source: None,
+                            },
+                        ]
+                    );
+
+                    // 3. Refused effects (spider poison, WitherBoss.addEffect, mob_effect_applicable
+                    //    Deny) and load_effect emit neither the bus event nor the Part callback.
+                    assert!(!game.add_mob_effect(22, EffectInstance::new("poison", 100, 0), None));
+                    assert!(!game.add_mob_effect(
+                        23,
+                        EffectInstance::from_def(comfort, 100, 0),
+                        None,
+                    ));
+                    deny.store(true, Ordering::SeqCst);
+                    assert!(!game.add_player_effect(EffectInstance::from_def(comfort, 100, 0)));
+                    deny.store(false, Ordering::SeqCst);
+                    game.mobs[0].load_effect(sunrise_client::mobs::StoredEffect::new(
+                        "minecraft:regeneration",
+                        100,
+                        0,
+                    ));
+                    assert!(log.lock().unwrap().is_empty());
+                });
+            },
+        );
     }
 
     /// A mod effect's damage type keeps its registry id and tags whether it is
@@ -4154,7 +4676,7 @@ pub(super) mod tests {
             fn gather_effect_screen_tooltips(
                 &self,
                 _: &dyn ClientHost,
-                event: &mut GatherEffectScreenTooltipsEvent<'_>,
+                event: &mut GatherEffectScreenTooltipsEvent<'_, '_>,
             ) {
                 self.calls.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(
@@ -4163,11 +4685,7 @@ pub(super) mod tests {
                 );
                 assert_eq!((event.effect.duration, event.effect.amplifier), (450, 1));
                 assert_eq!(event.screen.id, self.screen);
-                let initial: Vec<_> = event
-                    .tooltip
-                    .iter()
-                    .map(|(text, color)| (text.clone(), *color))
-                    .collect();
+                let initial: Vec<_> = event.tooltip.iter().collect();
                 if self.case.default_tooltip {
                     assert_eq!(
                         initial,
@@ -4184,7 +4702,8 @@ pub(super) mod tests {
                 } else {
                     event
                         .tooltip
-                        .push((mod_api::Text::literal("Fast feet"), 0xff55ffff));
+                        .push((mod_api::Text::literal("Fast feet"), 0xff55ffff))
+                        .unwrap();
                 }
             }
         }
@@ -4435,6 +4954,7 @@ mod xp_bottle_tests {
                     at,
                     None,
                     face,
+                    0,
                     0,
                     &PotionOwner::default(),
                     false,
@@ -5312,5 +5832,230 @@ pub(in crate::game) mod arrow_contents {
             );
         }
         std::fs::write(output, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tick_effects_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use sunrise_client::chunk::Chunk;
+
+    #[test]
+    #[ignore = "daily"]
+    fn bad_omen_production_tick_stops_on_raid_omen_insert_and_borrows_hidden_chains() {
+        struct CountExpired(Arc<AtomicUsize>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for CountExpired {
+            fn mob_effect_expired(
+                &self,
+                _: &dyn mod_api::Host,
+                _: &mut mod_api::MobEffectExpiredEvent,
+            ) -> mod_api::Flow {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                mod_api::Flow::Continue
+            }
+        }
+
+        let expired_calls = Arc::new(AtomicUsize::new(0));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "row6-prod-test",
+            Box::new(CountExpired(expired_calls.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            super::super::native_entity_refs::tests::with_game(|game| {
+                game.enter_level(super::super::Dim::Overworld).unwrap();
+                game.options.dedicated = Some(Vec::new());
+                for cx in -1..=1 {
+                    for cz in -1..=1 {
+                        game.world
+                            .chunks
+                            .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+                    }
+                }
+                let registry = game.pack.assets.registry;
+                let foot = registry.default_state("minecraft:white_bed").unwrap();
+                let mut head_state = registry.state(foot).unwrap().clone();
+                head_state.properties.insert("part".into(), "head".into());
+                let head = registry.id(&head_state).unwrap();
+                game.world.set(2, 64, 2, foot).unwrap();
+                game.world.set(2, 64, 1, head).unwrap();
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:villager")
+                    .unwrap()
+                    .clone();
+                let mut villager = Mob::new(162, kind, Vec3::new(3.5, 64.0, 2.5), 0.0);
+                villager.no_ai = true;
+                villager.extra.bed = Some([2, 64, 1]);
+                game.mobs.push(villager);
+                game.player = Some(
+                    sunrise_client::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(2.5, 64.0, 2.5),
+                    )
+                    .unwrap(),
+                );
+                assert!(!game.village_centers().is_empty());
+
+                // 1. Production Bad Omen -> Raid Omen insertion order:
+                // strength (before bad_omen) ticks; bad_omen inserts raid_omen and stops
+                // the pass (vanilla CME), so bad_omen and speed stay un-decremented.
+                game.potions.effects = PlayerEffects::default();
+                game.potions
+                    .effects
+                    .add(EffectInstance::new("strength", 50, 0));
+                game.potions
+                    .effects
+                    .add(EffectInstance::new("bad_omen", 100, 1));
+                game.potions
+                    .effects
+                    .add(EffectInstance::new("speed", 50, 0));
+
+                game.tick_mob_effects();
+                assert_eq!(game.potions.effects.get("strength").unwrap().duration, 49);
+                assert_eq!(game.potions.effects.get("bad_omen").unwrap().duration, 100);
+                assert_eq!(game.potions.effects.get("speed").unwrap().duration, 50);
+                let raid_omen = game
+                    .potions
+                    .effects
+                    .get("raid_omen")
+                    .expect("raid_omen inserted");
+                assert_eq!((raid_omen.duration, raid_omen.amplifier), (600, 1));
+
+                // Second tick: strength ticks, bad_omen refreshes raid_omen and is removed,
+                // speed and raid_omen both tick down in order.
+                game.tick_mob_effects();
+                assert_eq!(game.potions.effects.get("strength").unwrap().duration, 48);
+                assert!(game.potions.effects.get("bad_omen").is_none());
+                assert_eq!(game.potions.effects.get("speed").unwrap().duration, 49);
+                let raid_omen = game
+                    .potions
+                    .effects
+                    .get("raid_omen")
+                    .expect("raid_omen survives");
+                assert_eq!((raid_omen.duration, raid_omen.amplifier), (599, 1));
+
+                // 2. Hidden effect promotion on duration == 1 must not fire MobEffectExpired.
+                game.potions.effects = PlayerEffects::default();
+                game.potions
+                    .effects
+                    .add(EffectInstance::new("speed", 100, 0));
+                game.potions.effects.add(EffectInstance::new("speed", 1, 1));
+                expired_calls.store(0, Ordering::Relaxed);
+                game.tick_mob_effects();
+                assert_eq!(
+                    expired_calls.load(Ordering::Relaxed),
+                    0,
+                    "promoted hidden effect must not fire MobEffectExpired"
+                );
+                let speed = game.potions.effects.get("speed").unwrap();
+                assert_eq!((speed.amplifier, speed.duration), (0, 99));
+
+                // 3. Steady-state tick_on over boxed hidden chains makes zero heap allocations.
+                game.potions.effects = PlayerEffects::default();
+                for id in ["speed", "haste", "strength", "jump_boost"] {
+                    game.potions.effects.add(EffectInstance::new(id, 400, 0));
+                    game.potions.effects.add(EffectInstance::new(id, 200, 1));
+                }
+                let ((), allocs) = sunrise_threads::allocation_count::measure(|| {
+                    PlayerEffects::tick_on(game);
+                });
+                assert_eq!(
+                    allocs, 0,
+                    "borrowed PlayerEffects::tick_on must not allocate"
+                );
+            });
+        });
+    }
+}
+
+/// #4473: the player's own attribute map, which its movement, the hits and
+/// the sync read, takes a content mod's declared modifier as vanilla's
+/// effects' (`onEffectAdded`, `onEffectUpdated`, `onEffectsRemoved`).
+#[cfg(test)]
+mod declared_modifier_player_tests {
+    use super::*;
+    use sunrise_client::brewing::{Category, ModEffect, register_mod_effects};
+    use sunrise_client::motion::PlayerMotion;
+
+    /// `testfx:lucky`, +1 luck per level, in the mod API's registry too (the
+    /// removal and the tick ask its events): process-wide, so the test runs
+    /// in a fresh child process.
+    fn lucky_mod() {
+        use mod_api::{self, *};
+        struct LuckyMod;
+        #[mod_api::__subscriptions]
+        impl Hooks for LuckyMod {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.effect_key("testfx:lucky");
+            }
+        }
+        mod_platform::__private::install(vec![ModEntry::new("testfx", Box::new(LuckyMod))].into());
+        assert!(register_mod_effects([ModEffect {
+            modifiers: vec![(
+                "minecraft:luck".into(),
+                "testfx:effect/lucky".into(),
+                1.0,
+                sunrise_world::attributes::Operation::AddValue,
+            )],
+            ..ModEffect::new("testfx:lucky", 1, Category::Beneficial, "testfx")
+        }]));
+    }
+
+    /// The modifier is written on add, rewritten for a higher amplifier and
+    /// for the hidden instance taking over in the effect tick, and taken off
+    /// by a removal and by the effect running out: the tick's actions carry
+    /// the instance's registry index to the writes.
+    #[test]
+    #[ignore = "daily"]
+    fn a_declared_modifier_follows_the_players_effect_in_its_attribute_map() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::potions::declared_modifier_player_tests::a_declared_modifier_follows_the_players_effect_in_its_attribute_map",
+            "SUNRISE_DECLARED_MODIFIER_PLAYER_CHILD",
+            &["lucky"],
+        ) {
+            return;
+        }
+        lucky_mod();
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let lucky = brewing::effect("testfx:lucky").unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            let luck = |game: &mut Game<'_>| {
+                game.player
+                    .as_mut()
+                    .unwrap()
+                    .attribute("minecraft:luck")
+                    .unwrap()
+            };
+            assert_eq!(luck(game), 0.0);
+            assert!(game.apply_player_effect(EffectInstance::from_def(lucky, -1, 0)));
+            assert_eq!(luck(game), 1.0);
+            assert!(game.apply_player_effect(EffectInstance::from_def(lucky, -1, 2)));
+            assert_eq!(luck(game), 3.0);
+            assert!(game.remove_player_effects(None));
+            assert_eq!(luck(game), 0.0);
+            // Amplifier 1 for 2 ticks over amplifier 0 for 6: the hidden
+            // instance takes over, then runs out.
+            assert!(game.apply_player_effect(EffectInstance::from_def(lucky, 6, 0)));
+            assert!(game.apply_player_effect(EffectInstance::from_def(lucky, 2, 1)));
+            assert_eq!(luck(game), 2.0);
+            let active = |game: &Game<'_>| game.potions.effects.get(lucky.id).map(|e| e.amplifier);
+            for _ in 0..3 {
+                game.tick_mob_effects();
+            }
+            assert_eq!(active(game), Some(0));
+            assert_eq!(luck(game), 1.0);
+            for _ in 0..10 {
+                game.tick_mob_effects();
+            }
+            assert_eq!(active(game), None);
+            assert_eq!(luck(game), 0.0);
+        });
     }
 }

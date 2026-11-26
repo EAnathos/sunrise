@@ -224,11 +224,16 @@ impl Game<'_> {
         self.repro_on_exit();
         self.finish_perf();
         self.connection_left(sunrise_hooks::connection::Left::Quit);
-        if self.title.is_some() || self.client.saved_for_exit {
+        if self.client.saved_for_exit {
             return Ok(());
         }
-        // exitWorldAndClose disconnects the client from its world.
+        // Minecraft.exitWorldAndClose calls disconnectWithProgressScreen even
+        // when no level is open (including quitting from the title screen).
         self.client_logging_out();
+        if self.title.is_some() {
+            self.client.saved_for_exit = true;
+            return Ok(());
+        }
         // Native application termination can bypass the close request, so make the same
         // client-side worker abort explicit before the game-owned streaming state is dropped.
         self.streaming.abort_generation();
@@ -269,6 +274,11 @@ impl Game<'_> {
         // title screen is nonsense.
         self.repro_world_closed();
         self.clear_waypoints();
+        // The closed world's timelines must not reach the next world's levels.
+        sunrise_client::environment::Environment::set_level_attributes(
+            Vec::new(),
+            Default::default(),
+        );
         self.client.post_effects.clear();
         self.clear_spectated_entity_post_effect();
         // Mod screens' living scenes go with the world their entities were copied from.

@@ -126,6 +126,12 @@ impl Game<'_> {
         if let Some(u) = self.saved_player_uuid() {
             set_key(&mut tag, "UUID", Tag::IntArray(u.to_vec()));
         }
+        // Entity.saveWithoutId: the live `portalCooldown`, the player's own on its turn.
+        set_key(
+            &mut tag,
+            "PortalCooldown",
+            Tag::Int(self.portals.player.cooldown),
+        );
         // NbtPredicate.getEntityTagToCompare: a player's held stack.
         let selected = self.level.selected_slot;
         let held = match tag.get("Inventory") {
@@ -381,7 +387,7 @@ impl Game<'_> {
                         join: Default::default(),
                         id,
                         kind: "minecraft:area_effect_cloud".into(),
-                        item_transformation: None,
+                        display: None,
                         interaction: None,
                         knot_check: None,
                         eye: None,
@@ -480,9 +486,11 @@ impl Game<'_> {
                 self.bolt_tag(b, uuid, include_id)
             }
             // LeashFenceKnotEntity saves nothing of its own: the common
-            // entity fields, as an explicitly summoned knot's.
+            // entity fields, as an explicitly summoned knot's, with the base state
+            // a mod set (`Entity.saveWithoutId`).
             Target::Knot(id) => {
                 let fence = self.natural_knot(id)?;
+                let base = self.read_entity_base(Target::Knot(id))?.base;
                 let uuid = *self.persist.uuids.get(&id)?;
                 let knot = super::OtherEntity {
                     size_answer: None,
@@ -494,16 +502,16 @@ impl Game<'_> {
                     position: sunrise_client::mobs::leash::knot_state(fence).position,
                     yaw: 0.0,
                     pitch: 0.0,
-                    item_transformation: None,
+                    display: None,
                     interaction: None,
                     knot_check: None,
                     eye: None,
                 };
                 let mut tag = self.other_to_nbt(&knot, uuid);
-                // Entity.saveWithoutId writes `remainingFireTicks` always; the
-                // knot's never changes (BlockAttachedEntity.tick has no
-                // baseTick).
-                set_key(&mut tag, "Fire", Tag::Short(0));
+                // BlockAttachedEntity.tick has no baseTick: only a mod changes the fire.
+                if let Tag::Compound(map) = &mut tag {
+                    base.write(map, crate::game::native_entity_base::owned::ALL);
+                }
                 tag
             }
         };
@@ -565,6 +573,7 @@ impl Game<'_> {
                 .ok_or_else(stale)?;
                 sunrise_client::mobs::armor::prepare(&new, &self.motion.attributes);
                 self.resolve_loaded_profession(&mut new);
+                entity_nbt::read_mob_variants(&mut new, &tag, self.world_variants());
                 let unresolved = self
                     .stations()
                     .professions
@@ -647,7 +656,7 @@ impl Game<'_> {
                     // Mob.readAdditionalSaveData updates persistent home fields,
                     // while retaining the rest of the live AI/runtime state.
                     entity_nbt::read_mob_home(slot, &tag);
-                    slot.extra.armor_attributes = old.extra.armor_attributes;
+                    slot.extra.generic_attributes = old.extra.generic_attributes;
                     // LivingEntity.lastEquipmentItems is runtime state Entity.load
                     // keeps: the next tick swaps the archetype modifiers.
                     slot.extra.adopted_body = old.extra.adopted_body;
@@ -674,18 +683,17 @@ impl Game<'_> {
                     .position(|o| o.id == id)
                     .ok_or_else(stale)?;
                 let slot = &self.others[i];
-                let mut new = Self::other_from_nbt(&mut tag, id, &slot.kind).ok_or_else(stale)?;
+                let mut new = self
+                    .other_from_nbt(&mut tag, id, &slot.kind)
+                    .ok_or_else(stale)?;
                 new.join = slot.join;
-                let is_display = matches!(
-                    slot.kind.as_str(),
-                    "minecraft:block_display" | "minecraft:item_display" | "minecraft:text_display"
-                );
+                if let Some(display) = &new.display {
+                    crate::game::persist::display::strip_display_nbt(display, &mut tag);
+                    self.persist.force_meta(id, 8);
+                }
                 self.others.update(i, |slot| *slot = new);
                 // `EntityDataAccessor.setData` keeps the entity's UUID.
                 set_key(&mut tag, "UUID", Tag::IntArray(self.uuid_for(id).to_vec()));
-                if is_display {
-                    self.persist.force_meta(id, 8);
-                }
             }
             Target::Item(id) => {
                 let mut new = entity_nbt::item_entity_from_nbt(&tag, id, 0.0).ok_or_else(stale)?;
@@ -718,6 +726,8 @@ impl Game<'_> {
                     // Entity.load keeps the existing entity's firstTick state
                     // and its place in the level's join order.
                     new.first_tick = slot.first_tick;
+                    new.random = slot.random.clone();
+                    new.body_yaw = slot.body_yaw;
                     new.join = slot.join;
                     sunrise_client::join_seq::store_back(slot, new);
                 }
@@ -930,7 +940,7 @@ impl Game<'_> {
                 let (pos, facing) =
                     entity_nbt::painting_placement_from_nbt(&tag).ok_or_else(stale)?;
                 let known = entity_nbt::painting_from_nbt(&tag)
-                    .and_then(|(_, _, v)| self.painting_variants.get(&v?).cloned());
+                    .and_then(|(_, _, v)| world_paintings!(self).get(&v?).cloned());
                 let p = self
                     .paintings
                     .iter_mut()
@@ -1181,7 +1191,7 @@ impl Game<'_> {
             .state(state)
             .map_or_else(|| "minecraft:air".into(), |s| s.name.to_string())
     }
-    fn raw_mut(&mut self, t: Target) -> Option<&mut Tag> {
+    pub(in crate::game) fn raw_mut(&mut self, t: Target) -> Option<&mut Tag> {
         match t {
             Target::Player => Some(self.level.player_extra.get_or_insert_with(empty)),
             Target::Guest(conn) => self
@@ -1435,7 +1445,8 @@ impl Game<'_> {
     /// Comparators and decorated pots come from their own views; any other
     /// entry gets what the model keeps outside it: the hopper's
     /// `TransferCooldown` (`HopperBlockEntity.saveAdditional`), the custom
-    /// name and the pending loot table.
+    /// name and the pending loot table, over the NBT it was loaded from (stored
+    /// components and keys Sunrise does not model, as `live_full_metadata` gives a loot roll).
     fn full_block_entity_data(&self, p: [i32; 3]) -> Option<Tag> {
         if let Some(tag) = self.comparator_data(p).or_else(|| self.pot_data(p)) {
             return Some(tag);
@@ -1450,7 +1461,7 @@ impl Game<'_> {
             .and_then(|chunk| chunk.saved.as_ref())
             .and_then(|saved| saved.pending_loot.get(&key));
         let items = self.items();
-        Some(save::block_entity_encode::data_with(
+        let current = save::block_entity_encode::data_with(
             key,
             e,
             &name,
@@ -1462,6 +1473,15 @@ impl Game<'_> {
             },
             items,
             |row| self.capture_block_entity_payload(key, &name, row, items),
+        );
+        // Over the NBT it was loaded from, as the chunk save and a loot roll read it.
+        Some(crate::game::spill::live_full_metadata(
+            &self.world,
+            key,
+            e,
+            &name,
+            items,
+            current,
         ))
     }
     pub(in crate::game) fn set_data_of(&mut self, r: &DataRef, tag: Tag) -> R<()> {
@@ -1545,6 +1565,9 @@ impl Game<'_> {
     /// What `BlockDataAccessor.setData` tells the world after a load: `setChanged` and
     /// `sendBlockUpdated(3)`, even when the block state stays the same.
     pub(in crate::game) fn block_entity_updated(&mut self, key: (i32, i32, i32)) {
+        if self.defer_placed_block_entity_update(key) {
+            return;
+        }
         self.mark_block_entity_updated(key);
         let state = self.world.block(key.0, key.1, key.2);
         // Redraw what shows the block entity (signs, banners).
@@ -1961,22 +1984,19 @@ impl Game<'_> {
     /// Spawn an entity from its compound (`EntityType.loadEntityRecursive`);
     /// returns what was created.
     pub(in crate::game) fn spawn_entity_from_nbt(&mut self, tag: Tag) -> Option<Target> {
+        self.spawn_staged_entity_from_nbt(self.stage_entity_tree(tag)?)
+    }
+
+    fn spawn_staged_entity_from_nbt(
+        &mut self,
+        tree: crate::game::persist::StagedEntityTree,
+    ) -> Option<Target> {
         let key = {
-            let p = entity_nbt::position(&tag)?;
+            let p = entity_nbt::position(tree.tag())?;
             ((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
         };
-        // Only this stack spawns now: the entities of chunks that finished
-        // loading wait for the level's entity tick, as in vanilla
-        // (PersistentEntitySectionManager.processPendingLoads), and must not
-        // take the ids counted as this stack's.
-        let mut waiting = std::mem::take(&mut self.world.loaded_entities);
         let before = self.server.next_entity;
-        let mut tag = tag;
-        crate::game::persist::mark_fresh(&mut tag);
-        self.world.queue_entity_nbt(key, vec![tag]);
-        self.spawn_loaded_entities();
-        waiting.append(&mut self.world.loaded_entities);
-        self.world.loaded_entities = waiting;
+        self.spawn_staged_entity_tree(key, tree);
         if self.server.next_entity == before {
             return None;
         }
@@ -2043,10 +2063,37 @@ impl Game<'_> {
         pos: [f64; 3],
         nbt: &str,
     ) -> R<Option<Target>> {
-        let (mut tag, _) = parse_snbt(nbt).map_err(|e| err("argument.nbt.invalid", &[&e]))?;
-        if !matches!(tag, Tag::Compound(_)) {
+        let (tag, _) = parse_snbt(nbt).map_err(|e| err("argument.nbt.invalid", &[&e]))?;
+        let Tag::Compound(nbt) = tag else {
             return Err(err("argument.nbt.expected.compound", &[]));
+        };
+        self.summon_from_compound(kind, pos, nbt)
+    }
+
+    /// `SummonCommand.createEntity` with explicit NBT, shared by commands and level handles.
+    pub(in crate::game) fn summon_from_compound(
+        &mut self,
+        kind: &str,
+        pos: [f64; 3],
+        nbt: Compound,
+    ) -> R<Option<Target>> {
+        if !summon_position_ok(pos) {
+            return Err(err("commands.summon.invalidPosition", &[]));
         }
+        if matches!(kind, "minecraft:player" | "minecraft:fishing_bobber") {
+            return Err(err("entity.not_summonable", &[&kind]));
+        }
+        let peaceful = self.difficulty_id() == 0;
+        if peaceful
+            && self
+                .res
+                .mob_types()
+                .get(kind)
+                .is_some_and(|t| !t.allowed_in_peaceful())
+        {
+            return Err(err("commands.summon.failed.peaceful", &[]));
+        }
+        let mut tag = Tag::Compound(nbt);
         // SummonCommand.createEntity with an NBT argument passes
         // `finalize = false`: the mob is what its compound says, and the
         // `sunrise:finalize` marker worldgen leaves on a structure mob is not
@@ -2063,15 +2110,18 @@ impl Game<'_> {
             });
             set_key(&mut tag, "home_pos", Tag::IntArray(home.to_vec()));
         }
-        if self.difficulty_id() == 0 {
+        if peaceful {
             self.prune_peaceful_summon_passengers(&mut tag);
         }
         place_summoned(&mut tag, pos);
-        // ServerLevel.tryAddFreshEntityWithPassengers: a UUID of the tree that
-        // an entity (including a player) in the destination level holds refuses
-        // the whole tree before any of it joins.
+        let Some(tree) = self.stage_entity_tree(tag) else {
+            return Ok(None);
+        };
+        // ServerLevel.tryAddFreshEntityWithPassengers checks the same tree that
+        // will be published: feature-disabled riders and their descendants never enter it,
+        // and a UUID held by any entity (including a player) in the destination level refuses it.
         if self
-            .summon_tree_uuids(&tag)
+            .summon_tree_uuids(tree.tag())
             .into_iter()
             .any(|u| self.is_loaded_uuid_in_level(u))
         {
@@ -2079,8 +2129,8 @@ impl Game<'_> {
         }
         let from = self.mobs.len();
         let canceled = self.persist.joins_canceled;
-        let target = self.spawn_entity_from_nbt(tag);
-        self.native_mobs_joined(from, false);
+        let target = self.spawn_staged_entity_from_nbt(tree);
+        self.admit_new_mobs(from);
         // A mod kept the entity out: tryAddFreshEntityWithPassengers is false.
         if self.persist.joins_canceled != canceled
             && target.is_none_or(|t| self.target_position(t).is_none())
@@ -2113,13 +2163,20 @@ impl Game<'_> {
     }
 }
 
+/// `Level.isInSpawnableBounds(BlockPos.containing(pos))`.
+pub(in crate::game) fn summon_position_ok([x, y, z]: [f64; 3]) -> bool {
+    (-30_000_000.0..30_000_000.0).contains(&x)
+        && (-20_000_000.0..20_000_000.0).contains(&y)
+        && (-30_000_000.0..30_000_000.0).contains(&z)
+}
+
 /// `sunrise:finalize` off `tag` and off the riders under its `Passengers`:
 /// only worldgen leaves it, for a structure mob the game finishes when its
 /// chunk loads (`Game::load_mob`), never for a player to ask for. Taken off the
 /// compounds a player's NBT arrives in: `/summon`'s argument, `/data`'s and the
 /// `minecraft:entity_data` component's (`Game::apply_entity_nbt`), and
-/// `native_summon`, which takes `/summon`'s argument.
-pub(in crate::game) fn strip_finalize_tree(tag: &mut Tag) {
+/// `LevelRef::summon`, which takes `/summon`'s argument.
+fn strip_finalize_tree(tag: &mut Tag) {
     let Tag::Compound(c) = tag else { return };
     c.remove(&"sunrise:finalize".into());
     if let Some(Tag::List(passengers)) = c.get_mut(&"Passengers".into()) {
@@ -2132,7 +2189,7 @@ pub(in crate::game) fn strip_finalize_tree(tag: &mut Tag) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::native_entity_refs::tests::with_game;
+    use crate::game::native_entity_refs::tests::{fixture_resident_column, with_game};
     use sunrise_core::geometry::Vec3;
 
     /// `lan_guest_joined`'s placement-only pass, between a forced write and
@@ -2176,6 +2233,7 @@ mod tests {
     #[ignore = "daily"]
     fn merging_display_nbt_keeps_the_uuid_and_forces_the_start_delay() {
         with_game(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
             let mut raw = Compound::new();
             raw.insert(
                 "Pos".into(),
@@ -2185,13 +2243,17 @@ mod tests {
                         .to_vec(),
                 ),
             );
-            game.persist.raw.insert(12, Tag::Compound(raw));
+            let raw = Tag::Compound(raw);
+            let display = game
+                .read_display_nbt("minecraft:block_display", &raw)
+                .map(std::sync::Arc::new);
+            game.persist.raw.insert(12, raw);
             game.persist.uuids.insert(12, [1, 2, 3, 4]);
             game.others.push(super::super::OtherEntity {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 join: Default::default(),
-                item_transformation: None,
+                display,
                 knot_check: None,
                 eye: None,
                 interaction: None,
@@ -2212,10 +2274,14 @@ mod tests {
             );
             merge.insert("UUID".into(), Tag::IntArray(vec![9, 9, 9, 9]));
             merge.insert("start_interpolation".into(), Tag::Int(0));
+            merge.insert("view_range".into(), Tag::Float(2.5_f32.to_bits()));
             game.apply_entity_nbt(Target::Other(12), Tag::Compound(merge))
                 .unwrap();
             assert_eq!(game.uuid_for(12), [1, 2, 3, 4]);
             assert_eq!(game.persist.forced_meta.get(&12), Some(&[1 << 8, 0, 0, 0]));
+            let entity = game.entity(12).unwrap();
+            assert_eq!(game.display(entity).unwrap().view_range(game), Some(2.5));
+            assert!(game.persist.raw[&12].get("view_range").is_none());
             game.spend_forced_meta();
             let ctx = sunrise_command::Context {
                 root: 0,

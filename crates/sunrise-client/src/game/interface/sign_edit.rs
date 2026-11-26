@@ -29,7 +29,7 @@ pub(super) struct SignEditor {
 fn sign_box() -> EditBox {
     let mut edit = EditBox::new(0.0, 0.0, 90.0, 9.0);
     edit.bordered = false;
-    edit.max_length = 384;
+    edit.max_length = play::SignLines::MAX_UTF16;
     edit.focused = true;
     edit
 }
@@ -177,6 +177,7 @@ impl Game<'_> {
             dimension: self.dim,
             origin_dimension: self.dim,
             origin_player: self.player.is_some(),
+            native_output: None,
             level: None,
             block: None,
             cart: None,
@@ -286,8 +287,7 @@ impl Game<'_> {
             } else {
                 "minecraft:block.sign.waxed_interact_fail"
             };
-            self.audio
-                .play(sound, Some(pos.map(|v| f64::from(v) + 0.5)), 1.0, 1.0);
+            self.play_audio(sound, Some(pos.map(|v| f64::from(v) + 0.5)), 1.0, 1.0);
         } else if !executed
             && !self.other_player_is_editing_sign(key)
             && self.may_build()
@@ -397,7 +397,7 @@ impl Game<'_> {
         if item == "minecraft:honeycomb" {
             self.level_event_at(3003, pos, 0);
         }
-        self.audio.play(sound, Some(centre), 1.0, 1.0);
+        self.play_audio(sound, Some(centre), 1.0, 1.0);
         self.mark_block_entity_updated(key);
         self.execute_sign_click_commands(pos, front);
         let state = self.world.block(pos[0], pos[1], pos[2]);
@@ -470,15 +470,16 @@ impl Game<'_> {
             .player_uuid
             .map(sunrise_client::lan::playerdata::ints_uuid);
         if me == Some(who) && self.player.is_some() {
-            return self.eye_position().is_some_and(|eye| {
+            let within = self.eye_position().is_some_and(|eye| {
                 sunrise_client::lan::guest::within_block_range(eye, self.reach() + 4.0, at)
             });
+            return self.host_within_interaction_range(at, within);
         }
         self.lan.as_ref().is_some_and(|host| {
             host.hub
                 .guests
                 .iter()
-                .any(|g| g.uuid == who && g.within_block_range(at, 4.0))
+                .any(|g| g.uuid == who && g.within_interaction_range(&self.loop_context, at, 4.0))
         })
     }
     /// `SignBlock.openTextEdit` for the front side after placement.
@@ -525,6 +526,7 @@ impl Game<'_> {
         let near = self.eye_position().is_some_and(|eye| {
             sunrise_client::lan::guest::within_block_range(eye, self.reach() + 4.0, [x, y, z])
         });
+        let near = self.host_within_interaction_range([x, y, z], near);
         let sign = matches!(
             self.world.block_entities.get(&edit.pos),
             Some(BlockEntity::Sign(_))
@@ -864,7 +866,7 @@ impl Game<'_> {
         let (x, y) = done_button(b.width, b.height);
         let (mx, my) = self.client.cursor;
         if mx >= x && mx < x + 200.0 && my >= y && my < y + 20.0 {
-            self.audio.play_button_click();
+            self.play_audio_button_click();
             self.close_sign_editor();
             return true;
         }

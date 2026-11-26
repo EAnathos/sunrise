@@ -1087,7 +1087,7 @@ impl Game<'_> {
             f64::from(pos[1]) + 0.5,
             f64::from(pos[2]) + 0.5,
         ];
-        self.audio.play(sound, Some(at), volume, pitch);
+        self.play_audio(sound, Some(at), volume, pitch);
     }
     pub(super) fn give_or_drop(&mut self, stack: ItemStack) {
         if let Some(rest) = self.add_stack_to_inventory(stack)
@@ -1107,7 +1107,6 @@ impl Game<'_> {
     /// or cancel the levels, and every fifth level gained plays the level-up sound
     /// (at most every 100 ticks).
     pub(super) fn add_experience_levels(&mut self, mut levels: i32) {
-        // ServerPlayer.giveExperienceLevels
         if levels == 0 {
             return;
         }
@@ -1127,22 +1126,33 @@ impl Game<'_> {
         let level = self.experience.level;
         self.play_level_up(levels, level);
     }
-    /// `Player.onEnchantmentPerformed`: the cost leaves the level directly, not
-    /// through `giveExperienceLevels`, and the mods hear of the level change.
+    /// NeoForge's `Player.onEnchantmentPerformed` delegates the debit to
+    /// `giveExperienceLevels`; the separate enchantment seed update still follows.
     pub(super) fn enchantment_performed(&mut self, cost: i32) {
-        let old_level = self.experience.level;
-        self.experience.add_levels(-cost);
-        self.native_player_level_changed(old_level);
+        self.give_levels(-cost);
     }
     /// `Player.giveExperienceLevels`: all players near its feet hear the sound.
     pub(super) fn play_level_up(&mut self, amount: i32, level: i32) {
-        if let Some(volume) = self.server.level_up_sound.give_levels(amount, level) {
-            let at = self
-                .player
-                .as_ref()
-                .map(|p| [p.position.x, p.position.y, p.position.z]);
-            self.audio
-                .play("minecraft:entity.player.levelup", at, volume, 1.0);
+        let Some(volume) = self.server.level_up_sound.give_levels(amount, level) else {
+            return;
+        };
+        let event = "minecraft:entity.player.levelup";
+        let at = self
+            .player
+            .as_ref()
+            .map(|p| [p.position.x, p.position.y, p.position.z]);
+        if let (Some(host), Some(at)) = (self.lan.as_ref(), at) {
+            // A native write can borrow a guest's body without swapping in their level.
+            let dimension = self
+                .server
+                .lan_acting
+                .and_then(|conn| host.hub.guest(conn))
+                .map_or(self.dim, |guest| super::Dim::from_id(&guest.dimension));
+            let sound = super::level_sounds::LevelSound::new(event, at, volume, 1.0)
+                .in_source(mod_api::SoundSource::Players);
+            let _ = self.queue_level_sound(dimension.id(), sound, None);
+        } else {
+            self.play_audio(event, at, volume, 1.0);
         }
     }
     /// Whether the result slot may be taken (`mayPickup`).
@@ -1359,8 +1369,7 @@ impl Game<'_> {
                 Some(*flag)
             });
             if taken {
-                self.audio
-                    .play("minecraft:ui.stonecutter.select_recipe", None, 1.0, 1.0);
+                self.play_audio("minecraft:ui.stonecutter.select_recipe", None, 1.0, 1.0);
                 self.remote_station_button(index as i32);
                 return true;
             }
@@ -1774,7 +1783,7 @@ impl Game<'_> {
                 &display,
                 creative,
                 |id| {
-                    let v = self.painting_variants.get(id)?;
+                    let v = world_paintings!(self).get(id)?;
                     Some(PaintingTooltip {
                         title: v.title.as_ref(),
                         author: v.author.as_ref(),
@@ -1846,6 +1855,7 @@ impl Game<'_> {
         if let Some(text) = sunrise_client::item_tooltip::bees_line(stack, &display, &translate) {
             push(&mut lines, text, gray);
         }
+        details.start("minecraft:container_loot", lines.len());
         details.start("minecraft:container", lines.len());
         // ItemContainerContents.addToTooltip.
         if display.shows("minecraft:container") {
@@ -1869,6 +1879,7 @@ impl Game<'_> {
                 );
             }
         }
+        details.start("minecraft:pot_decorations", lines.len());
         details.start("minecraft:written_book_content", lines.len());
         // WrittenBookContent.addToTooltip.
         for text in sunrise_client::item_tooltip::written_book_lines(stack, &display, &translate) {
@@ -1919,9 +1930,15 @@ impl Game<'_> {
                 }
             }
         }
+        // Fireworks and FireworkExplosion.addToTooltip.
+        let (fireworks, explosion) =
+            sunrise_client::item_tooltip::firework_component_lines(stack, &translate);
         details.start("minecraft:fireworks", lines.len());
-        // Fireworks / FireworkExplosion.addToTooltip.
-        for text in sunrise_client::item_tooltip::firework_lines(stack, &translate) {
+        for text in fireworks {
+            push(&mut lines, text, rgba(170, 170, 170, 255));
+        }
+        details.start("minecraft:firework_explosion", lines.len());
+        for text in explosion {
             push(&mut lines, text, rgba(170, 170, 170, 255));
         }
         details.start("minecraft:potion_contents", lines.len());
@@ -1935,7 +1952,7 @@ impl Game<'_> {
             };
             // PotionContents.getPotionDescription: the effect names are
             // translatable, read in the selected language like every other line.
-            for (text, cat) in brewing::tooltip(stack.potion(), scale, &translate) {
+            for (text, cat) in brewing::tooltip(stack, scale, &translate) {
                 let c = match cat {
                     brewing::Category::Beneficial => rgba(85, 85, 255, 255),
                     brewing::Category::Harmful => rgba(255, 85, 85, 255),
@@ -1997,6 +2014,7 @@ impl Game<'_> {
             let text = sunrise_client::text::Text::legacy(&text);
             lines.push((if italic { text.italic() } else { text }, gray));
         }
+        details.start("minecraft:profile", lines.len());
         details.start("minecraft:lore", lines.len());
         // ItemLore.addToTooltip: after the enchantments, before the attributes
         // (ItemStack.addDetailsToTooltip).
@@ -2005,6 +2023,7 @@ impl Game<'_> {
                 lines.push((text, u32::MAX));
             }
         }
+        details.start("minecraft:sulfur_cube_content", lines.len());
         details.start("minecraft:attribute_modifiers", lines.len());
         let attributes_shown = display.shows("minecraft:attribute_modifiers");
         let (modifier_lines, added) = self.stack_attribute_tooltip(
@@ -2019,6 +2038,7 @@ impl Game<'_> {
             push(&mut lines, text, c);
         }
         lines.extend(added);
+        details.start("minecraft:intangible_projectile", lines.len());
         details.start("minecraft:unbreakable", lines.len());
         // ItemStack.UNBREAKABLE_TOOLTIP.
         if let Some(text) =
@@ -2026,6 +2046,8 @@ impl Game<'_> {
         {
             push(&mut lines, text, rgba(85, 85, 255, 255));
         }
+        details.start("minecraft:sign_text_front", lines.len());
+        details.start("minecraft:sign_text_back", lines.len());
         details.start("minecraft:ominous_bottle_amplifier", lines.len());
         // OminousBottleAmplifier.addToTooltip.
         if let Some((text, c)) =
@@ -2093,24 +2115,28 @@ impl Game<'_> {
         // AdventureModePredicate.addToTooltip under its header, for
         // can_break and then can_place_on. A block tag's blocks are listed by
         // id, as this side keeps tags unordered.
-        for (text, c) in sunrise_client::item_tooltip::adventure_lines(
-            stack,
-            &display,
-            &|tag| {
-                let mut blocks: Vec<String> = self
-                    .items()
-                    .block_tags
-                    .get(tag)
-                    .map(|s| s.iter().cloned().collect())
-                    .unwrap_or_default();
-                blocks.sort();
-                blocks
-            },
-            &translate,
-        ) {
-            push(&mut lines, text, c);
+        for component in ["minecraft:can_break", "minecraft:can_place_on"] {
+            details.start(component, lines.len());
+            for (text, c) in sunrise_client::item_tooltip::adventure_lines(
+                stack,
+                component,
+                &display,
+                &|tag| {
+                    let mut blocks: Vec<String> = self
+                        .items()
+                        .block_tags
+                        .get(tag)
+                        .map(|s| s.iter().cloned().collect())
+                        .unwrap_or_default();
+                    blocks.sort();
+                    blocks
+                },
+                &translate,
+            ) {
+                push(&mut lines, text, c);
+            }
         }
-        details.end(lines.len());
+        details.start("minecraft:damage", lines.len());
         if display.shows("minecraft:damage")
             && let Some(info) = item_info
             && info.max_damage > 0
@@ -2131,6 +2157,7 @@ impl Game<'_> {
                 u32::MAX,
             ));
         }
+        details.end(lines.len());
         // ItemStack.addDetailsToTooltipTail: with advanced tooltips the item id
         // and how many components the stack has.
         if advanced {
@@ -2179,7 +2206,7 @@ impl Game<'_> {
                 ));
             }
         }
-        // RegisterTooltipAppendersEvent: each registered appender's lines, where its placement puts them.
+        // ItemTooltipHandler: each registered appender's lines, in the sorted order.
         if !appenders.is_empty() {
             sunrise_client::item_tooltip::add_appender_lines(
                 &mut lines,
@@ -2200,7 +2227,7 @@ impl Game<'_> {
                 },
                 appenders
                     .iter()
-                    .map(|p| (p.component(), p.placement(), p.enabled(), p.appender())),
+                    .map(|p| (p.component(), p.slot(), p.enabled(), p.appender())),
             );
         }
         // ItemTooltipEvent, once the tooltip vanilla shows is complete.
@@ -2564,32 +2591,49 @@ impl Game<'_> {
         let (mut out, due) = b.tick_to_brew(
             &world_stations!(self).brewing,
             world_items!(self),
-            self.res.providers(),
+            world_providers!(self),
             &|s| fuel.resolve(world_items!(self), s),
         );
         let started = was_idle && b.brew_time > 0;
         let ingredient = started.then(|| b.ingredient.clone()).flatten();
-        let hooked = !mod_api::__private::mods().is_empty();
-        let stacks = (due && hooked).then(|| b.items.clone());
         let at = [pos.0, pos.1, pos.2];
-        let mut post = false;
         if due {
-            // `doBrew`, with PotionBrewEvent.Pre before it and .Post after.
-            let asked = stacks.map(|mut stacks| {
+            let pre = mod_api::__private::listened(mod_api::HookId::PotionBrewPre)
+                .then(|| b.items.clone());
+            let replacement = pre.and_then(|mut stacks| {
                 let mut cancel = false;
                 self.native_potion_brew_pre(at, &mut stacks, &mut cancel);
-                (stacks, cancel)
+                cancel.then_some(stacks)
             });
-            // A cancelled Pre fires Post itself, with the slots the mods left.
-            let cancelled = matches!(asked, Some((_, true)));
-            let rest = self.brewing_ingredient_remainder(pos, cancelled);
             let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get_mut(&pos) else {
                 return Ok(());
             };
-            let brewing = &world_stations!(self).brewing;
-            b.brew_after_pre(asked, brewing, &|_| rest.clone(), &mut out);
+            // `EventHooks.onPotionAttemptBrew` still posts after cancellation
+            // if any slot matches its prior value. Otherwise `doBrew` posts
+            // after replacing the bottles, with the captured ingredient intact.
+            let (ingredient, post) = if let Some(stacks) = replacement {
+                let post = b.items.iter().zip(&stacks).any(|(old, new)| old == new);
+                b.items = stacks;
+                (None, post)
+            } else {
+                let ingredient = b.brew_bottles(&world_stations!(self).brewing);
+                let post = ingredient.is_some();
+                (ingredient, post)
+            };
+            if post && mod_api::__private::listened(mod_api::HookId::PotionBrewPost) {
+                let mut stacks = b.items.clone();
+                self.native_potion_brew_post(at, &mut stacks);
+                if let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get_mut(&pos) {
+                    b.items = stacks;
+                }
+            }
+            if let Some(ingredient) = ingredient {
+                let rest = self.crafting_remainder(&ingredient);
+                if let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get_mut(&pos) {
+                    b.finish_brew(ingredient, rest, &mut out);
+                }
+            }
             self.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
-            post = hooked && (out.brewed || cancelled);
         }
         if out.fuel_taken
             && let Some(item) = fuel_item
@@ -2610,17 +2654,7 @@ impl Game<'_> {
             self.drop_item_stack_containers(at, d);
         }
         if out.brewed {
-            self.native_brewing_complete(at);
             self.play_at("minecraft:block.brewing_stand.brew", at, 1.0, 1.0);
-        }
-        // PotionBrewEvent.Post ends `doBrew`, after its sound and the
-        // ingredient's remainder; the bottles' block state follows it.
-        if post && let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get(&pos) {
-            let mut stacks = b.items.clone();
-            self.native_potion_brew_post(at, &mut stacks);
-            if let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get_mut(&pos) {
-                b.items = stacks;
-            }
         }
         let Some(BlockEntity::Brewing(b)) = self.world.block_entities.get_mut(&pos) else {
             return Ok(());
@@ -2878,6 +2912,94 @@ mod tests {
             });
         });
     }
+    /// A mod's own anvil menu runs the `anvil_update` listeners (#5610), as
+    /// `CommonHooks.onAnvilUpdate`: they see the menu's inputs and costs as vanilla's, for the
+    /// player it names, and their edits come back; a cancel is None, and a listener that asks
+    /// again from inside gets None instead of running them again.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mods_anvil_menu_runs_the_anvil_update_listeners() {
+        use mod_api::item::menu::{AnvilUpdateEdits, AnvilUpdateInputs};
+        use mod_api::{
+            AnvilUpdateEvent, Flow, Hooks, HostSide, ItemStack as ApiStack, ModEntry, StackResult,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Heard {
+            /// The menu's player, which the listener asks again from inside.
+            player: Option<mod_api::PlayerRef>,
+            /// The player, the position, and what an inner `anvil_update` answered.
+            calls: Vec<(u128, [i32; 3], Option<AnvilUpdateEdits>)>,
+        }
+        struct Recipes(Arc<Mutex<Heard>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Recipes {
+            fn anvil_update(&self, host: HostSide<'_>, event: &mut AnvilUpdateEvent<'_>) -> Flow {
+                let HostSide::Server(host) = host else {
+                    return Flow::Continue;
+                };
+                let player = self.0.lock().unwrap().player.unwrap();
+                let inner = player.anvil_update(host, event.pos, event.inputs);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .calls
+                    .push((event.player, event.pos, inner));
+                if event.inputs.name == Some("cancel") {
+                    return Flow::Cancel;
+                }
+                event.edits.output = StackResult::Set(Some(ApiStack::of(event.inputs.left.item())));
+                event.edits.xp_cost = event.inputs.vanilla_xp_cost * 2;
+                event.edits.material_cost = 0;
+                Flow::Continue
+            }
+        }
+
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let mods = vec![ModEntry::new("recipes", Box::new(Recipes(heard.clone())))].into();
+        mod_platform::testing::with_mods(mods, || {
+            super::super::native_entity_refs::tests::with_game(|game| {
+                let (player, ..) =
+                    crate::game::native_server::fake_action_tests::fake(game, None, 0);
+                heard.lock().unwrap().player = Some(player);
+                let left =
+                    ApiStack::of(mod_api::__private::item_key("minecraft:iron_sword").unwrap());
+                let inputs = |name| AnvilUpdateInputs {
+                    left: &left,
+                    right: None,
+                    name: Some(name),
+                    vanilla_output: None,
+                    vanilla_xp_cost: 3,
+                    vanilla_material_cost: 1,
+                };
+                let edits = player.anvil_update(game, [7, 64, 7], &inputs("upgraded"));
+                assert_eq!(
+                    heard.lock().unwrap().calls.len(),
+                    1,
+                    "the listener ran once"
+                );
+                assert_eq!(
+                    edits,
+                    Some(AnvilUpdateEdits {
+                        output: StackResult::Set(Some(left.clone())),
+                        xp_cost: 6,
+                        material_cost: 0,
+                    })
+                );
+                assert_eq!(
+                    player.anvil_update(game, [7, 64, 7], &inputs("cancel")),
+                    None
+                );
+                assert_eq!(
+                    heard.lock().unwrap().calls,
+                    [(2, [7, 64, 7], None), (2, [7, 64, 7], None)],
+                    "the player and position reach the listener; an inner call declines"
+                );
+            });
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn anvil_update_validates_only_a_changed_output() {
@@ -3117,11 +3239,12 @@ mod tests {
         struct Part(Arc<Mutex<Vec<TooltipAppendContext>>>);
         #[mod_api::sunrise_part]
         impl ItemPart for Part {
-            fn tooltip(&self, _: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+            fn tooltip(&self, _: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
                 self.0.lock().unwrap().push(*event.context);
                 event
                     .lines
-                    .push((mod_api::Text::literal("context"), u32::MAX));
+                    .push((mod_api::Text::literal("context"), u32::MAX))
+                    .unwrap();
             }
         }
         struct Mod(Part);
@@ -3253,9 +3376,12 @@ mod tests {
         struct Lore;
         #[mod_api::sunrise_part]
         impl ItemPart for Lore {
-            fn tooltip(&self, _: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+            fn tooltip(&self, _: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
                 assert!(event.lines.is_empty());
-                event.lines.push((mod_api::Text::literal("part"), u32::MAX));
+                event
+                    .lines
+                    .push((mod_api::Text::literal("part"), u32::MAX))
+                    .unwrap();
             }
         }
         struct Mod;

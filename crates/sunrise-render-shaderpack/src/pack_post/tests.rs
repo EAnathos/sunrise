@@ -322,6 +322,7 @@ fn a_custom_texture_over_a_buffer_ends_when_its_stage_flips_it() {
         wgpu::ShaderStages::FRAGMENT,
     );
     let stand_ins = std::cell::RefCell::new(Vec::new());
+    let mismatches = std::cell::RefCell::new(std::collections::HashSet::new());
     let pack = Resources {
         textures: &textures,
         images: &[],
@@ -336,6 +337,12 @@ fn a_custom_texture_over_a_buffer_ends_when_its_stage_flips_it() {
         stand_ins: &stand_ins,
         shadow_linear: 0,
         jobs: None,
+        mod_depth_targets: &[],
+        mod_uniforms: &[],
+        mod_uniform_mismatches: &mismatches,
+        mod_depth_target: std::cell::Cell::new(None),
+        depth_compare: std::cell::Cell::new(wgpu::CompareFunction::LessEqual),
+        mod_vertex: Default::default(),
     };
     let reads = |group: Group| {
         let (_, samplers, ..) = bindings(
@@ -415,6 +422,7 @@ fn a_png_under_a_name_of_its_own_is_not_bound() {
         wgpu::ShaderStages::FRAGMENT,
     );
     let stand_ins = std::cell::RefCell::new(Vec::new());
+    let mismatches = std::cell::RefCell::new(std::collections::HashSet::new());
     let pack = Resources {
         textures: &textures,
         images: &[],
@@ -429,6 +437,12 @@ fn a_png_under_a_name_of_its_own_is_not_bound() {
         shadow_linear: 0,
         jobs: None,
         packed: [None; BUFFERS],
+        mod_depth_targets: &[],
+        mod_uniforms: &[],
+        mod_uniform_mismatches: &mismatches,
+        mod_depth_target: std::cell::Cell::new(None),
+        depth_compare: std::cell::Cell::new(wgpu::CompareFunction::LessEqual),
+        mod_vertex: Default::default(),
     };
     let (_, samplers, ..) = bindings(
         device.features(),
@@ -495,6 +509,7 @@ fn an_image_without_an_entry_reads_zero() {
         wgpu::ShaderStages::FRAGMENT,
     );
     let stand_ins = std::cell::RefCell::new(Vec::new());
+    let mismatches = std::cell::RefCell::new(std::collections::HashSet::new());
     let pack = Resources {
         textures: &[],
         images: &[],
@@ -509,6 +524,12 @@ fn an_image_without_an_entry_reads_zero() {
         stand_ins: &stand_ins,
         shadow_linear: 0,
         jobs: None,
+        mod_depth_targets: &[],
+        mod_uniforms: &[],
+        mod_uniform_mismatches: &mismatches,
+        mod_depth_target: std::cell::Cell::new(None),
+        depth_compare: std::cell::Cell::new(wgpu::CompareFunction::LessEqual),
+        mod_vertex: Default::default(),
     };
     let mut notes = Vec::new();
     let (.., images) = bindings(
@@ -618,6 +639,7 @@ fn a_composite_program_blends_onto_its_buffer() {
         wgpu::ShaderStages::FRAGMENT,
     );
     let stand_ins = std::cell::RefCell::new(Vec::new());
+    let mismatches = std::cell::RefCell::new(std::collections::HashSet::new());
     let pack = Resources {
         textures: &[],
         images: &[],
@@ -632,6 +654,12 @@ fn a_composite_program_blends_onto_its_buffer() {
         stand_ins: &stand_ins,
         shadow_linear: 0,
         jobs: None,
+        mod_depth_targets: &[],
+        mod_uniforms: &[],
+        mod_uniform_mismatches: &mismatches,
+        mod_depth_target: std::cell::Cell::new(None),
+        depth_compare: std::cell::Cell::new(wgpu::CompareFunction::LessEqual),
+        mod_vertex: Default::default(),
     };
     let draws = crate::pack_draw::DrawUniforms::new(&device);
     let mut notes = Vec::new();
@@ -921,4 +949,37 @@ fn a_rebound_image_is_noted_and_an_exact_one_is_not() {
     )
     .expect_err("refused");
     assert!(refused.contains("`colorimg5`"), "{refused}");
+}
+
+/// A sampler of another class than its image's texture refuses the program with a note naming
+/// the program, the image, the sampler's type and the texture's format (#5223, decision D-6);
+/// one of the texture's class reads it.
+#[test]
+fn a_sampler_of_another_class_than_its_image_refuses_the_program() {
+    let float = wgpu::TextureSampleType::Float { filterable: false };
+    let uint = wgpu::TextureSampleType::Uint;
+    let refused = sampled_image(
+        "composite73_a",
+        "img_rtwImportance2D",
+        "usampler2D",
+        "rtwImportance2D",
+        T::R32Float,
+        float,
+    )
+    .expect_err("refused");
+    for name in [
+        "composite73_a",
+        "`img_rtwImportance2D`",
+        "usampler2D",
+        "R32Float",
+    ] {
+        assert!(refused.contains(name), "{name} in {refused}");
+    }
+    let read = |ty, format, sample_type| {
+        sampled_image("composite73_a", "img", ty, "img", format, sample_type)
+    };
+    assert_eq!(read("sampler2D", T::R32Float, float), Ok(()));
+    assert_eq!(read("usampler2D", T::R32Uint, uint), Ok(()));
+    assert!(read("sampler2D", T::R32Uint, uint).is_err());
+    assert!(read("isampler2D", T::R32Uint, uint).is_err());
 }

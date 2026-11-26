@@ -482,7 +482,7 @@ mod tests {
                 seed: 0,
                 max_players: 2,
                 integrated: true,
-                levels: game.server.level_shapes,
+                levels: game.server.level_shapes.clone(),
                 level_seeds: game.levels.runtime.seeds(),
             };
             let settings = LanSettings {

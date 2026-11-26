@@ -1,7 +1,10 @@
 //! Fishing: `FishingRodItem.use` (cast / reel in), the `FishingHook` (flight,
 //! bobbing, lure and bite timers, open water, hooking mobs, retrieving the
 //! `gameplay/fishing` loot) and `FishingHookRenderer` (bobber and line).
-use super::{Game, billboard_axes, creatures::ProjectileHitter, lan_mobs::guest_bounds};
+use super::{
+    Game, billboard_axes, creatures::ProjectileHitter, item_abilities::ability,
+    lan_mobs::guest_bounds,
+};
 use std::sync::Arc;
 use sunrise_client::advancements::EntityView;
 use sunrise_client::lan::entity::States;
@@ -55,6 +58,7 @@ fn fishing_loot(
     level_random: &mut LegacyRandom,
     world_seed: i64,
     biome: Option<&str>,
+    location: Option<sunrise_world::loot::LootLocation<'_>>,
     open_water: bool,
     params: &sunrise_world::loot::EntityLootParams,
 ) -> Vec<sunrise_world::loot::LootStack> {
@@ -63,10 +67,18 @@ fn fishing_loot(
             table,
             sequences.get(sequence, world_seed),
             biome,
+            location,
             Some(open_water),
             params,
         ),
-        None => loot.roll_as(table, level_random, biome, Some(open_water), params),
+        None => loot.roll_as(
+            table,
+            level_random,
+            biome,
+            location,
+            Some(open_water),
+            params,
+        ),
     }
 }
 
@@ -101,6 +113,11 @@ pub(super) struct Hook {
     pub(super) yaw: f32,
     /// `Entity.xRot` updated on `Projectile.updateRotation`.
     pub(super) pitch: f32,
+    /// `Entity.yRotO` and `xRotO`: the yaw and pitch when its tick began (`setOldPosAndRot`),
+    /// which `Projectile.updateRotation` eases from; `ProjectileDeflection.REVERSE` turns the
+    /// old yaw with the yaw.
+    pub(super) previous_yaw: f32,
+    pub(super) previous_pitch: f32,
     last_deflected_by: Option<u32>,
     needs_sync: bool,
     tick_count: i32,
@@ -120,6 +137,8 @@ pub(super) struct Hook {
     /// The position a server's update put it heading for.
     lerp: HookLerp,
     pub(super) random: LegacyRandom,
+    /// `Entity`'s base state (#5082); a bobber is never saved, so it lives only here.
+    pub(super) base: super::native_entity_base::EntityBase,
 }
 /// What a hook keeps of the mod's fishing medium it floats in, on the server.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -510,9 +529,14 @@ impl Game<'_> {
             .get(&stack.item)
             .is_some_and(|i| i.is("minecraft:fishing_rod"))
     }
+    /// Whether `stack` holds a cast line as a rod does (`fishing_rod_cast`).
+    fn casts(&self, stack: &ItemStack) -> bool {
+        self.stack_can_perform(stack, ability::FISHING_ROD_CAST, self.is_rod(stack))
+    }
+    /// `FishingHook.shouldStopFishing`: a hand still holds a casting stack.
     fn holds_rod(&self) -> bool {
-        self.held().is_some_and(|s| self.is_rod(s))
-            || self.offhand.as_ref().is_some_and(|s| self.is_rod(s))
+        self.held().is_some_and(|s| self.casts(s))
+            || self.offhand.as_ref().is_some_and(|s| self.casts(s))
     }
     /// `FishingRodItem.use`.
     pub(super) fn use_fishing_rod(&mut self, stack: &ItemStack) -> bool {
@@ -542,11 +566,15 @@ impl Game<'_> {
             return false;
         };
         let at = [p.position.x, p.position.y, p.position.z];
+        let (owner, eye_y) = (
+            p.position,
+            p.position.y + f64::from(p.dimensions.eye_height),
+        );
         if self.hook.is_some() {
             let damage = self.retrieve_hook(stack);
             self.damage_held(damage);
             let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
-            self.audio.play(
+            self.play_audio(
                 "minecraft:entity.fishing_bobber.retrieve",
                 Some(at),
                 1.0,
@@ -559,24 +587,38 @@ impl Game<'_> {
             }
         } else {
             let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
-            self.audio.play(
+            self.play_audio(
                 "minecraft:entity.fishing_bobber.throw",
                 Some(at),
                 0.5,
                 pitch,
             );
-            // FishingHook(player, level, luck, lureSpeed)
-            let lure = stack.enchantment_level("minecraft:lure") as i32 * 5 * 20;
-            let luck = stack.enchantment_level("minecraft:luck_of_the_sea") as i32;
             let (yaw, pitch) = (self.yaw, self.pitch);
             let (y_sin, y_cos, dir_y) = cast_direction(yaw, pitch);
-            let eye_y = p.position.y + f64::from(p.dimensions.eye_height);
             // snapTo(x, getEyeY(), z): the hook's feet start at the owner's eye.
             let start = Vec3::new(
-                p.position.x - f64::from(y_sin) * 0.3,
+                owner.x - f64::from(y_sin) * 0.3,
                 eye_y,
-                p.position.z - f64::from(y_cos) * 0.3,
+                owner.z - f64::from(y_cos) * 0.3,
             );
+            // FishingRodItem samples lure time, then luck, from the fisher's stream.
+            let shooter = self.own_entity_id() as u32;
+            let lure = self.entity_enchantment_value(
+                stack,
+                shooter,
+                "minecraft:player",
+                "minecraft:fishing_time_reduction",
+                0.0,
+            );
+            let lure = ((if lure < 0.0 { 0.0 } else { lure }) * 20.0) as i32;
+            let luck = (self.entity_enchantment_value(
+                stack,
+                shooter,
+                "minecraft:player",
+                "minecraft:fishing_luck_bonus",
+                0.0,
+            ) as i32)
+                .max(0);
             // The hook's own random (`Entity.random`).
             let mut random = random_source::entity();
             let uuid = sunrise_client::save::insecure_uuid(&mut random);
@@ -601,6 +643,9 @@ impl Game<'_> {
                 left_owner: false,
                 yaw: hook_yaw,
                 pitch: hook_pitch,
+                // Projectile.shoot ends with yRotO = getYRot(), xRotO = getXRot().
+                previous_yaw: hook_yaw,
+                previous_pitch: hook_pitch,
                 last_deflected_by: None,
                 needs_sync: false,
                 tick_count: 0,
@@ -617,6 +662,7 @@ impl Game<'_> {
                 medium: None,
                 lerp: HookLerp::default(),
                 random,
+                base: Default::default(),
             });
             // FishingRodItem.use counts a cast, not a reel-in.
             self.award_stat("used", &stack.item, 1);
@@ -738,18 +784,30 @@ impl Game<'_> {
                 Some([hook.position.x, hook.position.y, hook.position.z]),
                 Some(super::creatures::to_loot(rod)),
             );
+            // ORIGIN is the hook's position; its location checks read the level, so
+            // the roll draws from copies of the randoms put back after it.
+            let origin = [hook.position.x, hook.position.y, hook.position.z];
+            let mut random = self.world.random.clone();
+            let mut sequences = std::mem::take(&mut self.server.rand_sequences);
             let items = caller.with(|| {
+                let level = crate::game::advancements::View(&*self);
+                let read = |predicate: &serde_json::Value, at: [f64; 3]| {
+                    sunrise_client::advancements::location(predicate, at, &level)
+                };
                 fishing_loot(
                     &loot,
                     table,
-                    &mut self.server.rand_sequences,
-                    &mut self.world.random,
+                    &mut sequences,
+                    &mut random,
                     self.level.seed,
                     biome.as_deref(),
+                    Some(sunrise_client::advancements::loot_location(origin, &read)),
                     hook.open_water,
                     &params,
                 )
             });
+            self.world.random = random;
+            self.server.rand_sequences = sequences;
             let mut caught: Vec<ItemStack> = items
                 .into_iter()
                 .map(|stack| {
@@ -974,7 +1032,7 @@ impl Game<'_> {
                     }
                 }
                 let pitch = 1.0 + (h.random.next_float() - h.random.next_float()) * 0.4;
-                self.audio.play(
+                self.play_audio(
                     "minecraft:entity.fishing_bobber.splash",
                     Some(at),
                     0.25,
@@ -1043,7 +1101,7 @@ impl Game<'_> {
     ) {
         let options = ParticleOptions::simple(kind);
         self.particles
-            .send_particles(&options, at, spread, speed, count);
+            .send_particles(&options, at, spread, speed, count, None);
         // The players a server serves are sent them too.
         self.lan_send_particles(super::lan_particles::QueuedParticle {
             dimension: self.dim.id(),
@@ -1083,7 +1141,8 @@ impl Game<'_> {
             return None;
         }
         h.tick_count += 1;
-        let mut old_yaw = h.yaw;
+        h.previous_yaw = h.yaw;
+        h.previous_pitch = h.pitch;
         // Projectile.tick: update leftOwner using the caster's full root-vehicle tree.
         if !h.left_owner {
             let swept = h
@@ -1237,8 +1296,8 @@ impl Game<'_> {
                         match h.hit_entity(id, breeze.is_some()) {
                             EntityCollision::Deflected { first, rot } => {
                                 if first {
-                                    old_yaw += rot;
-                                    self.audio.play(
+                                    h.previous_yaw += rot;
+                                    self.play_audio(
                                         "minecraft:entity.breeze.deflect",
                                         breeze,
                                         1.0,
@@ -1486,8 +1545,8 @@ impl Game<'_> {
             // FishingHook.tick turns before grounding or drag zeros/scales motion.
             let [yaw, pitch] = hook_rotation(h.velocity);
             let lerp = sunrise_client::arrows::lerp_rotation;
-            h.yaw = lerp(old_yaw, yaw);
-            h.pitch = lerp(h.pitch, pitch);
+            h.yaw = lerp(h.previous_yaw, yaw);
+            h.pitch = lerp(h.previous_pitch, pitch);
             if h.state == State::Flying && (h.ground.on_ground || h.ground.horizontal_collision) {
                 h.velocity = Vec3::ZERO;
             }
@@ -1594,7 +1653,7 @@ impl Game<'_> {
         }
     }
     pub(super) fn main_hand_rod(&self) -> bool {
-        self.held().is_some_and(|s| self.is_rod(s))
+        self.held().is_some_and(|s| self.casts(s))
     }
     /// The hook's position this frame.
     fn hook_position(&self, alpha: f64) -> Option<glam::DVec3> {
@@ -1762,6 +1821,13 @@ impl Game<'_> {
             })
             .collect()
     }
+    /// The local player's fishing hook: its position and whether a fish is biting
+    /// (`nibble > 0`, the server's DATA_BITING). None when no hook is out.
+    pub(in crate::game) fn local_fishing_hook(&self) -> Option<(Vec3, bool)> {
+        let hook = self.hook.as_ref()?;
+        Some((hook.position, hook.nibble > 0))
+    }
+
     /// The cast hooks of the level in place and who cast each: the player in
     /// place, then the guests here. A guest displaced by a nested swap holds
     /// someone else's hook for the moment, so theirs is left out.
@@ -1824,6 +1890,23 @@ impl Game<'_> {
             EntityLookup::Taken | EntityLookup::Missing => None,
         }
     }
+    /// The cast hook of `caster`, the one whose turn it is or a guest's.
+    pub(in crate::game) fn caster_hook_mut(
+        &mut self,
+        caster: super::commands::Target,
+    ) -> Option<&mut Hook> {
+        match caster {
+            super::commands::Target::Guest(conn) if Some(conn) != self.server.lan_acting => self
+                .lan
+                .as_mut()
+                .and_then(|host| host.play.get_mut(&conn))
+                .and_then(|play| play.hook.as_mut()),
+            super::commands::Target::Player | super::commands::Target::Guest(_) => {
+                self.hook.as_mut()
+            }
+            _ => None,
+        }
+    }
     /// Update a cast bobber's support in the level that owns the hook.
     pub(super) fn set_fishing_hook_ground(
         &mut self,
@@ -1847,18 +1930,7 @@ impl Game<'_> {
             None,
             sunrise_client::motion::BodyMotion::entity_context(id, at),
         );
-        let hook = match caster {
-            super::commands::Target::Guest(conn) if Some(conn) != self.server.lan_acting => self
-                .lan
-                .as_mut()
-                .and_then(|host| host.play.get_mut(&conn))
-                .and_then(|play| play.hook.as_mut()),
-            super::commands::Target::Player | super::commands::Target::Guest(_) => {
-                self.hook.as_mut()
-            }
-            _ => None,
-        };
-        let Some(hook) = hook else {
+        let Some(hook) = self.caster_hook_mut(caster) else {
             return Ok(false);
         };
         hook.ground = ground;
@@ -2065,6 +2137,8 @@ impl Hook {
             left_owner: false,
             yaw: 0.0,
             pitch: 0.0,
+            previous_yaw: 0.0,
+            previous_pitch: 0.0,
             last_deflected_by: None,
             needs_sync: false,
             tick_count: 0,
@@ -2081,6 +2155,7 @@ impl Hook {
             medium: None,
             lerp: HookLerp::default(),
             random,
+            base: Default::default(),
         }
     }
     /// `FishingHook`'s entity for the players tracking it: the owner's id in
@@ -2669,6 +2744,7 @@ pub(in crate::game) mod tests {
                 &mut level_random,
                 seed,
                 None,
+                None,
                 true,
                 &super::hook_params(0.0, None),
             );
@@ -2868,6 +2944,8 @@ pub(in crate::game) mod tests {
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
             vertical_collision: false,
             age: 0,
+            stack_revision: 0,
+            lifespan: ItemEntity::LIFETIME,
             pickup_delay: 0,
             bob_offset: 0.0,
             ticks: 0,
@@ -3018,6 +3096,10 @@ mod fishing_catch_tests;
 #[cfg(test)]
 #[path = "fishing_tests/fishing_medium_tests.rs"]
 mod fishing_medium_tests;
+
+#[cfg(test)]
+#[path = "fishing_tests/fishing_find_tests.rs"]
+mod fishing_find_tests;
 
 #[cfg(test)]
 #[path = "fishing_tests/fishing_targets_tests.rs"]

@@ -193,7 +193,7 @@ struct Game {
     replay: Replay,
     mining: bool, renderer: Option<Renderer>,
     server_packs: ServerPacks, command_prompt: Option<()>, options: Options, settings: Settings,
-    scripted: bool, applied_focus: Vec<bool>, applied_modifiers: Vec<u8>,
+    scripted: bool, applied_focus: Vec<bool>, applied_modifiers: Vec<u8>, screen_grab: bool,
     server: ServerState, client: ClientState,
 }
 impl Default for Game {
@@ -202,7 +202,7 @@ impl Default for Game {
             screen_state: ScreenState::default(), remote: None, replay: Replay::default(),
             mining: false, renderer: None, server_packs: ServerPacks::default(),
             command_prompt: None, options: Options::default(), settings: Settings,
-            scripted: false, applied_focus: Vec::new(), applied_modifiers: Vec::new(),
+            scripted: false, applied_focus: Vec::new(), applied_modifiers: Vec::new(), screen_grab: false,
             server: ServerState::default(), client: ClientState::default() }
     }
 }
@@ -558,7 +558,8 @@ fn main() {
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_native_mouse_turns_only_during_active_gameplay(self):
         source = "".join((ROOT / "crates/sunrise-client/src" / path).read_text(encoding="utf-8")
-                          for path in ("game/runtime/window_handler.rs", "game.rs"))
+                          for path in ("game/runtime/window_handler.rs", "game.rs",
+                                       "game/interface/pointer_capture.rs"))
         fixture = r'''
 use std::time::Instant;
 #[path = "MOUSE_PATH"] mod mouse;
@@ -590,6 +591,11 @@ impl Game {
     fn pad_yield_input(&mut self, _: &ActiveEventLoop) {}
     // `game/pad/capture.rs`: the radial menu owns the pad while it is open.
     fn pad_radial_captures(&self) -> bool { self.pad.radial.is_open() }
+    // `game/interface/pointer_capture.rs`: a mod screen's pointer grab and its deferred request;
+    // this fixture holds no mod screen, so motion always turns the camera.
+    fn apply_pointer_grab_request(&mut self) {}
+    fn mod_screen_grabs_pointer(&self) -> bool { false }
+    fn screen_pointer_motion(&mut self, _: [f64; 2]) {}
 METHOD
 }
 fn main() {
@@ -629,7 +635,8 @@ fn main() {
 }
 '''
         fixture = fixture.replace("MOUSE_PATH", (ROOT / "crates/sunrise-client-input/src/mouse.rs").as_posix())
-        fixture = fixture.replace("METHOD", method(source, "device_event"))
+        fixture = fixture.replace(
+            "METHOD", method(source, "device_event") + "\n" + method(source, "grabbed_pointer_motion"))
         self.run_fixture(fixture, "native-mouse")
 
     def run_fixture(self, fixture, name):

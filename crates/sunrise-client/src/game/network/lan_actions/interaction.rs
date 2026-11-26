@@ -1,5 +1,26 @@
 use super::*;
 
+/// Vanilla `ServerGamePacketListenerImpl.handleUseItem` + `Entity.absSnapRotationTo`:
+/// wrap both incoming packet angles via `Mth.wrapDegrees`, then snap each axis whose
+/// wrapped value is finite (`Entity.setYRot` / `Entity.setXRot` ignore non-finite values,
+/// keeping the previous axis unchanged).
+fn snap_use_item_rotation(yaw: &mut f32, pitch: &mut f32, target_yaw: f32, target_pitch: f32) {
+    let target_yaw = crate::game::remote::wrap_degrees(target_yaw);
+    let target_pitch = crate::game::remote::wrap_degrees(target_pitch);
+    if target_pitch != *pitch || target_yaw != *yaw {
+        let next_yaw = target_yaw % 360.0;
+        if next_yaw.is_finite() {
+            *yaw = next_yaw;
+        }
+        if target_pitch.is_finite() {
+            let next_pitch = target_pitch.clamp(-90.0, 90.0) % 360.0;
+            if next_pitch.is_finite() {
+                *pitch = (next_pitch % 360.0).clamp(-90.0, 90.0);
+            }
+        }
+    }
+}
+
 impl Game<'_> {
     pub(super) fn guest_tick_death(&mut self, gi: usize) {
         let removed = self.lan.as_mut().and_then(|host| {
@@ -30,7 +51,7 @@ impl Game<'_> {
     }
 
     pub(super) fn guest_drop_carried(&mut self, gi: usize) {
-        let carried = self.with_own_record(gi, |host, _| {
+        let carried = self.with_own_record(gi, |host, _, _| {
             let conn = host.hub.guests[gi].conn;
             let mut stacks = host.hub.take_closed_menu_cursors(conn).collect::<Vec<_>>();
             let (to_return, to_drop) = host.hub.take_closed_processing_inputs(conn);
@@ -164,7 +185,7 @@ impl Game<'_> {
         let players = self.stab_players_for(conn);
         let sound = self
             .guest_hit_by(conn, |g| {
-                if g.cannot_attack_with_item(g.server.attack_ticks as i32, 5) {
+                if g.cannot_attack_with_item(g.server.attack_ticks, 5) {
                     None
                 } else {
                     let outer = std::mem::replace(&mut g.server.stab_players, players);
@@ -269,7 +290,12 @@ impl Game<'_> {
         };
         // handleUseItemOn: within reach, then the hit point within
         // a block of the block's centre (logged when it isn't).
-        if !host.hub.guests.update(gi, |g| g.may_reach_block(hit.pos)) {
+        let context = &host.hub.loop_context;
+        if !host
+            .hub
+            .guests
+            .update(gi, |g| g.reaches_block(context, hit.pos))
+        {
             return Err(ActionRefused::OutOfReach);
         }
         let inside = (0..3).all(|k| (hit.point[k] - f64::from(hit.pos[k]) - 0.5).abs() < 1.0000001);
@@ -435,19 +461,9 @@ impl Game<'_> {
         }
         let (spectator, spawn_egg) = (g.spectator(), held.item.ends_with("_spawn_egg"));
         if let Some((yaw, pitch)) = rotation {
-            use sunrise_client::lan::hub::wrap_degrees;
-            let (yaw, pitch) = (wrap_degrees(yaw), wrap_degrees(pitch));
-            if yaw != g.yaw || pitch != g.pitch {
-                self.lan.as_mut().unwrap().hub.guests.update(gi, |g| {
-                    // Entity.setYRot/setXRot discard non-finite values independently.
-                    if yaw.is_finite() {
-                        g.yaw = yaw;
-                    }
-                    if pitch.is_finite() {
-                        g.pitch = pitch.clamp(-90.0, 90.0);
-                    }
-                });
-            }
+            self.lan.as_mut().unwrap().hub.guests.update(gi, |g| {
+                snap_use_item_rotation(&mut g.yaw, &mut g.pitch, yaw, pitch)
+            });
         }
         // ServerPlayerGameMode.useItem returns PASS for spectators, after the turn.
         if spectator {
@@ -469,7 +485,7 @@ impl Game<'_> {
                 // A horn's sound, inline instruments included.
                 let horn = g.with_hand(hand, |g| {
                     let held = g.held()?;
-                    g.res.items().instrument(held).map(|i| i.sound)
+                    g.items().instrument(held).map(|i| i.sound)
                 });
                 let saved = g.server.guest_use;
                 g.server.guest_use = Some(GuestUse::Item(hand));
@@ -552,10 +568,9 @@ impl Game<'_> {
     }
 
     /// `ServerGamePacketListenerImpl.handleAttack` for guest `conn` (at `gi`) hitting
-    /// entity `id`: the border and the attack range, the native mods' `attack_entity`, then
-    /// `Player.attack` for a player, a mob or another entity, and the deflection of a fireball,
-    /// a wind charge or a shulker bullet. True when the blow landed. A fake player's
-    /// `PlayerRef::perform_action` runs it as the packet does.
+    /// entity `id`: the border and the attack range, then [`Self::guest_player_attack`]. True
+    /// when the blow landed. A fake player's `PlayerRef::perform_action` runs it as the packet
+    /// does.
     pub(in crate::game) fn guest_attack(
         &mut self,
         conn: u32,
@@ -582,6 +597,23 @@ impl Game<'_> {
         if self.guest_attack_stops(gi, id) {
             return Ok(false);
         }
+        Ok(self.guest_player_attack(conn, gi, id, true)? == Struck::Landed)
+    }
+
+    /// `Player.attack` for guest `conn` (at `gi`) on entity `id`, from its start: the native
+    /// mods' `attack_entity`, `cannotAttack`, then the attack on a player, a mob or another
+    /// entity, or the deflection of a fireball, a wind charge or a shulker bullet. `packet` is
+    /// the packet's attack, which keeps its swing and its own range check on a projectile;
+    /// a mod's `PlayerRef::attack` runs without them, in an unswung [`Acting`] it holds.
+    ///
+    /// [`Acting`]: crate::game::native_server::Acting
+    pub(in crate::game) fn guest_player_attack(
+        &mut self,
+        conn: u32,
+        gi: usize,
+        id: i32,
+        packet: bool,
+    ) -> Result<Struck, ActionRefused> {
         // Native mods, where Player.attack starts: the global `attack_entity`,
         // then the held item's `on_left_click_entity` Part. A canceled blow
         // does nothing (game/native_hooks.rs).
@@ -613,25 +645,28 @@ impl Game<'_> {
                 canceled || g.native_left_click_entity_event(id, &kind)
             }) == Ok(true)
         {
-            return Ok(false);
+            return Ok(Struck::Stopped);
+        }
+        if self.cannot_attack(id) {
+            return Ok(Struck::Stopped);
         }
         if let Some(victim) = self.pvp_victim(conn, id) {
-            if let Ok(Some(strike)) = self.as_guest_at(gi, conn, |g| g.pvp_strike(id as u32))
-                && self.pvp_land(victim, &strike)
-            {
-                let on_ground = self.pvp_victim_on_ground(victim);
-                let stops_sprint = strike.stops_sprint();
-                let sent = self
-                    .as_guest_at(gi, conn, |g| {
-                        g.remember_player_target(Some(id as u32));
-                        g.pvp_hit_after(on_ground, stops_sprint)
-                    })
-                    .ok()
-                    .flatten();
-                self.send_guest_motion(conn, sent);
-                return Ok(true);
-            }
-            return Ok(false);
+            let Ok(Some(strike)) = self.as_guest_at(gi, conn, |g| g.pvp_strike(id as u32)) else {
+                return Ok(Struck::Stopped);
+            };
+            let Some(stops_sprint) = self.pvp_land(victim, &strike) else {
+                return Ok(Struck::Spent);
+            };
+            let on_ground = self.pvp_victim_on_ground(victim);
+            let sent = self
+                .as_guest_at(gi, conn, |g| {
+                    g.remember_player_target(Some(id as u32));
+                    g.pvp_hit_after(id as u32, on_ground, stops_sprint, &strike)
+                })
+                .ok()
+                .flatten();
+            self.send_guest_motion(conn, sent);
+            return Ok(Struck::Landed);
         }
         // A ghast's fireball or a wind charge: turned along the guest's own
         // view (ServerGamePacketListenerImpl.handleInteract, then
@@ -642,8 +677,8 @@ impl Game<'_> {
             .iter()
             .position(|p| p.id != 0 && p.id as i32 == id && crate::game::deflect::attackable(p))
         {
-            return Ok(self.as_guest_at(gi, conn, |g| {
-                if !g.within_interaction_range(i) {
+            let deflected = self.as_guest_at(gi, conn, |g| {
+                if packet && !g.within_interaction_range(i) {
                     return false;
                 }
                 if matches!(
@@ -655,7 +690,12 @@ impl Game<'_> {
                     g.deflect(i);
                 }
                 true
-            }) == Ok(true));
+            }) == Ok(true);
+            return Ok(if deflected {
+                Struck::Landed
+            } else {
+                Struck::Stopped
+            });
         }
         if let Some(index) = self
             .mobs
@@ -667,7 +707,7 @@ impl Game<'_> {
                 return Err(ActionRefused::Stale);
             };
             if host.hub.guests[gi].vehicle == Some(self.mobs[index].id) {
-                return Ok(false);
+                return Ok(Struck::Stopped);
             }
             // A mace's smash sets the attacker's velocity and sends it at once, before the
             // Wind Burst's push (MaceItem.hurtEnemy, then the post-attack effects).
@@ -693,7 +733,7 @@ impl Game<'_> {
             {
                 host.mob_players.insert(id, conn);
             }
-            return Ok(true);
+            return Ok(Struck::Landed);
         }
         let Some(host) = self.lan.as_ref() else {
             return Err(ActionRefused::Stale);
@@ -705,16 +745,11 @@ impl Game<'_> {
             .iter()
             .find(|tnt| tnt.id as i32 == id)
             .map(|tnt| tnt.id);
-        let falling = self.falling.iter().any(|block| block.id as i32 == id);
-        if falling {
-            // FallingBlockEntity.isAttackable is false: Player.attack exits at cannotAttack.
-            return Ok(false);
-        }
         let general = match u32::try_from(id).ok().and_then(|id| self.general_row(id)) {
             Some(row) => {
                 let catalog = crate::game::general::general_type_catalog();
                 if !catalog.pickable(row.type_slot) {
-                    return Ok(false);
+                    return Ok(Struck::Stopped);
                 }
                 Some((row.id, catalog.key(row.type_slot)))
             }
@@ -756,7 +791,7 @@ impl Game<'_> {
         self.send_guest_motion(conn, sent);
         if tnt.is_some() || general.is_some() {
             // Primed TNT and plain rows refuse damage, even though the attack spent its charge.
-            return Ok(false);
+            return Ok(Struck::Spent);
         }
         // The mob now answers to this guest (game/network/lan_mobs.rs).
         let Some(host) = self.lan.as_mut() else {
@@ -775,6 +810,108 @@ impl Game<'_> {
             let value = old_pitch;
             host.hub.guests.update(gi, |guest| guest.pitch = value);
         }
-        Ok(true)
+        Ok(Struck::Landed)
+    }
+}
+
+/// How far a guest's `Player.attack` went ([`Game::guest_player_attack`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum Struck {
+    /// It ended before `onAttack`: a mod canceled it, or `cannotAttack`.
+    Stopped,
+    /// It spent the attack, but nothing took the blow.
+    Spent,
+    /// The blow landed.
+    Landed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn use_item_rotation_matches_vanilla_wrap_and_abs_snap() {
+        let (mut yaw, mut pitch) = (15.0_f32, 25.0_f32);
+        snap_use_item_rotation(&mut yaw, &mut pitch, 405.0, 120.0);
+        assert_eq!((yaw, pitch), (45.0, 90.0));
+
+        // Non-finite yaw preserves previous yaw while still snapping finite pitch.
+        snap_use_item_rotation(&mut yaw, &mut pitch, f32::NAN, -120.0);
+        assert_eq!((yaw, pitch), (45.0, -90.0));
+
+        // Non-finite pitch preserves previous pitch while still wrapping finite yaw.
+        snap_use_item_rotation(&mut yaw, &mut pitch, -540.0, f32::INFINITY);
+        assert_eq!((yaw, pitch), (-180.0, -90.0));
+
+        // Both non-finite preserve both previous axes.
+        snap_use_item_rotation(&mut yaw, &mut pitch, f32::NEG_INFINITY, f32::NAN);
+        assert_eq!((yaw, pitch), (-180.0, -90.0));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn use_item_non_finite_angles_preserve_previous_axis_and_wrap_finite_ones() {
+        use crate::game::lan::world_spawn_sync_tests::host_for;
+        use crate::game::native_entity_refs::tests::run_fresh_cases;
+        use mod_api::PlayPacketRequest;
+        use sunrise_client::mod_packet_builders::encode_play_packet;
+        use sunrise_protocol::ids::play::serverbound as sb;
+
+        if run_fresh_cases(
+            "game::lan_actions::interaction::tests::use_item_non_finite_angles_preserve_previous_axis_and_wrap_finite_ones",
+            "SUNRISE_USE_ITEM_ROTATION_CHILD",
+            &["rotation"],
+        ) {
+            return;
+        }
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let _rx = host_for(&mut game);
+        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+            g.dimension = "minecraft:overworld".into();
+            g.yaw = 15.0;
+            g.pitch = 25.0;
+            g.inventory[0] = Some(ItemStack::new("minecraft:snowball", 4));
+        });
+
+        let cases = [
+            (1, f32::NAN, 120.0_f32, 15.0_f32, 90.0_f32, 3_u32),
+            (2, 405.0_f32, f32::INFINITY, 45.0_f32, 90.0_f32, 2_u32),
+            (3, f32::NEG_INFINITY, f32::NAN, 45.0_f32, 90.0_f32, 1_u32),
+        ];
+        for (sequence, yaw, pitch, want_yaw, want_pitch, want_count) in cases {
+            let built = encode_play_packet(&PlayPacketRequest::UseItem {
+                hand: 0,
+                sequence,
+                yaw,
+                pitch,
+            })
+            .expect("UseItem preserves non-finite float bits on the wire");
+            let decoded = S::decode(sb::USE_ITEM, &built.body).unwrap();
+            let before_proj = game.creatures.projectiles.len();
+            game.lan_guest_packet(1, decoded);
+
+            let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+            assert_eq!(guest.yaw, want_yaw, "sequence {sequence}");
+            assert_eq!(guest.pitch, want_pitch, "sequence {sequence}");
+            assert_eq!(
+                guest.inventory[0].as_ref().map(|s| s.count),
+                Some(want_count),
+                "sequence {sequence} still uses the held snowball"
+            );
+            assert_eq!(
+                game.creatures.projectiles.len(),
+                before_proj + 1,
+                "sequence {sequence} spawns a snowball"
+            );
+            let proj = game.creatures.projectiles.last().unwrap();
+            assert!(
+                proj.velocity.x.is_finite()
+                    && proj.velocity.y.is_finite()
+                    && proj.velocity.z.is_finite(),
+                "sequence {sequence} projectile velocity stays finite: {:?}",
+                proj.velocity
+            );
+        }
     }
 }

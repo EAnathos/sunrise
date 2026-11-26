@@ -39,7 +39,7 @@ fn context_entities<'a>(
         this: source_this.filter(|_| c.without_this.is_none()),
         origin: c.without_this.unwrap_or(source_pos),
         tool: None,
-        block_pos: None,
+        event_block: None,
         target,
         interacting,
     }
@@ -288,6 +288,7 @@ impl Game<'_> {
                 let source = self
                     .server
                     .command_source
+                    .clone()
                     .unwrap_or_else(|| self.player_source());
                 // Scores are read from the holder's board only where
                 // an `entity_scores` leaf may ask.
@@ -327,6 +328,9 @@ mod tests {
     /// A world with nothing in it: the entity conditions under test read none of it.
     struct Void;
     impl adv::World for Void {
+        fn is_loaded(&self, _: [i32; 3]) -> bool {
+            false
+        }
         fn dimension(&self) -> &str {
             "minecraft:overworld"
         }
@@ -465,9 +469,8 @@ mod tests {
             &mut |_, _| unreachable!(),
         )
         .unwrap();
-        let fixture = std::env::current_dir()
-            .unwrap()
-            .join("compute-owner-providers");
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = scratch.path().join("compute-owner-providers");
         for (registry, value) in [
             ("context_int_provider", json!(17)),
             ("context_float_provider", json!(2.5)),

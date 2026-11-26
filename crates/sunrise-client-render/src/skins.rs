@@ -165,6 +165,32 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
     out
 }
 
+/// A profile's `textures` property as its player's skin is asked for it: the key of
+/// `SkinManager`'s skin cache (its `CacheKey`: the profile and the property), so one answer
+/// serves every list entry and entity that carries the property.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PackedTextures {
+    pub profile: u128,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+impl PackedTextures {
+    /// `MinecraftServicesSessionService.unpackTextures`: the property's textures, with the
+    /// signature state the `profile_property_keys` give them.
+    fn unpack(&self, profile_property_keys: &[sunrise_protocol::rsa::RsaPublicKey]) -> Textures {
+        unpack(
+            &self.value,
+            property_signature(
+                &self.value,
+                self.signature.as_deref(),
+                profile_property_keys,
+            ),
+            texture_uris(),
+        )
+    }
+}
+
 /// Unpack a profile for an insecure-only consumer (heads, mannequins and
 /// previews). The caller is not making a trust decision about the property.
 pub fn unpack_insecure(value: &str) -> Textures {
@@ -318,6 +344,17 @@ struct Entry {
     /// `None` while the fetch is in flight.
     resolved: Option<Option<ResolvedProfile>>,
 }
+impl Entry {
+    fn live_at(&self, now: std::time::Instant) -> bool {
+        now - self.touched < PROFILE_TTL
+    }
+
+    fn resolution(&self) -> Resolve {
+        self.resolved
+            .clone()
+            .map_or(Resolve::Pending, Resolve::Done)
+    }
+}
 /// `ProfileResolver.Cached`'s cache bounds.
 const MAX_PROFILES: usize = 256;
 const PROFILE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -399,26 +436,57 @@ impl Resolver {
             lookup: Box::new(lookup),
         }
     }
-    /// `CacheBuilder.expireAfterAccess` with `maximumSize`.
-    fn sweep(&mut self) {
-        if self.last_sweep.elapsed() < std::time::Duration::from_secs(30) {
-            return;
+    fn sweep_time(&self) -> Option<std::time::Instant> {
+        let now = std::time::Instant::now();
+        (now - self.last_sweep >= std::time::Duration::from_secs(30)).then_some(now)
+    }
+
+    /// `CacheBuilder.expireAfterAccess` with `maximumSize`. Compute the same
+    /// removals for a prospective lookup and for a committed sweep.
+    fn over_capacity(&self, now: std::time::Instant) -> Vec<NameOrId> {
+        if self.entries.len() <= MAX_PROFILES {
+            return Vec::new();
         }
-        self.last_sweep = std::time::Instant::now();
-        self.entries
-            .retain(|_, e| e.touched.elapsed() < PROFILE_TTL);
-        while self.entries.len() > MAX_PROFILES
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.touched)
-                .map(|(k, _)| k.clone())
-        {
-            self.entries.remove(&oldest);
+        let mut live = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.live_at(now))
+            .collect::<Vec<_>>();
+        let excess = live.len().saturating_sub(MAX_PROFILES);
+        if excess == 0 {
+            return Vec::new();
+        }
+        live.sort_by_key(|(_, entry)| entry.touched);
+        live.into_iter()
+            .take(excess)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    fn sweep(&mut self) {
+        if let Some(now) = self.sweep_time() {
+            self.last_sweep = now;
+            for key in self.over_capacity(now) {
+                self.entries.remove(&key);
+            }
+            self.entries.retain(|_, entry| entry.live_at(now));
         }
     }
-    /// How the resolution of `key` stands, starting it the first time.
-    pub fn state(&mut self, key: &NameOrId) -> Resolve {
+
+    fn peek(&mut self, key: &NameOrId) -> Resolve {
+        self.receive_completed();
+        let Some(entry) = self.entries.get(key) else {
+            return Resolve::Pending;
+        };
+        if let Some(now) = self.sweep_time()
+            && (!entry.live_at(now) || self.over_capacity(now).contains(key))
+        {
+            return Resolve::Pending;
+        }
+        entry.resolution()
+    }
+
+    fn receive_completed(&mut self) {
         while let Ok((key, resolved)) = self.done.try_recv() {
             self.entries.insert(
                 key,
@@ -428,13 +496,14 @@ impl Resolver {
                 },
             );
         }
+    }
+    /// How the resolution of `key` stands, starting it the first time.
+    pub fn state(&mut self, key: &NameOrId) -> Resolve {
+        self.receive_completed();
         self.sweep();
         if let Some(entry) = self.entries.get_mut(key) {
             entry.touched = std::time::Instant::now();
-            return match &entry.resolved {
-                Some(resolved) => Resolve::Done(resolved.clone()),
-                None => Resolve::Pending,
-            };
+            return entry.resolution();
         }
         // `fetchByName` refuses an invalid name without a fetch; like every
         // other empty answer that is the cached result.
@@ -600,6 +669,91 @@ impl Resolver {
     }
 }
 
+enum SkinEffect {
+    Resolve(NameOrId),
+    Download(String),
+    Resource {
+        location: String,
+        namespace: String,
+        path: String,
+    },
+    Again(String),
+    Drawn(String),
+}
+
+/// Pending head-skin effects of a GUI draw group. Extraction uses the current skin or fallback;
+/// new requests and atlas uses are replayed in order only if the outer group commits.
+#[derive(Default)]
+pub struct HeadSkinJournal(std::cell::RefCell<Vec<SkinEffect>>);
+
+impl HeadSkinJournal {
+    /// On refusal or unwind, discard just the effects added by this scope.
+    pub fn scope<T, E>(&self, draw: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        struct Rollback<'a> {
+            journal: &'a HeadSkinJournal,
+            mark: usize,
+            committed: bool,
+        }
+        impl Drop for Rollback<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    self.journal.0.borrow_mut().truncate(self.mark);
+                }
+            }
+        }
+        let mut pending = Rollback {
+            journal: self,
+            mark: self.0.borrow().len(),
+            committed: false,
+        };
+        let value = draw()?;
+        pending.committed = true;
+        Ok(value)
+    }
+
+    /// Whether any extraction requested a change to the skin caches.
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
+    /// Record that `location` was drawn from the atlas.
+    pub fn record_drawn(&self, location: &str) {
+        self.0
+            .borrow_mut()
+            .push(SkinEffect::Drawn(location.to_owned()));
+    }
+
+    /// Record that `location` was missing from the atlas and should be queued again.
+    pub fn record_again(&self, location: &str) {
+        self.0
+            .borrow_mut()
+            .push(SkinEffect::Again(location.to_owned()));
+    }
+
+    /// Apply accepted requests and atlas uses without extracting the items again.
+    pub fn commit(self, resolver: &mut Resolver, downloads: &mut Downloader) {
+        for effect in self.0.into_inner() {
+            match effect {
+                SkinEffect::Resolve(key) => {
+                    resolver.state(&key);
+                }
+                SkinEffect::Download(url) => {
+                    downloads.state(Kind::Skin, &url);
+                }
+                SkinEffect::Resource {
+                    location,
+                    namespace,
+                    path,
+                } => downloads.resource(&location, &namespace, &path),
+                SkinEffect::Again(location) => {
+                    downloads.again(&location);
+                }
+                SkinEffect::Drawn(location) => downloads.drawn(&location),
+            }
+        }
+    }
+}
+
 /// `PlayerSkinRenderCache.getOrDefault` for a head: the resolved skin once
 /// its texture is in the atlas (`atlas`), else `partialProfile`'s default.
 pub fn head_skin(
@@ -608,8 +762,19 @@ pub fn head_skin(
     downloads: &mut Downloader,
     atlas: impl Fn(&str) -> bool,
 ) -> String {
+    head_skin_with_journal(profile, resolver, downloads, atlas, None)
+}
+
+/// Select the same skin as [`head_skin`], optionally postponing this draw's effects.
+pub fn head_skin_with_journal(
+    profile: &serde_json::Value,
+    resolver: &mut Resolver,
+    downloads: &mut Downloader,
+    atlas: impl Fn(&str) -> bool,
+    journal: Option<&HeadSkinJournal>,
+) -> String {
     if let Some(texture) = profile.get("texture").and_then(|t| t.as_str())
-        && let Some(sprite) = patch_skin(texture, downloads, &atlas)
+        && let Some(sprite) = patch_skin_with_journal(texture, downloads, &atlas, journal)
     {
         return sprite;
     }
@@ -619,18 +784,37 @@ pub fn head_skin(
         .dynamic
         .as_ref()
         .filter(|_| p.info.textures.is_none())
-        .and_then(|key| resolved_head(key, resolver));
-    match downloaded_skin(resolved.as_deref().unwrap_or(&p), downloads, &atlas) {
+        .and_then(|key| resolved_head_with_journal(key, resolver, journal));
+    match downloaded_skin_with_journal(
+        resolved.as_deref().unwrap_or(&p),
+        downloads,
+        &atlas,
+        journal,
+    ) {
         Some(location) => location.to_owned(),
         None => crate::tab_list::default_skin(p.info.id).to_owned(),
     }
 }
 
 /// The skin of the profile `key` resolves to, by its `textures` property (each value parsed
-/// once), starting the lookup the first time. Dynamic resolution is deliberately not cached:
-/// pending answers and the resolver's expiring service results must still advance on every draw.
-fn resolved_head(key: &NameOrId, resolver: &mut Resolver) -> Option<std::sync::Arc<HeadProfile>> {
-    let Resolve::Done(Some(profile)) = resolver.state(key) else {
+/// once), starting or journaling the lookup the first time. Dynamic resolution is deliberately
+/// not cached: pending answers and the resolver's expiring service results must still advance
+/// on every draw.
+fn resolved_head_with_journal(
+    key: &NameOrId,
+    resolver: &mut Resolver,
+    journal: Option<&HeadSkinJournal>,
+) -> Option<std::sync::Arc<HeadProfile>> {
+    let resolution = if let Some(journal) = journal {
+        journal
+            .0
+            .borrow_mut()
+            .push(SkinEffect::Resolve(key.clone()));
+        resolver.peek(key)
+    } else {
+        resolver.state(key)
+    };
+    let Resolve::Done(Some(profile)) = resolution else {
         return None;
     };
     let value = profile.textures()?;
@@ -647,29 +831,48 @@ fn resolved_head(key: &NameOrId, resolver: &mut Resolver) -> Option<std::sync::A
     Some(parsed)
 }
 
-/// `head`'s skin once downloaded and in the atlas (`atlas`), marked drawn; an evicted one is
-/// offered for upload again.
-fn downloaded_skin<'h>(
+/// `head`'s skin once downloaded and in the atlas (`atlas`), marked or journaled as drawn; an
+/// evicted one is offered or journaled for upload again.
+fn downloaded_skin_with_journal<'h>(
     head: &'h HeadProfile,
     downloads: &mut Downloader,
     atlas: &impl Fn(&str) -> bool,
+    journal: Option<&HeadSkinJournal>,
 ) -> Option<&'h str> {
     let (url, location) = head.skin.as_ref()?;
-    match downloads.state(Kind::Skin, url) {
-        Download::Ready if atlas(location) => {
-            downloads.drawn(location);
-            Some(location)
-        }
-        // Its slot was evicted: offer the image again.
-        Download::Ready => {
-            downloads.again(location);
-            None
-        }
-        _ => None,
+    let state = if let Some(journal) = journal {
+        downloads.receive_completed();
+        journal
+            .0
+            .borrow_mut()
+            .push(SkinEffect::Download(url.clone()));
+        texture_hash(url)
+            .and_then(|hash| downloads.states.get(&(Kind::Skin, hash)).copied())
+            .unwrap_or(Download::Pending)
+    } else {
+        downloads.state(Kind::Skin, url)
+    };
+    if state != Download::Ready {
+        return None;
     }
+    let present = atlas(location);
+    if let Some(journal) = journal {
+        let effect = if present {
+            SkinEffect::Drawn(location.clone())
+        } else {
+            SkinEffect::Again(location.clone())
+        };
+        journal.0.borrow_mut().push(effect);
+    } else if present {
+        downloads.drawn(location);
+    } else {
+        // Its slot was evicted: offer the image again.
+        downloads.again(location);
+    }
+    present.then_some(location.as_str())
 }
 
-/// The skin a GUI face of the player `uuid` draws (`GuiDraw::PlayerFace`): `listed`, the drawn
+/// The skin a GUI face of the player `uuid` draws (`GuiCanvas::player_face`): `listed`, the drawn
 /// skin of the connection's `PlayerInfo` for `uuid` when there is one; else the profile
 /// `NameOrId::Id(uuid)` resolves to, as a head's `Dynamic` profile resolves ([`head_skin`]),
 /// started once and never waited on, with the UUID's default skin until its texture is in the
@@ -683,13 +886,26 @@ pub fn face_skin<'a>(
     atlas: impl Fn(&str) -> bool,
     name: &'a mut String,
 ) -> &'a str {
+    face_skin_with_journal(uuid, listed, resolver, downloads, atlas, None, name)
+}
+
+/// Select the same skin as [`face_skin`], optionally postponing this draw's effects.
+pub fn face_skin_with_journal<'a>(
+    uuid: u128,
+    listed: Option<&'a str>,
+    resolver: &mut Resolver,
+    downloads: &mut Downloader,
+    atlas: impl Fn(&str) -> bool,
+    journal: Option<&HeadSkinJournal>,
+    name: &'a mut String,
+) -> &'a str {
     if let Some(skin) = listed {
         return skin;
     }
-    let Some(head) = resolved_head(&NameOrId::Id(uuid), resolver) else {
+    let Some(head) = resolved_head_with_journal(&NameOrId::Id(uuid), resolver, journal) else {
         return crate::tab_list::default_skin(uuid);
     };
-    match downloaded_skin(&head, downloads, &atlas) {
+    match downloaded_skin_with_journal(&head, downloads, &atlas, journal) {
         Some(location) => {
             name.clear();
             name.push_str(location);
@@ -710,6 +926,15 @@ pub fn patch_skin(
     downloads: &mut Downloader,
     atlas: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    patch_skin_with_journal(texture, downloads, atlas, None)
+}
+
+fn patch_skin_with_journal(
+    texture: &str,
+    downloads: &mut Downloader,
+    atlas: impl Fn(&str) -> bool,
+    journal: Option<&HeadSkinJournal>,
+) -> Option<String> {
     let (namespace, path) = texture.split_once(':').unwrap_or(("minecraft", texture));
     if !valid_texture_id(namespace, path) {
         return None;
@@ -719,10 +944,25 @@ pub fn patch_skin(
     }
     let location = format!("patch/{namespace}/{path}");
     if atlas(&location) {
-        downloads.drawn(&location);
+        if let Some(journal) = journal {
+            journal
+                .0
+                .borrow_mut()
+                .push(SkinEffect::Drawn(location.clone()));
+        } else {
+            downloads.drawn(&location);
+        }
         return Some(location);
     }
-    downloads.resource(&location, namespace, path);
+    if let Some(journal) = journal {
+        journal.0.borrow_mut().push(SkinEffect::Resource {
+            location,
+            namespace: namespace.to_owned(),
+            path: path.to_owned(),
+        });
+    } else {
+        downloads.resource(&location, namespace, path);
+    }
     None
 }
 
@@ -1070,25 +1310,30 @@ pub struct Downloader {
     /// Fetches a texture's body; the HTTP GET, but for a test.
     fetch: fn(&str) -> Option<Vec<u8>>,
     bounds: Bounds,
+    skin_cache: SkinCache,
 }
-/// A download thread's answer to `state`. If the thread panics before giving it (a body that
-/// breaks the decoder, say), dropping this answers "failed" instead: the download's place in
-/// `in_flight` is given back and the texture is retried after the wait, where an answer that never
-/// came kept the key `Pending` for good and, with the bound, the place taken for the session.
-struct Answer {
-    send: std::sync::mpsc::Sender<((Kind, String), Option<Vec<u8>>)>,
-    key: Option<(Kind, String)>,
+/// A worker thread's answer to the game thread. If the thread panics before giving it (a body
+/// that breaks the decoder, say), dropping this sends the failure it was made with instead: a
+/// download's place in `in_flight` is given back and the texture is retried after the wait, where
+/// an answer that never came kept the key `Pending` for good and, with the bound, the place taken
+/// for the session; a profile keeps the default skin.
+struct Answer<T> {
+    send: std::sync::mpsc::Sender<T>,
+    /// The failure the game thread is owed until `give` sends the answer.
+    owed: Option<T>,
 }
-impl Answer {
-    fn give(&mut self, image: Option<Vec<u8>>) {
-        if let Some(key) = self.key.take() {
-            let _ = self.send.send((key, image));
+impl<T> Answer<T> {
+    fn give(&mut self, answer: T) {
+        if self.owed.take().is_some() {
+            let _ = self.send.send(answer);
         }
     }
 }
-impl Drop for Answer {
+impl<T> Drop for Answer<T> {
     fn drop(&mut self) {
-        self.give(None);
+        if let Some(failed) = self.owed.take() {
+            let _ = self.send.send(failed);
+        }
     }
 }
 
@@ -1114,6 +1359,98 @@ const BOUNDS: Bounds = Bounds {
 /// `images` is bounded only so a long session on a busy server does not grow
 /// without end; the disk cache holds everything it drops.
 const MAX_SKIN_IMAGES: usize = 1024;
+
+/// A skin cache entry's textures: `None` until the thread that unpacks the property answers.
+struct SkinEntry {
+    touched: std::time::Instant,
+    textures: Option<std::sync::Arc<Textures>>,
+}
+
+/// `SkinManager.skinCache`: every profile property the game thread asked for, each unpacked and
+/// its signature verified on a thread of its own, as vanilla unpacks on its background executor,
+/// so the game thread only reads. An entry goes 15 s after its last ask (`expireAfterAccess`).
+struct SkinCache {
+    entries: std::collections::HashMap<PackedTextures, SkinEntry>,
+    done: std::sync::mpsc::Receiver<(PackedTextures, Textures)>,
+    send: std::sync::mpsc::Sender<(PackedTextures, Textures)>,
+    /// Unpack threads started whose answer is not taken yet: at most `threads` run at once.
+    running: usize,
+    /// `Util.maxAllowedExecutorThreads`: the workers vanilla's background executor has, so the
+    /// threads that unpack at once.
+    threads: usize,
+    /// Unpacks and verifies a property: [`PackedTextures::unpack`], or a test's.
+    pack: fn(&PackedTextures, &[sunrise_protocol::rsa::RsaPublicKey]) -> Textures,
+    swept: std::time::Instant,
+}
+/// `SkinManager`'s `expireAfterAccess`.
+const SKIN_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl SkinCache {
+    fn new() -> Self {
+        let (send, done) = std::sync::mpsc::channel();
+        Self {
+            entries: Default::default(),
+            done,
+            send,
+            running: 0,
+            threads: sunrise_threads::worker_count()
+                .saturating_sub(1)
+                .clamp(1, 255),
+            pack: PackedTextures::unpack,
+            swept: std::time::Instant::now(),
+        }
+    }
+
+    /// `SkinManager.getOrLoad`: the textures of `packed`, its signature verified against
+    /// `profile_property_keys`. The first ask starts the thread that unpacks them: `None` until
+    /// it answers, so the player shows the default skin meanwhile; a property asked while every
+    /// thread is busy is started by a later ask.
+    fn get(
+        &mut self,
+        packed: &PackedTextures,
+        profile_property_keys: &[sunrise_protocol::rsa::RsaPublicKey],
+    ) -> Option<std::sync::Arc<Textures>> {
+        while let Ok((key, textures)) = self.done.try_recv() {
+            self.running = self.running.saturating_sub(1);
+            // An answer whose entry is gone (swept, or forgotten with its keys) is nobody's.
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.textures = Some(std::sync::Arc::new(textures));
+            }
+        }
+        let now = std::time::Instant::now();
+        if now - self.swept >= SKIN_TTL {
+            self.swept = now;
+            self.entries
+                .retain(|_, entry| now - entry.touched < SKIN_TTL);
+        }
+        if let Some(entry) = self.entries.get_mut(packed) {
+            entry.touched = now;
+            return entry.textures.clone();
+        }
+        if self.running >= self.threads {
+            return None;
+        }
+        self.running += 1;
+        self.entries.insert(
+            packed.clone(),
+            SkinEntry {
+                touched: now,
+                textures: None,
+            },
+        );
+        let (send, pack, keys) = (self.send.clone(), self.pack, profile_property_keys.to_vec());
+        let packed = packed.clone();
+        std::thread::spawn(move || {
+            let mut answer = Answer {
+                send,
+                owed: Some((packed.clone(), Textures::default())),
+            };
+            let textures = pack(&packed, &keys);
+            answer.give((packed, textures));
+        });
+        None
+    }
+}
 impl Downloader {
     /// The decoded 64×64 RGBA image an atlas location holds, when it is still in memory (Realms).
     pub fn image(&self, location: &str) -> Option<&[u8]> {
@@ -1146,6 +1483,7 @@ impl Downloader {
             in_flight: 0,
             fetch: http_get,
             bounds: BOUNDS,
+            skin_cache: SkinCache::new(),
         }
     }
     /// The resource packs changed (or were first loaded) at `root`: patch
@@ -1225,9 +1563,7 @@ impl Downloader {
             }
         }
     }
-    /// How the download of `url` stands, starting it the first time. A
-    /// failure is permanent for `retry_after`, then tried again.
-    pub fn state(&mut self, kind: Kind, url: &str) -> Download {
+    fn receive_completed(&mut self) {
         while let Ok((key, image)) = self.done.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             let state = match image {
@@ -1247,6 +1583,11 @@ impl Downloader {
             };
             self.set_state(key, state);
         }
+    }
+    /// How the download of `url` stands, starting it the first time. A
+    /// failure is permanent for `retry_after`, then tried again.
+    pub fn state(&mut self, kind: Kind, url: &str) -> Download {
+        self.receive_completed();
         let Some(hash) = texture_hash(url) else {
             return Download::Failed;
         };
@@ -1277,12 +1618,31 @@ impl Downloader {
         std::thread::spawn(move || {
             let mut answer = Answer {
                 send,
-                key: Some(key),
+                owed: Some((key.clone(), None)),
             };
             let image = Self::load_texture(&root, kind, &digest, &url, fetch);
-            answer.give(image);
+            answer.give((key, image));
         });
         Download::Pending
+    }
+
+    /// `SkinManager.getOrLoad`: the textures of a profile's `textures` property, unpacked and its
+    /// signature verified against `profile_property_keys` off the game thread. `None` until that
+    /// answers: the player shows the default skin meanwhile, and on every ask until then.
+    pub fn unpacked(
+        &mut self,
+        packed: &PackedTextures,
+        profile_property_keys: &[sunrise_protocol::rsa::RsaPublicKey],
+    ) -> Option<std::sync::Arc<Textures>> {
+        self.skin_cache.get(packed, profile_property_keys)
+    }
+
+    /// Forgets every unpacked property for a new set of services keys. Minecraft makes its
+    /// services once per run, and Sunrise fetches their keys for each connection: no verdict
+    /// outlives the set it was made with, and a thread still unpacking for the old set answers
+    /// a cache nobody reads.
+    pub fn forget_unpacked(&mut self) {
+        self.skin_cache = SkinCache::new();
     }
     /// One texture's pixels: the disk cache's body if it decodes, else a fetch
     /// (`SkinTextureDownloader.downloadSkin`). Only a body that decodes is
@@ -1422,6 +1782,13 @@ impl SkinSlots {
     /// Whether `location` is in a slot.
     pub fn contains(&self, location: &str) -> bool {
         self.slots.iter().any(|(l, _)| l == location)
+    }
+    /// The slot `location` holds, if any.
+    pub fn slot(&self, location: &str) -> Option<usize> {
+        self.slots
+            .iter()
+            .find(|(l, _)| l == location)
+            .map(|(_, slot)| *slot)
     }
     /// A new frame: the skins `drawn` in the last one
     /// (`Downloader::take_drawn`) become the most recently drawn, and keep
@@ -1964,6 +2331,186 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn scoped_head_uses_the_fallback_instead_of_an_expired_resolution() {
+        use base64::Engine as _;
+        use serde_json::json;
+        let profile = json!({"name":"invalid name"});
+        let fallback =
+            crate::tab_list::default_skin(sunrise_protocol::crypto::offline_uuid("invalid name"));
+        let key = NameOrId::Name("invalid name".into()); // An expired miss starts no request.
+        let payload =
+            json!({"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/abc123"}}});
+        let value = base64::engine::general_purpose::STANDARD.encode(payload.to_string());
+        let mut resolver = Resolver::new();
+        let mut downloads = Downloader::new(std::path::PathBuf::new());
+        resolver.entries.insert(
+            key.clone(),
+            Entry {
+                touched: std::time::Instant::now() - PROFILE_TTL,
+                resolved: Some(Some(ResolvedProfile {
+                    id: 1,
+                    name: "old".into(),
+                    properties: vec![("textures".into(), value, Some("signed".into()))],
+                })),
+            },
+        );
+        downloads.set_state((Kind::Skin, "abc123".into()), Download::Ready);
+        let present = |id: &str| id == skin_location("abc123");
+        let journal = HeadSkinJournal::default();
+        // Before the scheduled maintenance the scoped draw still sees the cached skin.
+        assert_eq!(
+            head_skin_with_journal(
+                &profile,
+                &mut resolver,
+                &mut downloads,
+                present,
+                Some(&journal)
+            ),
+            skin_location("abc123")
+        );
+        drop(journal);
+        resolver.last_sweep -= std::time::Duration::from_secs(30);
+        let journal = HeadSkinJournal::default();
+        assert_eq!(
+            head_skin_with_journal(
+                &profile,
+                &mut resolver,
+                &mut downloads,
+                present,
+                Some(&journal)
+            ),
+            fallback
+        );
+        assert!(
+            resolver.entries.contains_key(&key),
+            "expiry remains deferred"
+        );
+        assert!(
+            resolver.sweep_time().is_some(),
+            "preview did not reschedule the sweep"
+        );
+        drop(journal);
+        assert!(downloads.take_drawn().is_empty());
+        assert_eq!(
+            head_skin(&profile, &mut resolver, &mut downloads, present),
+            fallback
+        );
+    }
+
+    #[test]
+    fn gui_head_skin_requests_commit_only_for_retained_scopes() {
+        use serde_json::json;
+        let mut resolver = Resolver::new();
+        let mut downloads = Downloader::new(std::path::PathBuf::new());
+        downloads.fetch = |_| None;
+        let ready = json!({"fixture": "ready"});
+        let pending = json!({"fixture": "new"});
+        let location = skin_location("abc123");
+        for (profile, hash) in [(&ready, "abc123"), (&pending, "def456")] {
+            resolver.heads.entries.insert(
+                profile.clone(),
+                std::sync::Arc::new(HeadProfile {
+                    info: ProfileInfo::default(),
+                    skin: Some((
+                        format!("https://textures.minecraft.net/texture/{hash}"),
+                        skin_location(hash),
+                    )),
+                }),
+            );
+        }
+        downloads.set_state((Kind::Skin, "abc123".into()), Download::Ready);
+        downloads.remember_image(&location, &[3; 64 * 64 * 4]);
+        let extract = |journal: &HeadSkinJournal,
+                       resolver: &mut Resolver,
+                       downloads: &mut Downloader,
+                       profile: &serde_json::Value| {
+            head_skin_with_journal(
+                profile,
+                resolver,
+                downloads,
+                |id| matches!(id, "patch/fixture/kept" | "patch/fixture/aborted"),
+                Some(journal),
+            )
+        };
+
+        let journal = HeadSkinJournal::default();
+        assert_eq!(
+            extract(
+                &journal,
+                &mut resolver,
+                &mut downloads,
+                &json!({"texture":"fixture:aborted"})
+            ),
+            "patch/fixture/aborted"
+        );
+        assert_eq!(
+            extract(&journal, &mut resolver, &mut downloads, &pending),
+            crate::tab_list::default_skin(0)
+        );
+        extract(&journal, &mut resolver, &mut downloads, &ready);
+        drop(journal);
+        assert_eq!(downloads.in_flight, 0);
+        assert!(downloads.take_drawn().is_empty());
+        assert!(downloads.take_ready().is_empty());
+
+        let journal = HeadSkinJournal::default();
+        extract(
+            &journal,
+            &mut resolver,
+            &mut downloads,
+            &json!({"texture":"fixture:kept"}),
+        );
+        assert_eq!(
+            journal.scope(|| {
+                extract(
+                    &journal,
+                    &mut resolver,
+                    &mut downloads,
+                    &json!({"texture":"fixture:aborted"}),
+                );
+                extract(
+                    &journal,
+                    &mut resolver,
+                    &mut downloads,
+                    &json!({"name":"aborted name", "texture":"fixture:aborted_missing"}),
+                );
+                Err::<(), _>(())
+            }),
+            Err(())
+        );
+        extract(&journal, &mut resolver, &mut downloads, &ready);
+        extract(
+            &journal,
+            &mut resolver,
+            &mut downloads,
+            &json!({"name":"kept name", "texture":"fixture:kept_missing"}),
+        );
+        // No draw callback committed yet, including the requests from the successful sibling.
+        assert!(resolver.entries.is_empty());
+        assert!(downloads.resources.is_empty());
+        assert!(downloads.take_ready().is_empty());
+        journal.commit(&mut resolver, &mut downloads);
+
+        assert_eq!(
+            downloads.take_drawn(),
+            std::collections::HashSet::from(["patch/fixture/kept".to_owned()])
+        );
+        assert_eq!(downloads.take_ready(), [(location, vec![3; 64 * 64 * 4])]);
+        assert_eq!(
+            downloads.resources,
+            std::collections::HashMap::from([(
+                "patch/fixture/kept_missing".to_owned(),
+                Download::Failed
+            )])
+        );
+        assert_eq!(resolver.entries.len(), 1);
+        assert!(matches!(
+            resolver.entries[&NameOrId::Name("kept name".into())].resolved,
+            Some(None)
+        ));
+    }
 
     #[test]
     fn skull_block_entity_profiles_supply_head_skins() {
@@ -2584,7 +3131,7 @@ mod face_skin_tests {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
-    /// `GuiDraw::PlayerFace`'s skin on a fake backend that never reaches the services: it
+    /// `GuiCanvas::player_face`'s skin on a fake backend that never reaches the services: it
     /// records each lookup the resolver starts, and the test answers it. A listed player's skin
     /// wins and starts no lookup; an unlisted UUID starts one lookup however often it is drawn,
     /// and draws its default while the lookup and the download are pending and after the
@@ -2663,5 +3210,163 @@ mod face_skin_tests {
             1,
             "a later face started a lookup"
         );
+    }
+}
+
+#[cfg(test)]
+mod skin_cache_tests {
+    use super::{Downloader, PackedTextures, SKIN_TTL, Signature, Textures};
+    use base64::Engine as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// An unsigned property naming a skin.
+    fn packed(profile: u128) -> PackedTextures {
+        let payload = serde_json::json!({"textures": {"SKIN": {
+            "url": format!("https://textures.minecraft.net/texture/{profile:x}"),
+        }}});
+        PackedTextures {
+            profile,
+            value: base64::engine::general_purpose::STANDARD.encode(payload.to_string()),
+            signature: None,
+        }
+    }
+
+    /// Asks until the thread that unpacks `packed` answers.
+    fn settled(d: &mut Downloader, packed: &PackedTextures) -> std::sync::Arc<Textures> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(textures) = d.unpacked(packed, &[]) {
+                return textures;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the property was never unpacked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The first ask starts a thread and reads nothing. The property is then answered at once,
+    /// for every holder of it, until it has gone unasked for the TTL: dropped, it is unpacked
+    /// again. Another profile's property is its own entry.
+    #[test]
+    fn a_property_is_unpacked_once_until_no_longer_asked_for() {
+        let mut d = Downloader::new(std::env::temp_dir());
+        let asked = packed(1);
+        assert!(
+            d.unpacked(&asked, &[]).is_none(),
+            "the first ask only starts the thread"
+        );
+        assert_eq!(d.skin_cache.running, 1);
+        let textures = settled(&mut d, &asked);
+        assert_eq!(textures.signature, Signature::Unsigned);
+        assert_eq!(
+            textures.skin.as_deref(),
+            Some("https://textures.minecraft.net/texture/1")
+        );
+        let again = d.unpacked(&asked, &[]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&again, &textures));
+        assert!(d.unpacked(&packed(2), &[]).is_none(), "another profile");
+        // Idle past the TTL, on the sweep's own cadence.
+        d.skin_cache.entries.get_mut(&asked).unwrap().touched -= SKIN_TTL;
+        d.skin_cache.swept -= SKIN_TTL;
+        assert!(d.unpacked(&asked, &[]).is_none());
+        assert!(!std::sync::Arc::ptr_eq(&settled(&mut d, &asked), &textures));
+    }
+
+    /// `forget_unpacked` ends every verdict made with the keys it was made with: a property
+    /// asked again is unpacked again, while a thread still running for the old keys has no
+    /// reader left.
+    #[test]
+    fn forgotten_properties_are_unpacked_again() {
+        let mut d = Downloader::new(std::env::temp_dir());
+        let asked = packed(1);
+        assert!(d.unpacked(&asked, &[]).is_none());
+        let textures = settled(&mut d, &asked);
+        assert!(d.unpacked(&packed(2), &[]).is_none());
+        d.forget_unpacked();
+        assert_eq!(
+            d.skin_cache.running, 0,
+            "the old thread is no longer counted"
+        );
+        assert!(d.unpacked(&asked, &[]).is_none());
+        assert!(!std::sync::Arc::ptr_eq(&settled(&mut d, &asked), &textures));
+    }
+
+    /// How many held unpacks may end: the test, not the clock, decides when one does. One gate
+    /// for these tests, since they run side by side.
+    static PERMITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+    static RELEASED: std::sync::Condvar = std::sync::Condvar::new();
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+
+    /// An unpack that ends only when the test permits it.
+    fn held(packed: &PackedTextures, keys: &[sunrise_protocol::rsa::RsaPublicKey]) -> Textures {
+        HELD.fetch_add(1, Ordering::SeqCst);
+        let mut permits = PERMITS.lock().unwrap();
+        while *permits == 0 {
+            permits = RELEASED.wait(permits).unwrap();
+        }
+        *permits -= 1;
+        drop(permits);
+        HELD.fetch_sub(1, Ordering::SeqCst);
+        packed.unpack(keys)
+    }
+
+    /// As many threads unpack as vanilla's background executor has workers. A tab list of five
+    /// players is asked all at once, every frame: two unpack, the others start only once those
+    /// have answered, and every one ends. No unpack ends before the test lets it, so nothing
+    /// here depends on timing.
+    #[test]
+    fn unpacking_runs_a_few_at_a_time_and_the_late_ones_start_later() {
+        let mut d = Downloader::new(std::env::temp_dir());
+        d.skin_cache.threads = 2;
+        d.skin_cache.pack = held;
+        let asked: Vec<_> = (0..5u128).map(packed).collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut frames = 0;
+        while !asked.iter().all(|p| d.unpacked(p, &[]).is_some()) {
+            frames += 1;
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the five properties never unpacked"
+            );
+            assert!(d.skin_cache.running <= 2, "no more than two unpack at once");
+            assert!(
+                d.skin_cache.entries.len() <= 2 * frames,
+                "a property asked while both threads are busy starts nothing"
+            );
+            // Every thread started is held at the gate (asking again takes the answers sent):
+            // let those end, then ask again.
+            while HELD.load(Ordering::SeqCst) != d.skin_cache.running {
+                assert!(std::time::Instant::now() < deadline);
+                d.unpacked(&asked[0], &[]);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            *PERMITS.lock().unwrap() += d.skin_cache.running;
+            RELEASED.notify_all();
+        }
+        assert!(frames >= 3, "the last three waited for a free thread");
+        assert_eq!(HELD.load(Ordering::SeqCst), 0);
+    }
+
+    fn panicking(_: &PackedTextures, _: &[sunrise_protocol::rsa::RsaPublicKey]) -> Textures {
+        panic!("a property that breaks the unpacker")
+    }
+
+    /// A thread that panics before answering leaves the default skin and gives its place back,
+    /// as the future's `handle` does.
+    #[test]
+    fn an_unpack_that_panics_leaves_the_default_skin() {
+        let mut d = Downloader::new(std::env::temp_dir());
+        d.skin_cache.threads = 1;
+        d.skin_cache.pack = panicking;
+        let asked = packed(1);
+        assert!(d.unpacked(&asked, &[]).is_none());
+        assert_eq!(*settled(&mut d, &asked), Textures::default());
+        assert_eq!(d.skin_cache.running, 0, "its place is free again");
+        d.skin_cache.pack = PackedTextures::unpack;
+        assert!(d.unpacked(&packed(2), &[]).is_none());
+        assert_eq!(d.skin_cache.running, 1);
+        assert!(settled(&mut d, &packed(2)).skin.is_some());
     }
 }

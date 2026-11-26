@@ -1,6 +1,9 @@
 //! Chat, the command registries and the per-world state behind commands
 //! (game rules, the world clock, difficulty), bound to the game.
 #[cfg(test)]
+#[path = "chat/submit_order_tests.rs"]
+mod submit_order_tests;
+#[cfg(test)]
 #[path = "chat/suggestion_completion_tests.rs"]
 mod suggestion_completion_tests;
 
@@ -162,32 +165,53 @@ impl Game<'_> {
             Some(tree) => tree,
             None => sunrise_client::command::vanilla::game_dispatcher(),
         };
-        let mut commands = Vec::new();
-        self.native_register_client_commands(&mut commands);
-        commands.retain(|command| {
-            let keep = command.level == 0;
-            if !keep {
-                log::warn!(
-                    "Sunrise: a client command was left out: `{}` has an operator level",
-                    command.usage
-                );
-            }
-            keep
-        });
+        let mut registrations = Vec::new();
+        self.native_register_client_commands(&mut registrations);
+        let mut usages = Vec::with_capacity(registrations.len());
+        let mut executors = Vec::with_capacity(registrations.len());
+        for registration in registrations {
+            let owner = registration.mod_id;
+            let (command, call) =
+                mod_api::__private::split_client_command_registration(registration.answer);
+            let index = mod_api::__private::mod_index(owner)
+                .expect("client command registrations come from installed listeners");
+            let executor = super::native_server::RegisteredClientExecutor::new(
+                owner,
+                index,
+                &command.usage,
+                call,
+            );
+            usages.push(command);
+            executors.push(Some(executor));
+        }
         let arguments = super::native_server::command_arguments();
-        let (tree, _, problems) = super::native_server::client_command_tree(
-            &commands,
-            |name| base.find(name).is_some(),
-            &arguments,
-        );
+        let mut slots = super::native_server::CommandExecutorSlots::new();
+        let (tree, _, problems) =
+            super::native_server::client_command_tree(&usages, &arguments, Some(&mut slots));
         for problem in problems {
             log::warn!("Sunrise: a client command was left out: {problem}");
         }
-        let mut tree_with_mods = base.clone();
+        let mut client_dispatcher = Dispatcher::new();
+        super::native_server::register_command_nodes(
+            &mut client_dispatcher,
+            &tree,
+            MOD_COMMAND,
+            &arguments,
+            Some(&slots),
+        );
+        let retained: std::collections::HashSet<_> = slots.values().copied().collect();
+        for (slot, executor) in executors.iter_mut().enumerate() {
+            if !retained.contains(&slot) {
+                *executor = None;
+            }
+        }
+        self.native_client_commands
+            .install(client_dispatcher, executors);
+        let mut tree_with_mods = base.clone_with_unmerged_redirects();
         super::native_server::register_dispatcher(
             &mut tree_with_mods,
             &tree,
-            sunrise_client::command::MOD_COMMAND,
+            MOD_COMMAND,
             &arguments,
         );
         with_studio_commands(&with_native_commands(&tree_with_mods, &["studio"])).with_profiler()
@@ -206,12 +230,12 @@ pub struct ChatDraft {
 }
 /// `ChatScreen.ExitReason`: why the chat screen went away.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ChatExit {
+pub(in crate::game) enum ChatExit {
     /// Another screen replaced it (death, a container, a disconnect).
     Interrupted,
     /// The player closed it (Escape).
     Intentional,
-    /// A message was sent.
+    /// The message was sent or transferred into the replacement chat screen.
     Done,
 }
 /// `ChatScreen.shouldDiscardDraft`.
@@ -235,8 +259,6 @@ pub struct UiState {
     pub chat_screen: Option<ChatScreen>,
     /// `ChatComponent.latestDraft`.
     pub chat_draft: Option<ChatDraft>,
-    /// `ChatScreen.isDraft`: the box opened with the draft and is unchanged since.
-    pub chat_draft_shown: bool,
     /// When the chat screen opened (its input took the focus: the cursor blink).
     pub chat_opened: Option<std::time::Instant>,
     /// The chat screen is `InBedChatScreen`: the sleeper's, with a Leave Bed button.
@@ -254,9 +276,10 @@ pub struct UiState {
     /// Overworld's while empty. The totals of the others are in `command_clocks`.
     pub active_clock: String,
     pub end_clock: WorldClock,
-    /// Time markers and timelines of the overworld clock.
-    pub markers: BTreeMap<String, TimeMarker>,
-    pub timelines: BTreeMap<String, Option<i64>>,
+    /// Time markers by `(clock_id, marker_id)` and timelines by `timeline_id -> (clock_id, period)`
+    /// from the world's `minecraft:timeline` registry.
+    pub markers: BTreeMap<(String, String), TimeMarker>,
+    pub timelines: BTreeMap<String, (String, Option<i64>)>,
     /// 0 peaceful .. 3 hard.
     pub difficulty: u8,
     /// Effective HUD visibility, which native mods can change.
@@ -402,10 +425,6 @@ struct ResourceIds {
     enchantments: Vec<String>,
     structures: Vec<String>,
     biomes: Vec<String>,
-    clocks: Vec<String>,
-    /// The overworld clock's timelines, their periods and time markers.
-    timelines: Vec<(String, Option<i64>)>,
-    markers: Vec<(String, TimeMarker)>,
 }
 static RESOURCE_IDS: Mutex<Vec<(PathBuf, Arc<ResourceIds>)>> = Mutex::new(Vec::new());
 
@@ -426,44 +445,6 @@ fn json_ids_in(dir: &Path) -> Vec<String> {
     out
 }
 
-/// The overworld clock's timelines (with their periods) and their time
-/// markers, read from `data/minecraft/timeline`.
-fn overworld_timelines(root: &Path) -> (Vec<(String, Option<i64>)>, Vec<(String, TimeMarker)>) {
-    let dir = root.join("data/minecraft/timeline");
-    let (mut timelines, mut markers) = (Vec::new(), Vec::new());
-    for name in json_ids_in(&dir) {
-        let path = dir.join(format!("{}.json", name.trim_start_matches("minecraft:")));
-        let Ok(v) =
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap_or_default())
-        else {
-            continue;
-        };
-        if v["clock"].as_str() != Some("minecraft:overworld") {
-            continue;
-        }
-        let period = v["period_ticks"].as_i64();
-        timelines.push((name.clone(), period));
-        for (marker, def) in v["time_markers"].as_object().into_iter().flatten() {
-            let (ticks, show) = match def {
-                serde_json::Value::Number(n) => (n.as_i64().unwrap_or(0), false),
-                other => (
-                    other["ticks"].as_i64().unwrap_or(0),
-                    other["show_in_commands"].as_bool().unwrap_or(false),
-                ),
-            };
-            markers.push((
-                marker.clone(),
-                TimeMarker {
-                    ticks,
-                    period,
-                    show,
-                },
-            ));
-        }
-    }
-    (timelines, markers)
-}
-
 fn resource_ids(root: &Path) -> Arc<ResourceIds> {
     let mut cache = RESOURCE_IDS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, ids)) = cache.iter().find(|(cached, _)| cached == root) {
@@ -471,7 +452,6 @@ fn resource_ids(root: &Path) -> Arc<ResourceIds> {
     }
     let data = root.join("data/minecraft");
     let entity_types = super::entity_type_rows::entity_type_rows(root).ids.clone();
-    let (timelines, markers) = overworld_timelines(root);
     let ids = Arc::new(ResourceIds {
         // `/recipe <id>` must suggest a content mod's recipes too.
         recipes: json_ids_of_every_namespace(root, "recipe"),
@@ -481,9 +461,6 @@ fn resource_ids(root: &Path) -> Arc<ResourceIds> {
         enchantments: json_ids_of_every_namespace(root, "enchantment"),
         structures: json_ids_in(&data.join("worldgen/structure")),
         biomes: json_ids_in(&data.join("worldgen/biome")),
-        clocks: json_ids_in(&data.join("world_clock")),
-        timelines,
-        markers,
     });
     cache.push((root.to_owned(), ids.clone()));
     ids
@@ -715,6 +692,9 @@ impl Game<'_> {
     pub(super) fn set_allow_commands(&mut self, allow: bool) {
         self.level.allow_commands = Some(allow);
         self.ui.registries.permission = owner_permission(allow);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.allow_commands = allow;
+        }
     }
     /// Commands the game issues itself (the server console, harnesses, the
     /// control socket) run at the owner's level whatever Allow Commands says.
@@ -843,8 +823,9 @@ impl Game<'_> {
         reg.enchantments = ids.enchantments.clone();
         reg.structures = ids.structures.clone();
         reg.biomes = ids.biomes.clone();
-        reg.clocks = ids.clocks.clone();
-        // The mods' clocks (`register_world_clock`) for `/time of`.
+        // The mods' clocks (`register_world_clock`) for `/time of`; the world's own
+        // join them when it opens (`sync_timeline_registries`).
+        reg.clocks = Vec::new();
         reg.clocks
             .extend(mod_api::__private::world_clock_declarations());
         reg.clocks.sort();
@@ -854,9 +835,6 @@ impl Game<'_> {
             "minecraft:the_end".into(),
         ];
         reg.players = vec![PLAYER_NAME.into()];
-        // Timelines of the overworld clock and their time markers.
-        self.ui.timelines = ids.timelines.iter().cloned().collect();
-        self.ui.markers = ids.markers.iter().cloned().collect();
         // Vanilla's built-in registries (mob effects, components, dialogs...).
         for dir in [&self.options.resources, &self.ui.vanilla_root] {
             if let Some(export) = command_export(dir, self.options.dedicated.is_none()) {
@@ -906,21 +884,12 @@ impl Game<'_> {
                 reg.persistent_components.push(name.to_owned());
             }
         }
-        reg.timelines = self.ui.timelines.keys().cloned().collect();
-        reg.time_markers = self
-            .ui
-            .markers
-            .iter()
-            .filter(|(_, m)| m.show)
-            .map(|(k, _)| k.clone())
-            .collect();
+        self.sync_timeline_registries();
         self.sync_enchantment_registries();
-        if self.remote.is_none() {
-            self.ui.registries.selector_tokens = super::native_entity_selectors::selector_tokens();
-        }
         // After the export, which keys the registry with vanilla's tags.
         self.sync_stat_registries();
         self.sync_pack_tag_ids();
+        self.sync_test_registry_ids();
     }
     /// The block the player is looking at, for coordinate suggestions, and
     /// the entity, for entity arguments (ClientSuggestionProvider).
@@ -976,126 +945,142 @@ impl Game<'_> {
             .filter(|d| !command || d.command)
             .map(|d| d.text.clone());
         self.begin_chat_screen(draft.as_deref().unwrap_or(prefix), draft.is_some());
-        self.ui.chat_draft_shown = draft.is_some() && self.ui.chat_screen.is_some();
     }
     /// Open the chat box on `initial`; `is_draft` when that text is the saved
     /// draft (`ChatComponent.createScreen`), which draws grey italic until it
     /// is edited.
-    pub(super) fn begin_chat_screen(&mut self, initial: &str, is_draft: bool) {
-        if self.player.is_none() {
-            return;
-        }
-        self.ui.chat_draft_shown = false;
-        self.refresh_dynamic_registries();
-        let size = self
-            .renderer
-            .as_ref()
-            .map_or([1280, 720], |r| [r.config.width, r.config.height]);
-        let b = HudBatch::new(size, self.settings.gui_scale_inputs());
-        let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
-        let mut screen = ChatScreen::new(
-            &m,
-            &c,
-            initial,
-            is_draft,
-            self.ui.chat.recent.len(),
-            b.width as i32,
-            b.height as i32,
-            self.chat_abilities(),
-        );
-        screen.auto_suggestions = self.settings.auto_suggestions;
-        self.ui.chat_screen = Some(screen);
-        self.ui.chat_opened = Some(std::time::Instant::now());
-        self.set_screen(Screen::Chat);
-        self.capture(false);
+    /// Returns false without a local player. Otherwise the ordinary screen lifecycle
+    /// can open, cancel, or replace the requested screen.
+    pub(super) fn begin_chat_screen(&mut self, initial: &str, is_draft: bool) -> bool {
+        self.replace_chat_screen(initial, is_draft, ChatExit::Interrupted)
     }
-    pub(super) fn close_chat(&mut self, reason: ChatExit) {
+
+    fn replace_chat_screen(&mut self, initial: &str, is_draft: bool, reason: ChatExit) -> bool {
+        if self.player.is_none() {
+            return false;
+        }
+        self.transition_screen(Screen::Chat, true, |game, accepted| {
+            if accepted != Some(Screen::Chat) {
+                game.remove_chat_screen(ChatExit::Interrupted);
+                return;
+            }
+            game.remove_chat_screen(reason);
+            game.refresh_dynamic_registries();
+            let size = game
+                .renderer
+                .as_ref()
+                .map_or([1280, 720], |r| [r.config.width, r.config.height]);
+            let b = HudBatch::new(size, game.settings.gui_scale_inputs());
+            let m = Measure(&game.gui.atlas.font);
+            let c = Commands {
+                dispatcher: chat_tree(&game.remote),
+                registries: &game.ui.registries,
+            };
+            let mut screen = ChatScreen::new(
+                &m,
+                &c,
+                initial,
+                is_draft,
+                game.ui.chat.recent.len(),
+                b.width as i32,
+                b.height as i32,
+                game.chat_abilities(),
+            );
+            screen.auto_suggestions = game.settings.auto_suggestions;
+            game.ui.chat_screen = Some(screen);
+            game.ui.chat_opened = Some(std::time::Instant::now());
+            game.capture(false);
+        });
+        true
+    }
+    pub(in crate::game) fn close_chat(&mut self, reason: ChatExit) {
         // InBedChatScreen.onClose: leaving the screen means getting up; the
         // screen goes once the player has woken (`tick_in_bed_chat`).
         if self.ui.in_bed_chat && self.sleeping.is_some() {
             self.wake_up(false, true);
             return;
         }
-        let text = self
-            .ui
-            .chat_screen
-            .as_ref()
-            .map_or_else(String::new, |s| s.value().to_owned());
-        self.keep_chat_draft(&text, reason);
-        self.ui.chat_draft_shown = false;
-        self.ui.chat_screen = None;
-        self.ui.chat.reset_scroll();
         if self.client.screen == Screen::Chat {
-            self.set_screen(Screen::Playing);
-            self.capture(true);
+            // `Gui.setScreen(null)`: Closing fires, no vetoable Opening does.
+            self.dismiss_screen_with(|game| game.remove_chat_screen(reason));
+            if self.client.screen == Screen::Playing {
+                self.capture(true);
+            }
+        } else {
+            self.remove_chat_screen(reason);
         }
+    }
+    /// `ChatScreen.removed`, called only after the screen transition is accepted.
+    pub(in crate::game) fn remove_chat_screen(&mut self, reason: ChatExit) {
+        if let Some(screen) = self.ui.chat_screen.take() {
+            self.keep_chat_draft(screen.value(), screen.is_draft(), reason);
+            self.ui.chat_opened = None;
+            self.ui.chat.reset_scroll();
+        }
+        self.ui.in_bed_chat = false;
     }
     /// `ChatScreen.removed`: the text left in the box becomes the draft unless
     /// `shouldDiscardDraft` (closed on purpose without Save Chat Drafts, or
     /// sent); blank text discards the draft. A draft still shown unchanged
     /// stays as it is.
-    fn keep_chat_draft(&mut self, text: &str, reason: ChatExit) {
+    fn keep_chat_draft(&mut self, text: &str, is_draft: bool, reason: ChatExit) {
         // During PvP & HUD's chat search the box holds the query: the draft is the text the
         // search put aside, whichever way the chat closed.
-        let aside;
-        let text = if self.client.pvp.chat_search {
-            self.client.pvp.chat_search = false;
-            aside = std::mem::take(&mut self.client.pvp.chat_search_aside);
-            aside.as_str()
-        } else {
-            text
-        };
-        let unchanged =
-            self.ui.chat_draft_shown && self.ui.chat_draft.as_ref().is_some_and(|d| d.text == text);
+        let aside = self.client.pvp.chat_search_aside.take();
+        let (text, is_draft) = aside.as_ref().map_or((text, is_draft), |(text, is_draft)| {
+            (text.as_str(), *is_draft)
+        });
         if should_discard_draft(reason, self.settings.file.bool("saveChatDrafts"))
             || text.trim().is_empty()
         {
             self.ui.chat_draft = None;
-        } else if !unchanged {
+        } else if !is_draft {
             self.ui.chat_draft = Some(ChatDraft {
                 text: text.to_owned(),
                 command: text.starts_with('/'),
             });
         }
     }
-    /// `ChatScreen.removed` after another screen interrupted chat.
-    pub(super) fn remove_chat_screen(&mut self) {
-        if let Some(chat) = self.ui.chat_screen.take() {
-            self.keep_chat_draft(chat.value(), ChatExit::Interrupted);
-            self.ui.chat_draft_shown = false;
-            self.ui.chat.reset_scroll();
-        }
-        self.ui.in_bed_chat = false;
-    }
-
     /// `Gui.tick`: a sleeper gets `InBedChatScreen`; when the player has
     /// woken (`onPlayerWokeUp`) it closes, or turns into the plain chat
     /// screen if something was typed.
     pub(super) fn tick_in_bed_chat(&mut self) {
         if self.client.screen != Screen::Chat {
-            self.remove_chat_screen();
+            self.remove_chat_screen(ChatExit::Interrupted);
         }
-        if self.ui.in_bed_chat {
-            if self.sleeping.is_none() {
-                self.ui.in_bed_chat = false;
-                let text = self
-                    .ui
-                    .chat_screen
+        if self.ui.in_bed_chat && self.sleeping.is_none() && !self.screen_over_playing() {
+            // InBedChatScreen.onPlayerWokeUp: replace once, discarding the
+            // outgoing draft only when non-draft typed text transfers into
+            // ordinary chat; empty or untouched-draft wake dismisses via
+            // `Gui.setScreen(null)` (Closing without a vetoable Opening).
+            let typed = self.ui.chat_screen.as_ref().and_then(|screen| {
+                let (text, is_draft) = self
+                    .client
+                    .pvp
+                    .chat_search_aside
                     .as_ref()
-                    .map_or_else(String::new, |s| s.value().to_owned());
-                self.close_chat(ChatExit::Interrupted);
-                if !text.is_empty() {
-                    // InBedChatScreen.onPlayerWokeUp: a new ChatScreen with
-                    // the typed text, not a draft.
-                    self.begin_chat_screen(&text, false);
+                    .map_or((screen.value(), screen.is_draft()), |(text, is_draft)| {
+                        (text.as_str(), *is_draft)
+                    });
+                (!is_draft && !text.is_empty()).then(|| text.to_owned())
+            });
+            if let Some(text) = typed {
+                self.replace_chat_screen(&text, false, ChatExit::Done);
+                // A vetoed replacement keeps the outgoing instance and its draft; the
+                // sleeping-to-awake transition has been offered once and is not repeated.
+                self.ui.in_bed_chat = false;
+            } else {
+                self.dismiss_screen_with(|game| game.remove_chat_screen(ChatExit::Interrupted));
+                if self.client.screen == Screen::Playing {
+                    self.capture(true);
                 }
             }
-        } else if self.sleeping.is_some() && self.client.screen == Screen::Playing {
-            self.begin_chat_screen("", false);
+        } else if self.sleeping.is_some()
+            && self.client.screen == Screen::Playing
+            && !self.screen_over_playing()
+        {
+            let draft = self.ui.chat_draft.as_ref().map(|draft| draft.text.clone());
+            self.begin_chat_screen(draft.as_deref().unwrap_or(""), draft.is_some());
             self.ui.in_bed_chat = self.client.screen == Screen::Chat;
         }
     }
@@ -1155,6 +1140,16 @@ impl Game<'_> {
         // The Chat option's Hidden level takes the server's messages too.
         self.local_chat_line(text, Some(SYSTEM_INDICATOR), ChatSource::Server);
     }
+    /// `ChatComponent.MAX_CHAT_HISTORY`, or the cap a mod set.
+    pub(super) fn chat_history_limit(&self) -> u32 {
+        u32::try_from(self.ui.chat.history_limit()).unwrap_or(u32::MAX)
+    }
+    /// A mod's chat history cap, clamped as [`sunrise_client::chat::Chat::set_history_limit`] says.
+    pub(super) fn set_chat_history_limit(&mut self, limit: u32) {
+        self.ui
+            .chat
+            .set_history_limit(usize::try_from(limit).unwrap_or(usize::MAX));
+    }
     /// `ChatComponent.addClientSystemMessage`: a line the client adds itself.
     /// It joins the connection's chat and its history, with the system
     /// marker; the Chat option's server-message filter does not hide it
@@ -1169,15 +1164,11 @@ impl Game<'_> {
         }
     }
     /// A player's chat line on the window's own chat: a guest's message on
-    /// the server's own chat (`HostEvent::Chat`). `ChatListener`
+    /// the server's own chat. `ChatListener`
     /// checks `canReceivePlayerMessages` for these, so Commands Only and
     /// Hidden drop them; command feedback (`/list`, `/tp`) is a system
     /// message and takes the system-message permission instead.
     pub(super) fn player_message(&mut self, text: Text) {
-        if let Some(capture) = self.server.chat_capture.as_mut() {
-            capture.push(text);
-            return;
-        }
         // A server's client receives the line as a packet (PlayerChat or
         // DisguisedChat) and filters it there.
         if self.remote.is_none() {
@@ -1231,7 +1222,9 @@ impl Game<'_> {
         if self.pvp_chat().search
             && match key {
                 KeyCode::KeyF => ctrl,
-                KeyCode::Enter | KeyCode::NumpadEnter => self.client.pvp.chat_search,
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.client.pvp.chat_search_aside.is_some()
+                }
                 _ => false,
             }
         {
@@ -1272,19 +1265,28 @@ impl Game<'_> {
                 self.close_chat(ChatExit::Intentional);
             }
             ChatAction::Submit(message) => {
-                // InBedChatScreen sends without closing (`closeOnSubmit` is
-                // false): the box empties and the screen stays.
-                if self.ui.in_bed_chat && self.sleeping.is_some() {
-                    screen.suggest_command(&m, &c, "");
-                    self.ui.chat.reset_scroll();
-                    self.ui.chat_screen = Some(screen);
-                } else {
-                    // The screen is taken here, so close_chat sees no text: a sent
-                    // message discards the draft (DONE).
-                    self.close_chat(ChatExit::Done);
-                }
+                // ChatScreen.keyPressed: handleChatInput runs with the screen still open,
+                // then `closeOnSubmit` closes it. InBedChatScreen sends without closing
+                // (`closeOnSubmit` is false): the box empties and the screen stays.
+                let close_on_submit = !(self.ui.in_bed_chat && self.sleeping.is_some());
+                self.ui.chat_screen = Some(screen);
                 if !message.is_empty() {
                     self.handle_chat_input(&message);
+                }
+                if close_on_submit {
+                    // A sent message discards the draft (DONE), whatever the box holds.
+                    self.close_chat(ChatExit::Done);
+                } else {
+                    // The line is handled first, then the box empties and chat scrolls back.
+                    if let Some(screen) = self.ui.chat_screen.as_mut() {
+                        let m = Measure(&self.gui.atlas.font);
+                        let c = Commands {
+                            dispatcher: chat_tree(&self.remote),
+                            registries: &self.ui.registries,
+                        };
+                        screen.suggest_command(&m, &c, "");
+                    }
+                    self.ui.chat.reset_scroll();
                 }
             }
             ChatAction::None => {
@@ -1361,20 +1363,13 @@ impl Game<'_> {
             self.profiler_chat(args);
             return;
         }
-        // On a server (single player's own included) the server runs it,
-        // unless a client mod owns the command.
         if self.remote.is_some() {
-            if let Some(command) = message.strip_prefix('/')
-                && self.client_mod_command(command)
-            {
-                return;
-            }
-            self.send_chat_from_screen(&message);
+            self.send_signed_chat_input(&message);
             return;
         }
         if let Some(command) = message.strip_prefix('/') {
             // A native mod's command first.
-            if !self.client_mod_command(command) {
+            if self.run_client_native_command(command).is_none() {
                 self.run_command(command);
             }
         } else {
@@ -1565,34 +1560,78 @@ impl Game<'_> {
             return;
         }
         if self.settings.chat_links_prompt {
-            self.open_screen_overlay("link_prompt", |game| game.client.link_prompt = Some(url));
+            self.open_screen_overlay("link_prompt", |game| {
+                game.client.link_prompt = Some(url.into())
+            });
         } else {
             super::packs::open_uri(&url);
         }
     }
-    /// `ConfirmLinkScreen` (untrusted): the link and its warning over the
-    /// chat, answered yes to open it.
+    /// `ConfirmLinkScreen.confirmLinkNow` for a mod: the confirmation opens over whatever
+    /// screen is open, and either answer returns to it. The player's answer is the consent, so
+    /// the chat's link options do not apply (they gate chat click events only). Only http and
+    /// https pass, as `Util.parseAndValidateUntrustedUri` has it.
+    pub(in crate::game) fn confirm_link(
+        &mut self,
+        uri: &str,
+        trusted: bool,
+    ) -> Result<(), mod_api::OpenLinkError> {
+        use mod_api::OpenLinkError;
+        if !self.native_window() {
+            return Err(OpenLinkError::Unavailable);
+        }
+        if !sunrise_core::text::untrusted_http_url(uri) {
+            return Err(OpenLinkError::Invalid);
+        }
+        self.open_screen_overlay("link_prompt", |game| {
+            game.client.link_prompt = Some(LinkPrompt {
+                url: uri.to_owned(),
+                trusted,
+            });
+        });
+        Ok(())
+    }
+    /// `Blaze3D.openPath` for a mod: the desktop's handler at once, with no confirmation.
+    pub(in crate::game) fn open_path(&self, path: &Path) -> Result<(), mod_api::OpenPathError> {
+        use mod_api::OpenPathError;
+        if !self.native_window() {
+            return Err(OpenPathError::Unavailable);
+        }
+        sunrise_client::desktop::open_path(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                OpenPathError::NotFound
+            } else {
+                OpenPathError::Failed(error.to_string())
+            }
+        })
+    }
+    /// `ConfirmLinkScreen`: the link over the screen it was opened from, with its warning
+    /// unless trusted, answered yes to open it.
     fn link_prompt_layout(
         &self,
-        url: &str,
+        prompt: &LinkPrompt,
         size: (f32, f32),
     ) -> sunrise_client::confirm_screen::Choice {
-        let warning = Text::translate("chat.link.warning", &[]).with_color(0xFF_CCCC);
-        let message = Text::literal(url)
-            .append(Text::literal("\n"))
-            .append(warning);
+        let message = if prompt.trusted {
+            Text::literal(&prompt.url)
+        } else {
+            let warning = Text::translate("chat.link.warning", &[]).with_color(0xFF_CCCC);
+            Text::literal(&prompt.url)
+                .append(Text::literal("\n"))
+                .append(warning)
+        };
         // ConfirmLinkScreen.addButtons: yes, copy and no, 100 wide each.
         sunrise_client::confirm_screen::Choice::new(
             &self.gui.atlas.font,
             size,
-            &Text::translate("chat.link.confirm", &[]),
+            &Text::translate(prompt.title_key(), &[]),
             &message,
             3,
             100.0,
         )
     }
     pub(super) fn draw_link_prompt(&self, batch: &mut HudBatch) {
-        let Some(url) = &self.client.link_prompt else {
+        let Some(prompt) = &self.client.link_prompt else {
             return;
         };
         sunrise_client::widgets::cover_frame();
@@ -1601,46 +1640,42 @@ impl Game<'_> {
         sunrise_client::widgets::begin_screen(|| {
             super::screen_info::confirm(
                 "chat/confirm_link",
-                &super::screen_info::tr("chat.link.confirm", &[]),
-                url,
+                &super::screen_info::tr(prompt.title_key(), &[]),
+                &prompt.url,
             )
         });
         let atlas = &self.gui.atlas;
         let (w, h) = (batch.width, batch.height);
         sunrise_client::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
-        let labels = [
-            Text::translate("gui.yes", &[]),
-            Text::translate("chat.copy", &[]),
-            Text::translate("gui.no", &[]),
-        ];
-        let mut layout = self.link_prompt_layout(url, (w, h));
+        let labels = prompt.button_keys().map(|key| Text::translate(key, &[]));
+        let mut layout = self.link_prompt_layout(prompt, (w, h));
         layout.declare_no(2);
         layout.draw(batch, atlas, self.client.cursor, &labels);
         self.draw_overlay_mounted_widgets(batch, "link_prompt");
     }
     /// The prompt's answer: the link opens on yes; either way the chat is back.
     pub(super) fn answer_link_prompt(&mut self, yes: bool) {
-        let Some(url) = self.client.link_prompt.take() else {
+        let Some(prompt) = self.client.link_prompt.take() else {
             return;
         };
         self.refresh_screen_widgets();
         if yes {
-            super::packs::open_uri(&url);
+            super::packs::open_uri(&prompt.url);
         }
     }
     pub(super) fn link_prompt_click(&mut self) -> bool {
-        let Some(url) = self.client.link_prompt.clone() else {
+        let Some(prompt) = self.client.link_prompt.clone() else {
             return false;
         };
         let pressed = self
-            .link_prompt_layout(&url, self.gui_size())
+            .link_prompt_layout(&prompt, self.gui_size())
             .pressed_at(self.client.cursor);
         if let Some(button) = pressed {
-            self.audio.play_button_click();
+            self.play_audio_button_click();
             if button == LINK_COPY {
                 // ConfirmLinkScreen.copyToClipboard, then the callback's no.
                 use sunrise_client::clipboard::Clipboard;
-                self.clipboard.set(&url);
+                self.clipboard.set(&prompt.url);
             }
             self.answer_link_prompt(button == LINK_YES);
         }
@@ -1651,35 +1686,34 @@ impl Game<'_> {
     /// first, as `ClientPacketListener.sendUnattendedCommand` lets client
     /// commands take it.
     pub(super) fn click_command(&mut self, command: &str) {
-        let command = command.strip_prefix('/').unwrap_or(command);
-        if self.client_mod_command(command) {
-            return;
-        }
         if self.remote.is_some() {
             self.send_unattended_command(command);
         } else {
-            self.run_command(command);
+            let command = command.strip_prefix('/').unwrap_or(command);
+            if self.run_client_native_command(command).is_none() {
+                self.run_command(command);
+            }
         }
     }
     /// PvP & HUD's chat search on or off. The box holds the query: what was typed is put aside
     /// when the search starts and comes back when it stops.
     fn toggle_chat_search(&mut self) {
-        let typed = self.ui.chat_screen.as_ref().map(|s| s.value().to_owned());
-        let next = if self.client.pvp.chat_search {
-            std::mem::take(&mut self.client.pvp.chat_search_aside)
+        let Some(screen) = self.ui.chat_screen.as_mut() else {
+            return;
+        };
+        let next = if let Some((text, _)) = self.client.pvp.chat_search_aside.take() {
+            text
         } else {
-            self.client.pvp.chat_search_aside = typed.unwrap_or_default();
+            self.client.pvp.chat_search_aside =
+                Some((screen.value().to_owned(), screen.is_draft()));
             String::new()
         };
-        self.client.pvp.chat_search = !self.client.pvp.chat_search;
         let m = Measure(&self.gui.atlas.font);
         let c = Commands {
             dispatcher: chat_tree(&self.remote),
             registries: &self.ui.registries,
         };
-        if let Some(screen) = self.ui.chat_screen.as_mut() {
-            screen.suggest_command(&m, &c, &next);
-        }
+        screen.suggest_command(&m, &c, &next);
     }
     /// Chat lines over the HUD (focused while the chat screen is open).
     pub(super) fn draw_chat(&mut self, batch: &mut HudBatch) {
@@ -1687,21 +1721,21 @@ impl Game<'_> {
         let options = self.pvp_chat();
         self.ui.chat.set_qol(&self.gui.atlas, options.qol());
         // A search ends with its option; a chat closed some other way ends it in keep_chat_draft.
-        if self.client.pvp.chat_search && self.ui.chat_screen.is_none() {
+        if self.ui.chat_screen.is_none() {
             // The chat went without closing (leaving the world): nothing to give back.
-            self.client.pvp.chat_search = false;
-            self.client.pvp.chat_search_aside.clear();
-        } else if self.client.pvp.chat_search && !options.search {
+            self.client.pvp.chat_search_aside = None;
+        } else if self.client.pvp.chat_search_aside.is_some() && !options.search {
             self.toggle_chat_search();
         }
+        let searching = focused && self.client.pvp.chat_search_aside.is_some();
         let query = self
             .ui
             .chat_screen
             .as_ref()
-            .filter(|_| focused && self.client.pvp.chat_search)
+            .filter(|_| searching)
             .map(|s| s.value());
         self.ui.chat.set_search(&self.gui.atlas, query);
-        self.ui.chat.search_prompt = focused && self.client.pvp.chat_search;
+        self.ui.chat.search_prompt = searching;
         // `ChatComponent`'s queue row: the messages Chat Delay holds back.
         self.ui.chat.queue = self.chat_queue_len();
         if self.ui.hide_gui && !focused {
@@ -1987,6 +2021,19 @@ impl Game<'_> {
             self.ui.command_clocks.get(clock).map_or(0, |c| c.0)
         }
     }
+    /// Every world clock's total ticks by id, for the loot conditions that read one.
+    pub(in crate::game) fn loot_clock_ticks(&self) -> std::collections::BTreeMap<String, i64> {
+        let mut clocks: std::collections::BTreeMap<String, i64> = self
+            .ui
+            .command_clocks
+            .iter()
+            .map(|(name, state)| (name.clone(), state.0))
+            .collect();
+        for name in [self.active_clock(), OVERWORLD_CLOCK, "minecraft:the_end"] {
+            clocks.insert(name.to_owned(), self.command_clock_time(name));
+        }
+        clocks
+    }
     pub(in crate::game) fn set_command_clock_time(&mut self, clock: &str, total: i64) {
         if clock == "minecraft:the_end" {
             self.world.end_clock = total;
@@ -2216,8 +2263,6 @@ impl Game<'_> {
         self.world.day_time = self.switch_clock(&clock);
         self.ui.chat.clear();
         self.build_registries();
-        // The world opens with its test instances (`Registries.TEST_INSTANCE`).
-        self.snapshot_test_defs();
         self.sync_rules();
         self.carrier_world_opened()
     }
@@ -2474,6 +2519,51 @@ fn owner_permission(allow_commands: bool) -> u8 {
 const LINK_YES: usize = 0;
 const LINK_COPY: usize = 1;
 
+/// A link waiting for the player's answer (`ConfirmLinkScreen`). `trusted` is vanilla's
+/// argument: it decides only the title, the warning line and the buttons' labels.
+#[derive(Clone)]
+pub(super) struct LinkPrompt {
+    url: String,
+    trusted: bool,
+}
+
+impl From<String> for LinkPrompt {
+    /// A chat click's link: untrusted.
+    fn from(url: String) -> Self {
+        Self {
+            url,
+            trusted: false,
+        }
+    }
+}
+
+impl From<&str> for LinkPrompt {
+    /// An untrusted link, as a chat click opens it.
+    fn from(url: &str) -> Self {
+        url.to_owned().into()
+    }
+}
+
+impl LinkPrompt {
+    /// `ConfirmLinkScreen.confirmMessage`'s title.
+    fn title_key(&self) -> &'static str {
+        if self.trusted {
+            "chat.link.confirmTrusted"
+        } else {
+            "chat.link.confirm"
+        }
+    }
+    /// The yes, copy and no labels: `GUI_YES` / `GUI_NO`, or `GUI_OPEN_IN_BROWSER` /
+    /// `GUI_CANCEL` when trusted; `GUI_COPY_TO_CLIPBOARD` either way.
+    fn button_keys(&self) -> [&'static str; 3] {
+        if self.trusted {
+            ["chat.link.open", "chat.copy", "gui.cancel"]
+        } else {
+            ["gui.yes", "chat.copy", "gui.no"]
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2628,43 +2718,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Only the overworld clock's timelines count; a marker is a bare tick
-    /// count (hidden from commands) or an object that may show itself.
-    #[test]
-    fn overworld_timelines_and_markers() {
-        let root = std::env::temp_dir().join(format!("sunrise-timelines-{}", std::process::id()));
-        let dir = root.join("data/minecraft/timeline");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("day.json"),
-            r#"{"clock":"minecraft:overworld","period_ticks":24000,
-                "time_markers":{"minecraft:noon":6000,
-                "minecraft:night":{"ticks":13000,"show_in_commands":true}}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("other.json"),
-            r#"{"clock":"minecraft:the_end","time_markers":{"minecraft:x":1}}"#,
-        )
-        .unwrap();
-        std::fs::write(dir.join("broken.json"), "{").unwrap();
-        let (timelines, markers) = overworld_timelines(&root);
-        assert_eq!(timelines, [("minecraft:day".to_owned(), Some(24000))]);
-        let mut markers: Vec<_> = markers
-            .iter()
-            .map(|(name, m)| (name.as_str(), m.ticks, m.period, m.show))
-            .collect();
-        markers.sort();
-        assert_eq!(
-            markers,
-            [
-                ("minecraft:night", 13000, Some(24000), true),
-                ("minecraft:noon", 6000, Some(24000), false),
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     /// The export is read once per folder; a folder without one stays without.
     #[test]
     fn command_exports_are_read_once_per_folder() {
@@ -2690,33 +2743,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A client command's usage becomes real nodes in the chat tree: its
-    /// argument is parsed (a wrong shape is red, as a vanilla command's would
-    /// be) and a run goes to `native_command` with the line as typed.
+    /// A client command's usage becomes real nodes in the chat tree and binds
+    /// its executor slot to the client dispatcher generation while preserving
+    /// server redirects and permissions in `base`.
     #[test]
     fn a_client_commands_usage_is_parsed_by_the_chat_tree() {
         let reg = Registries::default();
         let vanilla = sunrise_client::command::vanilla::game_dispatcher();
         let commands = [mod_api::Command::new("xmode <mode:word>")];
         let arguments = super::super::native_server::command_arguments();
+        let mut slots = super::super::native_server::CommandExecutorSlots::new();
         let (tree, _, problems) = super::super::native_server::client_command_tree(
             &commands,
-            |name| vanilla.find(name).is_some(),
             &arguments,
+            Some(&mut slots),
         );
         assert!(problems.is_empty(), "{problems:?}");
-        let mut chat = vanilla.clone();
-        super::super::native_server::register_dispatcher(
-            &mut chat,
+        let mut client_dispatcher = Dispatcher::new();
+        super::super::native_server::register_command_nodes(
+            &mut client_dispatcher,
             &tree,
-            sunrise_client::command::MOD_COMMAND,
+            MOD_COMMAND,
             &arguments,
+            Some(&slots),
         );
+        let parsed = client_dispatcher.parse("xmode fast", &reg);
+        let (ctx, handler) = parsed.executable().unwrap();
+        assert_eq!(handler, MOD_COMMAND);
+        let key = ctx.executor.expect("client node binds an executor key");
+        assert_eq!(key.slot(), 0);
+        assert!(client_dispatcher.owns_executor(key));
+
+        // Rebuilding the client dispatcher mints a fresh generation; stale keys are rejected.
+        let mut rebuilt = Dispatcher::new();
+        super::super::native_server::register_command_nodes(
+            &mut rebuilt,
+            &tree,
+            MOD_COMMAND,
+            &arguments,
+            Some(&slots),
+        );
+        assert!(!rebuilt.owns_executor(key));
+
+        let mut chat = vanilla.clone_with_unmerged_redirects();
+        super::super::native_server::register_dispatcher(&mut chat, &tree, MOD_COMMAND, &arguments);
         let parse = chat.parse("xmode fast", &reg);
-        assert_eq!(
-            parse.executable().unwrap().1,
-            sunrise_client::command::MOD_COMMAND
-        );
+        assert_eq!(parse.executable().unwrap().1, MOD_COMMAND);
         assert!(
             chat.parse("xmode", &reg).executable().is_err(),
             "needs its mode"
@@ -2725,13 +2797,112 @@ mod tests {
             chat.parse("xmode fast extra", &reg).executable().is_err(),
             "one word, not two"
         );
-        // A name the game has is not taken over.
-        let (_, _, problems) = super::super::native_server::client_command_tree(
-            &[mod_api::Command::new("help <x:word>")],
-            |name| vanilla.find(name).is_some(),
+        // Server redirects and permissions in `base` remain intact after merging client commands.
+        let tp = chat.find("tp").expect("tp alias remains");
+        let tp_target = chat.nodes[tp].redirect.expect("tp redirect remains");
+        assert_eq!(chat.nodes[tp_target].name(), "teleport");
+        assert_eq!(chat.nodes[tp].permission, 2);
+        let op_reg = Registries {
+            permission: 2,
+            ..Registries::default()
+        };
+        assert!(chat.parse("tp 0 64 0", &reg).executable().is_err());
+        assert_eq!(
+            chat.parse("tp 0 64 0", &op_reg).executable().unwrap().1,
+            "teleport.location"
+        );
+    }
+
+    #[test]
+    fn display_merge_keeps_server_redirects_on_unmerged_server_targets() {
+        let mut server = Dispatcher::new();
+        let shared = server.literal(0, "shared");
+        let remote = server.literal(shared, "server");
+        server.executes(remote, "remote");
+        let alias = server.literal(0, "alias");
+        server.redirect(alias, shared);
+        let run = server.literal(0, "run");
+        server.redirect(run, 0);
+
+        let arguments = super::super::native_server::command_arguments();
+        let client_cmds = [
+            mod_api::Command::new("shared local <value:integer>"),
+            mod_api::Command::new("clientonly"),
+        ];
+        let (tree, _, problems) =
+            super::super::native_server::client_command_tree(&client_cmds, &arguments, None);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut display = server.clone_with_unmerged_redirects();
+        super::super::native_server::register_dispatcher(
+            &mut display,
+            &tree,
+            MOD_COMMAND,
             &arguments,
         );
-        assert_eq!(problems.len(), 1);
+        let reg = Registries::default();
+
+        // Direct path displays both server and client branches.
+        assert_eq!(
+            display.parse("shared server", &reg).executable().unwrap().1,
+            "remote"
+        );
+        assert_eq!(
+            display
+                .parse("shared local 7", &reg)
+                .executable()
+                .unwrap()
+                .1,
+            MOD_COMMAND
+        );
+        let direct_suggestions: Vec<String> = display
+            .client_suggestions(&display.parse("shared ", &reg), 7, &reg)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(direct_suggestions, ["local", "server"]);
+
+        // Server alias to the shared root keeps the server branch and never exposes the client branch.
+        assert_eq!(
+            display.parse("alias server", &reg).executable().unwrap().1,
+            "remote"
+        );
+        assert!(display.parse("alias local 7", &reg).executable().is_err());
+        let alias_suggestions: Vec<String> = display
+            .client_suggestions(&display.parse("alias ", &reg), 6, &reg)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(alias_suggestions, ["server"]);
+
+        // A server redirect to the dispatcher root traverses only the unmerged server tree
+        // and preserves Brigadier's `...` smart-usage marker.
+        assert_eq!(
+            display
+                .parse("run shared server", &reg)
+                .executable()
+                .unwrap()
+                .1,
+            "remote"
+        );
+        assert!(
+            display
+                .parse("run shared local 7", &reg)
+                .executable()
+                .is_err()
+        );
+        assert!(display.parse("run clientonly", &reg).executable().is_err());
+        let run_suggestions: Vec<String> = display
+            .client_suggestions(&display.parse("run ", &reg), 4, &reg)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert!(!run_suggestions.iter().any(|s| s == "clientonly"));
+        let usage = display.smart_usage(0, 0);
+        assert!(usage.iter().any(|(_, line)| line == "run ..."), "{usage:?}");
     }
 
     #[test]
@@ -2763,7 +2934,7 @@ mod tests {
         assert!(plain.find("flyspeed").is_none());
         let tree = with_native_commands(vanilla, &["flyspeed"]);
         assert!(tree.find("flyspeed").is_some());
-        // The rest of the line goes to the mod, as `native_command` gets it.
+        // The rest of the line is parsed as a greedy argument in the chat tree.
         let parse = tree.parse("flyspeed 4", &reg);
         assert_eq!(
             parse.executable().unwrap().1,
@@ -3159,7 +3330,7 @@ mod enchantment_snapshot_tests {
             .tags = tags.clone();
         let item_ids = game.ui.registries.ids("minecraft:item").to_vec();
         let effects = game.ui.registries.effects.clone();
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         for phase in [0, 1] {
             if phase == 1 {
                 game.build_registries();
@@ -3194,7 +3365,7 @@ mod enchantment_snapshot_tests {
                 .get("h024:audit")
                 .is_none()
         );
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         assert!(
             !game
                 .ui
@@ -3308,3 +3479,150 @@ mod damage_type_registry_tests {
 #[cfg(test)]
 #[path = "tests/end_clock_tests.rs"]
 mod end_clock_tests;
+
+#[cfg(test)]
+mod link_and_path_tests {
+    use super::*;
+    use mod_api::{ClientHost, ClientTickPreEvent, Hooks, ModEntry, OpenLinkError, OpenPathError};
+    use mod_platform::testing::with_mods;
+    use std::sync::{Arc, Mutex};
+
+    /// A mod that asks for a link from its client tick and keeps the answer.
+    struct Asker {
+        uri: &'static str,
+        trusted: bool,
+        answer: Arc<Mutex<Option<Result<(), OpenLinkError>>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for Asker {
+        fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
+            *self.answer.lock().unwrap() = Some(host.confirm_link(self.uri, self.trusted));
+        }
+    }
+
+    /// Runs one client tick of a mod that asks for `uri`, in a client game, and hands the
+    /// game and the answer to `check`.
+    fn ask(
+        uri: &'static str,
+        trusted: bool,
+        check: impl FnOnce(&mut Game<'_>, Result<(), OpenLinkError>),
+    ) {
+        let answer = Arc::new(Mutex::new(None));
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "linker",
+            Box::new(Asker {
+                uri,
+                trusted,
+                answer: answer.clone(),
+            }),
+        )]
+        .into();
+        with_mods(mods, || {
+            super::super::native_entity_refs::tests::with_game(|game| {
+                game.options.execution_role = super::super::execution_role::ExecutionRole::Client;
+                game.options.headless = true;
+                game.native_client_tick_pre();
+                let result = answer.lock().unwrap().take().unwrap();
+                check(game, result);
+            });
+        });
+    }
+
+    /// From a tick, the confirmation opens holding the link, titled and labelled by `trusted`;
+    /// No (or Cancel) closes it and opens nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_asks_to_open_a_web_link() {
+        ask("https://example.com/a?b=c", false, |game, result| {
+            assert_eq!(result, Ok(()));
+            let prompt = game.client.link_prompt.clone().expect("the prompt opens");
+            assert_eq!(prompt.url, "https://example.com/a?b=c");
+            assert!(!prompt.trusted);
+            assert_eq!(prompt.title_key(), "chat.link.confirm");
+            assert_eq!(prompt.button_keys(), ["gui.yes", "chat.copy", "gui.no"]);
+            let was_playing = game.client.screen == Screen::Playing;
+            game.answer_link_prompt(false);
+            assert!(game.client.link_prompt.is_none());
+            assert_eq!(game.client.screen == Screen::Playing, was_playing);
+        });
+        ask("https://example.com/a?b=c", true, |game, result| {
+            assert_eq!(result, Ok(()));
+            let prompt = game.client.link_prompt.clone().expect("the prompt opens");
+            assert!(prompt.trusted);
+            assert_eq!(prompt.title_key(), "chat.link.confirmTrusted");
+            assert_eq!(
+                prompt.button_keys(),
+                ["chat.link.open", "chat.copy", "gui.cancel"]
+            );
+            game.answer_link_prompt(false);
+            assert!(game.client.link_prompt.is_none());
+        });
+    }
+
+    /// Only http and https open a prompt, the scheme in any case, whatever the chat's link
+    /// options say; nothing panics.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_link_must_be_http_or_https() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.execution_role = super::super::execution_role::ExecutionRole::Client;
+            game.options.headless = true;
+            (game.settings.chat_links, game.settings.chat_links_prompt) = (false, false);
+            assert_eq!(game.confirm_link("HTTPS://Example.com", false), Ok(()));
+            assert!(game.client.link_prompt.is_some());
+            game.answer_link_prompt(false);
+            for bad in [
+                "file:///etc/passwd",
+                "javascript:alert(1)",
+                "example.com",
+                "ftp://example.com",
+                "http://a b",
+            ] {
+                assert_eq!(
+                    game.confirm_link(bad, false),
+                    Err(OpenLinkError::Invalid),
+                    "{bad}"
+                );
+                assert!(game.client.link_prompt.is_none(), "{bad}");
+            }
+        });
+    }
+
+    /// A path that does not exist is refused before any process starts.
+    #[test]
+    #[ignore = "daily"]
+    fn open_path_refuses_a_missing_path() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.execution_role = super::super::execution_role::ExecutionRole::Client;
+            game.options.headless = true;
+            let missing = std::env::temp_dir().join("sunrise-open-path-missing/never-created");
+            assert_eq!(game.open_path(&missing), Err(OpenPathError::NotFound));
+        });
+    }
+
+    /// Without a native window both methods answer `Unavailable`.
+    #[test]
+    #[ignore = "daily"]
+    fn link_and_path_are_unavailable_without_a_window() {
+        for role in [
+            super::super::execution_role::ExecutionRole::IntegratedServer,
+            super::super::execution_role::ExecutionRole::DedicatedServer,
+        ] {
+            super::super::native_entity_refs::tests::with_game_role(
+                super::super::native_entity_refs::tests::fixture_root(),
+                role,
+                |game| {
+                    assert_eq!(
+                        game.confirm_link("https://example.com", false),
+                        Err(OpenLinkError::Unavailable)
+                    );
+                    assert!(game.client.link_prompt.is_none());
+                    assert_eq!(
+                        game.open_path(Path::new(".")),
+                        Err(OpenPathError::Unavailable)
+                    );
+                },
+            );
+        }
+    }
+}

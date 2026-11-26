@@ -19,7 +19,7 @@ pub(in crate::game) struct ClientState {
     /// out after it: no input reaches the game meanwhile.
     pub(in crate::game) reload_overlay: Option<packs::ReloadOverlay>,
     /// The link a chat click asks to open (`ConfirmLinkScreen`).
-    pub(in crate::game) link_prompt: Option<String>,
+    pub(in crate::game) link_prompt: Option<chat::LinkPrompt>,
     /// A server's Code of Conduct to accept (game/interface/code_of_conduct.rs).
     pub(in crate::game) code_of_conduct: Option<code_of_conduct::Prompt>,
     pub(in crate::game) world_renderer_ready: bool,
@@ -182,7 +182,7 @@ pub(in crate::game) struct ClientState {
     /// Mod block entities' kept geometry (game/modding/native_block_entity_draw.rs).
     pub(in crate::game) kept_block_entities:
         std::cell::RefCell<native_block_entity_draw::KeptGeometry>,
-    /// Client mods' dynamic textures in the GUI atlas's pool (game/modding/native_dynamic_textures.rs).
+    /// Client mods' dynamic textures, one GPU texture each (game/modding/native_dynamic_textures.rs).
     pub(in crate::game) dynamic_textures: sunrise_client::hud::dynamic_textures::DynamicTextures,
     /// Glyphs from `native_draw_text` (`&self`): uploaded to the font atlas with the frame.
     pub(in crate::game) text_patches: std::cell::RefCell<Vec<sunrise_client::font::Patch>>,
@@ -190,11 +190,11 @@ pub(in crate::game) struct ClientState {
     pub(in crate::game) prepared_model_draws:
         std::cell::RefCell<Vec<sunrise_client::gfx::PreparedModelDraw>>,
     /// Scratch for the copies a frame draws through the terrain materials.
-    pub(in crate::game) model_copy_order: Vec<u32>,
+    pub(in crate::game) model_copy_order: std::cell::RefCell<Vec<u32>>,
     pub(in crate::game) world_geometry: Option<sunrise_client::world_geometry::WorldGeometry>,
     /// `DebugRenderer.lastDebugEntriesVersion`: none before the first view of a world.
     pub(in crate::game) debug_renderers_version: Option<u64>,
-    /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
+    /// Next undrawn mod layer in HUD `gui_layers::order`; `None` outside their pass.
     pub(in crate::game) hud_layer_next: Option<usize>,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
     pub(in crate::game) mod_view_distances:
@@ -231,7 +231,8 @@ pub(in crate::game) struct ClientState {
     pub(in crate::game) music_notes: sunrise_client::toasts::MusicNotes,
     pub(in crate::game) ambience: sunrise_client::ambience::Ambience,
     /// The sound engine was told the game paused (pauseAllExcept).
-    pub(in crate::game) sound_paused: bool,
+    /// The sounds' pause as last applied: (the game's pause, a mod's `set_sounds_paused`).
+    pub(in crate::game) sound_paused: (bool, bool),
     /// Minecarts whose `MinecartSoundInstance` is playing.
     pub(in crate::game) cart_sounds: HashSet<u32>,
     /// The minecart the riding sounds were started for (`LocalPlayer.startRiding`).
@@ -322,9 +323,9 @@ pub(in crate::game) struct ClientState {
     /// The camera the last frame drew from (position, yaw, pitch, fov), for the locator bar.
     pub(in crate::game) locator_camera: Option<([f64; 3], f32, f32, f32)>,
     pub(in crate::game) native_camera_frame: Option<mod_api::Camera>,
-    /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
-    /// none when it drew from vanilla's.
-    pub(in crate::game) posed_rotation: Option<(f32, f32)>,
+    /// The yaw, pitch and roll a native mod's or spectated camera drew the last frame from,
+    /// none when it drew from the local player's vanilla view.
+    pub(in crate::game) posed_rotation: Option<(f32, f32, f32)>,
     /// `LocalPlayer.postEffects`: the chains the server has the screen run
     /// (`ClientboundPostEffectsPacket`), in order.
     pub(in crate::game) post_effects: Vec<String>,
@@ -409,10 +410,6 @@ pub(in crate::game) struct ClientState {
     pub(in crate::game) view_frustum: Option<sunrise_client::gfx::JoinedFrusta>,
     /// `SUNRISE_TICK_SCRIPT`'s scenario (game/world/tick_script.rs).
     pub(in crate::game) tick_script: tick_script::TickScript,
-    /// The last water plane `water_plane` found, kept while none is in reach.
-    pub(in crate::game) water_plane_memo: std::cell::Cell<Option<f32>>,
-    /// The camera's block and the second `water_plane` last scanned at.
-    pub(in crate::game) water_plane_scan: std::cell::Cell<Option<([i32; 3], i64)>>,
     /// The server this window connected to last over the network: kept while something may
     /// connect there again (game/network/remote/connection.rs).
     pub(in crate::game) last_connection: Option<sunrise_hooks::connection::Server>,
@@ -467,9 +464,6 @@ pub(in crate::game) struct ClientState {
     pub(in crate::game) focus_screen: u64,
     pub(in crate::game) gamemode_switcher:
         Option<sunrise_client::game_mode_switcher::GameModeSwitcher>,
-    /// The game is handling a key, mouse or typed-text event, from the window or the
-    /// control socket: the only time a mod reaches the clipboard (`with_user_input`).
-    pub(in crate::game) user_input: std::cell::Cell<bool>,
     /// Select All in the append-only text fields.
     pub(in crate::game) text_selection: sunrise_client::clipboard::AppendSelection,
     /// The client loop consumes a mod's quit request outside the calling hook.
@@ -634,7 +628,7 @@ impl ClientState {
             dynamic_textures: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
-            model_copy_order: Vec::new(),
+            model_copy_order: Default::default(),
             world_geometry: Some(Default::default()),
             debug_renderers_version: None,
             hud_layer_next: None,
@@ -655,7 +649,7 @@ impl ClientState {
             music_toast_state: music_toast,
             music_notes: Default::default(),
             ambience: effects.ambience,
-            sound_paused: false,
+            sound_paused: (false, false),
             cart_sounds: HashSet::new(),
             riding_cart_sounds: None,
             riding_sound: None,
@@ -751,8 +745,6 @@ impl ClientState {
             native_shaders: Default::default(),
             mod_keys: Default::default(),
             native_mod_screen: None,
-            water_plane_memo: Default::default(),
-            water_plane_scan: Default::default(),
             last_connection: None,
             connection_open: false,
             pending_retry: None,
@@ -778,7 +770,6 @@ impl ClientState {
             death_focus: None,
             focus_screen: 0,
             gamemode_switcher: None,
-            user_input: Default::default(),
             text_selection: Default::default(),
             client_quit: std::cell::Cell::new(saving::ClientQuit::Running),
             saved_for_exit: false,

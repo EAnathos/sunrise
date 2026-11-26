@@ -17,7 +17,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 # Every `.rs` file under these folders, checked one file at a time (no child modules followed).
-TREES = ("crates/sunrise-mod-api/src", "crates/sunrise-mod-vocab/src", "crates/sunrise-client/src/game")
+TREES = ("crates/sunrise-mod-api/src", "crates/sunrise-mod-vocab/src", "crates/sunrise-client/src/game",
+         "crates/sunrise-client/src/health",
+         "crates/sunrise-client/src/mobs/goals",
+         "crates/sunrise-client/src/save/carrier")
 # Files no `mod` line reaches.
 DISCOVERED = ("crates/sunrise-mod-api-gen/dispatch-tests/src/fixtures/*.rs",
               "crates/sunrise-mod-api-gen/dispatch-tests/src/fixtures/*/*.rs")
@@ -29,8 +32,8 @@ CHUNK = 200 if os.name == "nt" else 500
 
 
 def commands(root: Path) -> list[list[str]]:
-    files = sorted(str(path.relative_to(root)) for tree in TREES for path in (root / tree).rglob("*.rs"))
-    files += sorted(str(path.relative_to(root)) for pattern in DISCOVERED for path in root.glob(pattern))
+    files = sorted(path.relative_to(root).as_posix() for tree in TREES for path in (root / tree).rglob("*.rs"))
+    files += sorted(path.relative_to(root).as_posix() for pattern in DISCOVERED for path in root.glob(pattern))
     return [["cargo", "fmt", "--all", "--", "--check"]] + [
         RUSTFMT + files[start:start + CHUNK] for start in range(0, len(files), CHUNK)]
 

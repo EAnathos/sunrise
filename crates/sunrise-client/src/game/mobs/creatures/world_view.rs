@@ -87,6 +87,7 @@ impl Game<'_> {
             mob_hooks: (self.native_authoritative()
                 && ([
                     mod_api::HookId::EndermanAnger,
+                    mod_api::HookId::GazeDisguise,
                     mod_api::HookId::EntityMobGriefing,
                     mod_api::HookId::LivingVisibility,
                     mod_api::HookId::LivingChangeTarget,
@@ -102,7 +103,12 @@ impl Game<'_> {
                     .any(mod_api::__private::has_scoped_hook)))
             .then_some(self as &dyn sunrise_client::mobs::MobHooks),
             goal_host: (self.native_authoritative()
-                && (mod_api::__private::has_entity_parts()
+                && ([
+                    mod_api::HookId::RegisterGoals,
+                    mod_api::HookId::RegisterBehaviors,
+                ]
+                .into_iter()
+                .any(mod_api::__private::has_scoped_hook)
                     || mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)))
             .then_some(self as &dyn sunrise_client::mobs::part_goals::GoalHost),
             asks_animal_tame: self.remote.is_none()

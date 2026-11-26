@@ -49,6 +49,7 @@ mod sound_order;
 pub mod tracking;
 pub mod viewed_levels;
 pub mod waypoints;
+mod weather;
 
 pub use body::Body;
 pub use conn::{Holding, PlayerSender, flush_all};
@@ -72,6 +73,22 @@ use sunrise_protocol::{
     text::translatable,
 };
 
+/// Staging margin for the hosted side's ordered event unions and delivery record.
+pub(crate) const PAYLOAD_RECORD_OVERHEAD: usize =
+    crate::raw_payloads::connection::record_overhead(&[
+        std::mem::size_of::<NetEvent>(),
+        std::mem::size_of::<hub::HostEvent>(),
+    ]);
+
+#[cfg(test)]
+mod payload_epoch_tests;
+#[cfg(test)]
+mod payload_executor_tests;
+#[cfg(test)]
+mod payload_probe;
+#[cfg(test)]
+mod payload_raw_channel_tests;
+
 /// IntegratedServer.MAX_PLAYERS.
 pub const MAX_PLAYERS: usize = 8;
 
@@ -88,6 +105,25 @@ pub enum NetEvent {
     /// PlayerList.disconnectAllPlayersWithProfile: a new login of this
     /// profile replaces the player already in the world.
     Duplicate(u128),
+}
+impl crate::raw_payloads::HostedEvent for NetEvent {
+    fn delivery(
+        conn: Option<u32>,
+        endpoint: crate::raw_payloads::Endpoint,
+        incoming: crate::raw_payloads::Incoming,
+    ) -> Self {
+        Self::RawPayload(Box::new(crate::raw_payloads::Delivery {
+            conn,
+            endpoint,
+            incoming,
+        }))
+    }
+    fn into_incoming(self) -> crate::raw_payloads::Incoming {
+        let Self::RawPayload(delivery) = self else {
+            unreachable!("only a delivery is taken back")
+        };
+        delivery.incoming
+    }
 }
 pub struct Joined {
     pub conn: u32,
@@ -517,6 +553,14 @@ pub struct Shared {
     shutting_down: AtomicBool,
 }
 impl Shared {
+    /// `IntegratedServer.isSingleplayerOwner`: the integrated server's own player, by name
+    /// (ignoring case). Never anyone on a server without a singleplayer profile.
+    pub fn is_singleplayer_owner(&self, name: &str) -> bool {
+        self.config
+            .singleplayer_profile
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(name))
+    }
     /// The registries and tags a new connection is sent.
     pub fn sync(&self) -> Arc<data::SyncData> {
         self.sync.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -563,8 +607,7 @@ impl Shared {
         }
         // IntegratedPlayerList.canPlayerLogin: the owner's name (ignoring case,
         // `isSingleplayerOwner`) is refused while a player of that name is online.
-        if let Some((owner, _)) = &self.config.singleplayer_profile
-            && owner.eq_ignore_ascii_case(name)
+        if self.is_singleplayer_owner(name)
             && self
                 .online
                 .lock()

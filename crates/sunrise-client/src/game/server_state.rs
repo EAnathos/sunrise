@@ -43,7 +43,7 @@ pub(in crate::game) struct ServerState {
     /// Chunks a respawn search waits for this tick, kept loading beside the
     /// player's own (taken by `update_world`).
     pub(in crate::game) spawn_wait: Vec<(i32, i32)>,
-    pub(in crate::game) attack_ticks: u32,
+    pub(in crate::game) attack_ticks: i32,
     /// The main hand's item at the last player tick, whose attack damage and
     /// speed modifiers apply (`LivingEntity.detectEquipmentUpdates`): a hotbar
     /// swap just before an attack keeps them, with the new item's enchantments
@@ -178,9 +178,6 @@ pub(in crate::game) struct ServerState {
     pub(in crate::game) structure_templates:
         HashMap<String, Option<structure_blocks::TemplateEntry>>,
     pub(in crate::game) structure_spawns: sunrise_client::mobs::spawn_selection::StructureSpawns,
-    /// `test_defs` holds the world's whole test instance registry
-    /// (`snapshot_test_defs`), so a miss is final.
-    pub(in crate::game) test_defs_snapshot: bool,
     /// `ServerChunkCache.lastSpawnState` of each level: its spawnable chunks
     /// and each `MobCategory`'s count.
     pub(in crate::game) spawn_counts: HashMap<Dim, (i32, [i32; 8])>,
@@ -256,13 +253,6 @@ pub(in crate::game) struct ServerState {
     /// (`player_open_ender_chest`), by connection, with their titles: opened as the turn
     /// ends, once the guest's own ender chest is back in their record.
     pub(in crate::game) lan_ender_menus: Vec<(u32, sunrise_core::nbt::Tag)>,
-    /// The block the acting player is breaking (`break_block`): its destroy
-    /// event, and the ones before it, are the player's own (`Level.levelEvent`
-    /// with the player excluded); the events after it are not.
-    pub(in crate::game) lan_break_pos: Option<[i32; 3]>,
-    /// Where a player's break puts the block's own drops instead of popping
-    /// them (`PlayerRef::destroy_block` with `into_inventory`).
-    pub(in crate::game) break_collect: Option<Vec<ItemStack>>,
     /// The name of the guest `lan_acting` acts for (`Player.getName`).
     pub(in crate::game) lan_acting_name: Option<String>,
     /// Their UUID (`Player.getUUID`).
@@ -406,7 +396,6 @@ impl ServerState {
             level_shapes: Default::default(),
             singleplayer_profile: None,
             structure_templates: HashMap::new(),
-            test_defs_snapshot: false,
             spawn_counts: HashMap::new(),
             spawn_policies: HashMap::new(),
             server_tick_deadline: None,
@@ -437,8 +426,6 @@ impl ServerState {
             interrupted_turns: Vec::new(),
             crash_save: Default::default(),
             lan_ender_menus: Vec::new(),
-            lan_break_pos: None,
-            break_collect: None,
             guest_packets: Vec::new(),
             guest_cooldowns: Vec::new(),
             guest_entity_events: Vec::new(),

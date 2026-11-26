@@ -145,12 +145,6 @@ impl ProjectileWorld for LiveProjWorld<'_, '_> {
     fn can_stand_on(&self, p: [i32; 3], entity_y: f64) -> bool {
         self.base().can_stand_on(p, entity_y)
     }
-    fn ignites(&self, p: [i32; 3]) -> bool {
-        self.base().ignites(p)
-    }
-    fn lava_height(&self, p: BlockPos) -> Option<f64> {
-        self.base().lava_height(p)
-    }
     fn bubble_column(&self, p: [i32; 3]) -> Option<(bool, bool)> {
         self.base().bubble_column(p)
     }
@@ -902,6 +896,7 @@ impl<'r> Game<'r> {
             causing,
             direct: info.direct_id as i32,
             position: Some([info.position.x, info.position.y, info.position.z]),
+            direct_type: None,
         };
         let vanilla = self.saved_refuses_damage(id, info.damage_type, creative);
         crate::game::entity::damage_level_of!(self, self.combat.attack(), no_push, None)

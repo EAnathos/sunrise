@@ -286,8 +286,12 @@ impl Game<'_> {
         }
         true
     }
-    /// `swing(hand)` for the hand that acts, with the default animation.
+    /// `swing(hand)` for the hand that acts, with the default animation. None while a mod's
+    /// `PlayerRef::attack` runs `Player.attack`, which has no swing: the swing is its packet's.
     pub(super) fn swing_arm(&mut self) {
+        if self.fake_action.unswung() {
+            return;
+        }
         self.swing_hand(self.hand, SwingAnimation::DEFAULT);
     }
     /// `swing_arm` for a use whose result is `SwingSource.PREDICTED`: the
@@ -544,7 +548,7 @@ impl Game<'_> {
             while self.consume_mapping_click("key.pickItem") {
                 if !using {
                     if let Some(hit) = self.crosshair_entity_hit() {
-                        if let Some(stack) = self.entity_pick_result(hit.id) {
+                        if let Some(stack) = self.pick_result_of(hit.id) {
                             self.pick_into_inventory(&stack, self.creative);
                         }
                     } else if let Some(hit) = self.pick() {
@@ -639,14 +643,35 @@ impl Game<'_> {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         self.destroy_progress_for(pos, state)
     }
-    /// `BlockBehaviour.getDestroyProgress` for a supplied state at `pos`: the game's own
-    /// dig math, including the `player_break_speed` hook. The caller checks that `state`
-    /// is a known state when it comes from a mod.
+    /// `BlockBehaviour.getDestroyProgress` for a supplied state at `pos`: a block Part's
+    /// `destroy_progress` answer, or the game's own dig math, including the
+    /// `player_break_speed` hook. The caller checks that `state` is a known state when it
+    /// comes from a mod.
     pub(super) fn destroy_progress_for(
         &mut self,
         pos: [i32; 3],
         state: sunrise_world::registry::BlockStateId,
     ) -> f32 {
+        // The block's own `getDestroyProgress`, which a Part's answer overrides whole. Inside
+        // that answer a query gives the game's math, as the default method below would.
+        if !DestroyProgressDispatch::running()
+            && crate::game::api_values::block_state::block_listens(
+                mod_api::HookId::DestroyProgress,
+                state,
+            )
+            && let Some(player) = if self.is_logical_server() {
+                self.native_acting_player()
+            } else {
+                self.local_player()
+            }
+        {
+            let mut answer = None;
+            let _dispatching = DestroyProgressDispatch::enter();
+            self.native_destroy_progress(player, pos, state, &mut answer);
+            if let Some(progress) = answer {
+                return progress;
+            }
+        }
         let facts = self.res.facts().get(state);
         if facts.hardness == -1.0 {
             return 0.0;
@@ -758,8 +783,7 @@ impl Game<'_> {
     /// `LocalPlayer.isHandsBusy`: paddling a boat this player controls
     /// (`getControlledVehicle`: its first passenger, on a server's client).
     pub(super) fn hands_busy(&self) -> bool {
-        self.riding
-            .is_some_and(|id| self.controls_boat(id) && self.boats.iter().any(|b| b.id == id))
+        self.riding.is_some_and(|id| self.controls_boat(id))
             && [
                 winit::keyboard::KeyCode::KeyW,
                 winit::keyboard::KeyCode::KeyS,
@@ -1133,6 +1157,7 @@ impl GameHands<'_, '_> {
 }
 impl HandWorld for GameHands<'_, '_> {
     type Held = Option<ItemStack>;
+    #[inline]
     fn hit(&mut self) -> Hit {
         if self.game.entity_targeted() {
             return Hit::Entity;
@@ -1152,34 +1177,43 @@ impl HandWorld for GameHands<'_, '_> {
             None => Hit::Miss,
         }
     }
+    #[inline]
     fn is_air(&mut self, pos: [i32; 3]) -> bool {
         let state = self.game.world.block(pos[0], pos[1], pos[2]);
         self.game.res.facts().get(state).name.ends_with("air")
     }
+    #[inline]
     fn creative(&self) -> bool {
         !self.game.has_miss_time()
     }
+    #[inline]
     fn spectator(&self) -> bool {
         self.game.spectator()
     }
+    #[inline]
     fn instabuild(&self) -> bool {
         self.game.instabuild()
     }
+    #[inline]
     fn hands_busy(&self) -> bool {
         self.game.hands_busy()
     }
+    #[inline]
     fn using_item(&self) -> bool {
         self.game.using.is_some()
     }
+    #[inline]
     fn item_enabled(&mut self, _: Hand) -> bool {
         true
     }
+    #[inline]
     fn held_empty(&mut self, hand: Hand) -> bool {
         match hand {
             Hand::Main => self.game.held().is_none(),
             Hand::Off => self.game.offhand.is_none(),
         }
     }
+    #[inline]
     fn held_count(&mut self, hand: Hand) -> i32 {
         let stack = match hand {
             Hand::Main => self.game.held(),
@@ -1187,23 +1221,29 @@ impl HandWorld for GameHands<'_, '_> {
         };
         stack.map_or(0, |s| s.count as i32)
     }
+    #[inline]
     fn infinite_materials(&self) -> bool {
         self.game.creative
     }
+    #[inline]
     fn cannot_attack(&mut self) -> bool {
         let ticker = self.game.client.hand_strength.ticker;
         self.game.cannot_attack_with_item(ticker, 0)
     }
+    #[inline]
     fn piercing_weapon(&mut self) -> bool {
         self.attack_kinetic().is_some()
     }
+    #[inline]
     fn attack_animation(&mut self) -> SwingAnimation {
         self.attack_kinetic()
             .map_or(SwingAnimation::DEFAULT, |k| k.attack_animation())
     }
+    #[inline]
     fn interact_animation(&mut self, _: Hand) -> SwingAnimation {
         SwingAnimation::DEFAULT
     }
+    #[inline]
     fn piercing_attack(&mut self, _: SwingAnimation) {
         // The server's part (`PiercingWeapon.attack`), then the client's:
         // the sound `MultiPlayerGameMode.piercingAttack` plays.
@@ -1212,24 +1252,30 @@ impl HandWorld for GameHands<'_, '_> {
         }
         self.game.client.hand_strength.reset_attack();
     }
+    #[inline]
     fn attack_entity(&mut self) -> bool {
         self.game.attack()
     }
+    #[inline]
     fn block_action_restricted(&mut self, pos: [i32; 3]) -> bool {
         self.game.block_action_restricted(pos)
     }
+    #[inline]
     fn within_border(&mut self, _: [i32; 3]) -> bool {
         true
     }
+    #[inline]
     fn attack_block(&mut self, pos: [i32; 3]) {
         // RedStoneOreBlock.interact: the dust comes whether or not the ore was lit.
         self.game.redstone_ore_particles(pos);
         let result = self.game.attack_block(pos);
         self.keep(result);
     }
+    #[inline]
     fn destroy_progress(&mut self, pos: [i32; 3]) -> f32 {
         self.game.destroy_progress(pos)
     }
+    #[inline]
     fn destroy_block(&mut self, pos: [i32; 3]) -> bool {
         if self.is_air(pos) {
             return false;
@@ -1250,34 +1296,45 @@ impl HandWorld for GameHands<'_, '_> {
         self.keep(r);
         true
     }
+    #[inline]
     fn main_hand_key(&mut self) -> Option<ItemStack> {
         self.game.main_hand_key()
     }
+    #[inline]
     fn same_destroying_item(&mut self, began: &Option<ItemStack>) -> bool {
         self.game.same_destroying_item(began)
     }
+    #[inline]
     fn destroy_stage(&mut self, _: [i32; 3], _: Option<i32>) {}
+    #[inline]
     fn swing(&mut self, hand: Hand, animation: SwingAnimation) {
         self.game.swing_hand(hand, animation);
     }
+    #[inline]
     fn reset_attack_strength(&mut self) {
         self.game.reset_attack_strength();
     }
+    #[inline]
     fn entity_within_border(&mut self) -> bool {
         true
     }
+    #[inline]
     fn use_on_entity(&mut self, _: Hand) -> Option<UseResult> {
         None
     }
+    #[inline]
     fn use_on_block(&mut self, _: Hand) -> UseResult {
         UseResult::Pass
     }
+    #[inline]
     fn use_item(&mut self, _: Hand) -> UseResult {
         UseResult::Pass
     }
+    #[inline]
     fn item_used(&mut self, hand: Hand) {
         self.game.client.heights.item_used(hand);
     }
+    #[inline]
     fn release_using(&mut self) {}
 }
 
@@ -1461,6 +1518,36 @@ impl Drop for BreakSpeedDispatch {
 std::thread_local! {
     /// Whether a dig's break-speed hook is running on this thread.
     static BREAK_SPEED_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A block Part's `destroy_progress` answer running, given back when dropped (a panic unwinding
+/// included). A Part that mines as another block asks the destroy-progress query meanwhile;
+/// asking Parts again could run without bound, so the dig math skips them while this is held
+/// ([`DestroyProgressDispatch::running`]).
+struct DestroyProgressDispatch {
+    outer: bool,
+}
+
+impl DestroyProgressDispatch {
+    fn enter() -> Self {
+        Self {
+            outer: DESTROY_PROGRESS_DISPATCH.replace(true),
+        }
+    }
+    fn running() -> bool {
+        DESTROY_PROGRESS_DISPATCH.get()
+    }
+}
+
+impl Drop for DestroyProgressDispatch {
+    fn drop(&mut self) {
+        DESTROY_PROGRESS_DISPATCH.set(self.outer);
+    }
+}
+
+std::thread_local! {
+    /// Whether a block Part's destroy-progress answer is running on this thread.
+    static DESTROY_PROGRESS_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The harvest hooks of one `mod_harvest_check` running, given back when dropped (a panic

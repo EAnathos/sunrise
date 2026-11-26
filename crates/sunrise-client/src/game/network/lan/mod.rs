@@ -36,6 +36,7 @@ use sunrise_client::{
         playerdata,
     },
     mobs::{Mob, Species, Who, leash::Holder},
+    server::user_lists::NameAndId,
     text::Text,
     world::World,
 };
@@ -81,8 +82,6 @@ pub(super) struct LanHost {
     /// whose respawn replaces their waypoint.
     pub waypoints: std::collections::HashMap<String, lan::waypoints::Waypoints>,
     pub waypoint_dead: std::collections::HashSet<u128>,
-    /// The world border as the guests were last told of it (lan/border.rs).
-    pub border_sent: Option<lan::border::Sent>,
     /// Guests' commands waiting for the hub to be back in `self.lan`, where
     /// a command can reach every player (game/network/lan_actions/commands.rs).
     pub commands: Vec<super::lan_actions::GuestCommand>,
@@ -200,37 +199,88 @@ fn mob_variant_meta(
                 meta.push((18, serializer::INT, Value::Int(i32::from(e.variant))));
             }
         }
-        // Frog.DATA_VARIANT_ID, Pig's, Cow's, Chicken's and ZombieNautilus's
-        // (after the entries of their parents): registry holders.
-        "minecraft:frog"
-        | "minecraft:pig"
-        | "minecraft:cow"
-        | "minecraft:chicken"
-        | "minecraft:zombie_nautilus" => {
-            let (index, serializer, registry) = match kind {
-                "minecraft:frog" => (18, serializer::FROG_VARIANT, "minecraft:frog_variant"),
-                "minecraft:pig" => (19, serializer::PIG_VARIANT, "minecraft:pig_variant"),
-                "minecraft:cow" => (18, serializer::COW_VARIANT, "minecraft:cow_variant"),
-                "minecraft:chicken" => {
-                    (18, serializer::CHICKEN_VARIANT, "minecraft:chicken_variant")
-                }
+        // Pig, Cow and Chicken: `DATA_VARIANT_ID` and `DATA_SOUND_VARIANT_ID`
+        // carry the world table's network ids directly (`RegistryRef<K>`).
+        "minecraft:pig" | "minecraft:cow" | "minecraft:chicken" => {
+            let (v_idx, v_ser, v_reg, s_idx, s_ser, s_reg, v_id, s_id) = match kind {
+                "minecraft:pig" => (
+                    19,
+                    serializer::PIG_VARIANT,
+                    "minecraft:pig_variant",
+                    20,
+                    serializer::PIG_SOUND_VARIANT,
+                    "minecraft:pig_sound_variant",
+                    e.pig_variant.map(|r| r.network_id() as i32),
+                    e.pig_sound_variant.map(|r| r.network_id() as i32),
+                ),
+                "minecraft:cow" => (
+                    18,
+                    serializer::COW_VARIANT,
+                    "minecraft:cow_variant",
+                    19,
+                    serializer::COW_SOUND_VARIANT,
+                    "minecraft:cow_sound_variant",
+                    e.cow_variant.map(|r| r.network_id() as i32),
+                    e.cow_sound_variant.map(|r| r.network_id() as i32),
+                ),
                 _ => (
-                    21,
-                    serializer::ZOMBIE_NAUTILUS_VARIANT,
-                    "minecraft:zombie_nautilus_variant",
+                    18,
+                    serializer::CHICKEN_VARIANT,
+                    "minecraft:chicken_variant",
+                    19,
+                    serializer::CHICKEN_SOUND_VARIANT,
+                    "minecraft:chicken_sound_variant",
+                    e.chicken_variant.map(|r| r.network_id() as i32),
+                    e.chicken_sound_variant.map(|r| r.network_id() as i32),
                 ),
             };
-            // Each registry's default (`define(DATA_VARIANT_ID, ... TEMPERATE)`)
-            // stays out of the pairing data, as other default values do.
-            let name = sunrise_client::mobs::finalize::variant_name(m.species(), e.variant);
-            let name = name.trim_start_matches("minecraft:");
-            if let Some(v) = id(registry, name)
-                && name != "temperate"
+            let default_v = id(v_reg, "temperate");
+            if let Some(v) = v_id.or(default_v)
+                && Some(v) != default_v
             {
-                meta.push((index, serializer, Value::Id(v)));
+                meta.push((v_idx, v_ser, Value::Id(v)));
             }
-            if let Some(v) = id(registry, "temperate") {
-                defaults.push((index, serializer, Value::Id(v)));
+            if let Some(v) = default_v {
+                defaults.push((v_idx, v_ser, Value::Id(v)));
+            }
+            let default_s = id(s_reg, "classic");
+            if let Some(v) = s_id.or(default_s)
+                && Some(v) != default_s
+            {
+                meta.push((s_idx, s_ser, Value::Id(v)));
+            }
+            if let Some(v) = default_s {
+                defaults.push((s_idx, s_ser, Value::Id(v)));
+            }
+        }
+        // Frog.DATA_VARIANT_ID: the world table's network id directly (`RegistryRef<FrogVariant>`).
+        "minecraft:frog" => {
+            let default_id = id("minecraft:frog_variant", "temperate");
+            let variant_id = e.frog_variant.map(|r| r.network_id() as i32).or(default_id);
+            if let Some(v) = variant_id
+                && Some(v) != default_id
+            {
+                meta.push((18, serializer::FROG_VARIANT, Value::Id(v)));
+            }
+            if let Some(v) = default_id {
+                defaults.push((18, serializer::FROG_VARIANT, Value::Id(v)));
+            }
+        }
+        // ZombieNautilus.DATA_VARIANT_ID carries the world table's network id
+        // directly (`RegistryRef<ZombieNautilusVariant>`).
+        "minecraft:zombie_nautilus" => {
+            let default = id("minecraft:zombie_nautilus_variant", "temperate");
+            let variant_id = e
+                .zombie_nautilus_variant
+                .map(|r| r.network_id() as i32)
+                .or(default);
+            if let Some(v) = variant_id
+                && Some(v) != default
+            {
+                meta.push((21, serializer::ZOMBIE_NAUTILUS_VARIANT, Value::Id(v)));
+            }
+            if let Some(v) = default {
+                defaults.push((21, serializer::ZOMBIE_NAUTILUS_VARIANT, Value::Id(v)));
             }
         }
         // Rabbit.DATA_TYPE_ID (after AgeableMob's two) and
@@ -376,12 +426,13 @@ pub(super) fn mob_meta(
     defaults.push((5, serializer::BOOLEAN, Value::Bool(false)));
     // LivingEntity.DATA_LIVING_ENTITY_FLAGS: using an item 1, in the off
     // hand 2 (a skeleton draws its bow). Only startUsingItem and
-    // stopUsingItem write them: a drinking witch's count is her own
+    // stopUsingItem write them, so bit 0 is `LivingEntity.isUsingItem`
+    // (`spear_use::is_using_item`): a drinking witch's count is her own
     // (`Witch.usingTime`, with `Witch.DATA_USING_ITEM` in `mob_raider_meta`),
-    // so her living flags stay 0 while she drinks. A witch that starts a real
-    // use is sent as one. An admiring piglin's count still goes out as a use:
-    // a client draws `PiglinArmPose.ADMIRING_ITEM` from it.
-    let uses_item = m.extra.using_item > 0 && !(m.species() == Species::Witch && m.extra.flag);
+    // as an admiring piglin's is, and neither is a use. A client draws
+    // `PiglinArmPose.ADMIRING_ITEM` from the off-hand item (#5132). A witch
+    // that starts a real use is sent as one.
+    let uses_item = sunrise_client::mobs::spear_use::is_using_item(m);
     let using = i8::from(uses_item) | i8::from(m.extra.using_off_hand) << 1;
     if using != 0 {
         meta.push((8, serializer::BYTE, Value::Byte(using)));
@@ -534,20 +585,40 @@ pub(super) fn mob_meta(
             if flags != 0 {
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
-            let (index, registry, name) = if kind == "minecraft:cat" {
-                let v = sunrise_client::mobs::tame::CAT_VARIANTS[(e.variant as usize).min(10)];
-                (20, "minecraft:cat_variant", v)
+            if kind == "minecraft:cat" {
+                // Cat.DATA_VARIANT_ID and DATA_SOUND_VARIANT_ID carry the world
+                // table's network id directly (`RegistryRef<K>`).
+                if let Some(r) = e.cat_variant {
+                    meta.push((
+                        20,
+                        serializer::CAT_VARIANT,
+                        Value::Id(r.network_id() as i32),
+                    ));
+                }
+                if let Some(r) = e.cat_sound_variant {
+                    meta.push((
+                        24,
+                        serializer::CAT_SOUND_VARIANT,
+                        Value::Id(r.network_id() as i32),
+                    ));
+                }
             } else {
-                let v = sunrise_client::mobs::tame::WOLF_VARIANTS[(e.variant as usize).min(8)].0;
-                (23, "minecraft:wolf_variant", v)
-            };
-            let serializer = if index == 20 {
-                serializer::CAT_VARIANT
-            } else {
-                serializer::WOLF_VARIANT
-            };
-            if let Some(v) = id(registry, name) {
-                meta.push((index, serializer, Value::Id(v)));
+                // Wolf.DATA_VARIANT_ID and DATA_SOUND_VARIANT_ID carry the world
+                // table's network id directly (`RegistryRef<K>`).
+                if let Some(r) = e.wolf_variant {
+                    meta.push((
+                        23,
+                        serializer::WOLF_VARIANT,
+                        Value::Id(r.network_id() as i32),
+                    ));
+                }
+                if let Some(r) = e.wolf_sound_variant {
+                    meta.push((
+                        24,
+                        serializer::WOLF_SOUND_VARIANT,
+                        Value::Id(r.network_id() as i32),
+                    ));
+                }
             }
             // Cat.IS_LYING and RELAX_STATE_ONE.
             if kind == "minecraft:cat" {
@@ -1243,19 +1314,15 @@ impl Game<'_> {
             &self.pack_files(),
         )?;
         let features = self.enabled_feature_ids().to_vec();
-        // A world whose packs change biomes sends its own biome registry.
-        let packed = self.world_biomes.clone().filter(|b| b.has_packs());
-        if packed.is_some()
-            || sync.features.iter().any(|f| !features.contains(f))
+        if sync.features.iter().any(|f| !features.contains(f))
             || features.iter().any(|f| !sync.features.contains(f))
         {
-            // The shared resource preload has vanilla flags and vanilla biomes.
-            // Feature flags and biomes belong to this world, not to the cached
-            // resources or the next world opened.
+            // The registries are already frozen. Publish this world's flags
+            // rather than the flags of the resource preload.
             let mut world_sync = SyncData::load_over(
                 &self.options.resources,
                 &self.pack_files(),
-                packed.as_deref(),
+                None,
                 &sync,
                 self.res.item_defaults(),
                 sync::server_sources(
@@ -1308,6 +1375,7 @@ impl Game<'_> {
             .then(|| sunrise_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
         let lan = super::lan_configuration_tasks::start(sync.clone(), net)?;
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
+        hub.allow_commands = self.allow_commands();
         hub.dispatch_move_effects = true;
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
@@ -1333,7 +1401,6 @@ impl Game<'_> {
             owner: None,
             waypoints: Default::default(),
             waypoint_dead: Default::default(),
-            border_sent: None,
             commands: Vec::new(),
             quiet: std::collections::VecDeque::new(),
             far,
@@ -1377,15 +1444,30 @@ impl Game<'_> {
         self.lan_disconnect(announce);
     }
 
+    /// `ServerConnectionListener.stop`: stop accepting new connections and
+    /// refuse incoming logins before player and world shutdown saves run,
+    /// while keeping connected guest entries alive for `save_leaving_guests`
+    /// and `lan_disconnect`.
+    pub(super) fn stop_network_transport(&mut self) {
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.lan.shared.refuse_logins();
+            host.hub.lan.stop();
+            let _ = host.hub.lan.poll();
+        }
+    }
+
     /// The transport close, separate from player callbacks and saves so that
     /// server shutdown can still disconnect after one of those unwinds.
     pub(super) fn lan_disconnect(&mut self, announce: bool) {
         let Some(mut host) = self.lan.take() else {
             return;
         };
+        let had_guests = !host.hub.guests.is_empty();
         host.hub.disconnect_all();
-        // Give the network threads a moment to flush the disconnect packets.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        if had_guests {
+            // Give the network threads a moment to flush the disconnect packets.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         self.world.block_log = None;
         self.world.connection_group_log = None;
         self.world.light_log = None;
@@ -1405,10 +1487,11 @@ impl Game<'_> {
     }
 
     /// `PlayerList.removeAll`: every guest leaves in turn, the vehicle it
-    /// alone rides with it (`PlayerList.remove`), and is saved.
-    pub(super) fn save_leaving_guests(&mut self) {
+    /// alone rides with it (`PlayerList.remove`), and is saved. Returns whether
+    /// the integrated owner's file was replaced, for the later metadata save.
+    pub(super) fn save_leaving_guests(&mut self) -> bool {
         let Some(host) = self.lan.as_ref() else {
-            return;
+            return false;
         };
         // Remove the open menu and window 0 in the guest's own level before
         // saving, so held stacks and inputs return to their inventory or drop
@@ -1425,67 +1508,81 @@ impl Game<'_> {
             })
             .map(|g| (g.conn, super::Dim::from_id(&g.dimension)))
             .collect();
+        let mut holds = Vec::new();
         for (conn, dim) in open {
             if self.enter_level(dim).is_ok() {
-                self.guest_close_menus_for_save(conn);
+                holds.push(self.guest_close_menus_for_save(conn));
             }
         }
         if let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
         let Some(host) = self.lan.as_ref() else {
-            return;
+            return false;
         };
         let count = host.hub.guests.len();
+        let owner = host.owner.as_ref().map(|owner| owner.uuid);
+        let mut owner_saved = false;
         for i in 0..count {
             let Some(host) = self.lan.as_mut() else {
-                return;
+                break;
             };
             if !host.hub.guests[i].participates_in_player_simulation() {
                 continue;
             }
             let mut g = host.hub.guests.take_for_save(i);
             self.take_parent_vehicle(&mut g);
-            self.save_guest(&mut g);
+            if self.save_guest(&mut g) && owner == Some(g.uuid) {
+                owner_saved = true;
+            }
             let Some(host) = self.lan.as_mut() else {
-                return;
+                break;
             };
             host.hub.guests.insert(i, g);
         }
+        // These players are leaving: a menu a closing listener asked for never opens.
+        for hold in holds {
+            self.discard_menu_opens(hold);
+        }
+        owner_saved
     }
-    /// Save a guest when they leave or the world closes (after
-    /// `take_parent_vehicle`, `PlayerList.save`): an integrated server's owner
-    /// into the level (`/data`) and both its files (`playerdata::save_owner`),
-    /// anyone else into their own file.
-    pub(super) fn save_guest(&mut self, guest: &mut sunrise_client::lan::guest::Guest) {
+    /// Save a guest after `take_parent_vehicle` (`PlayerList.save`). Returns
+    /// whether their player file was replaced; the owner's state also goes
+    /// into the in-memory level data, without writing level.dat here.
+    pub(super) fn save_guest(&mut self, guest: &mut sunrise_client::lan::guest::Guest) -> bool {
         if !guest.participates_in_player_simulation() {
-            return;
+            return false;
         }
         // A proxy released this record to another server, which now owns saving it.
-        if guest.joined() && !guest.released && !self.server.crash_save.excludes(guest.conn) {
-            let _ = self.finish_player_autosaves(true);
-            if self
-                .lan
-                .as_ref()
-                .and_then(|host| host.owner.as_ref())
-                .is_some_and(|o| o.uuid == guest.uuid)
-            {
-                playerdata::save_owner(
-                    guest,
-                    &mut self.level,
-                    &self.server.world_root,
-                    self.res.items(),
-                );
+        let saved =
+            if guest.joined() && !guest.released && !self.server.crash_save.excludes(guest.conn) {
+                let _ = self.finish_player_autosaves(true);
+                if self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.owner.as_ref())
+                    .is_some_and(|o| o.uuid == guest.uuid)
+                {
+                    playerdata::save_owner(
+                        guest,
+                        &mut self.level,
+                        &self.server.world_root,
+                        self.res.items(),
+                    )
+                } else {
+                    playerdata::save(guest, &self.server.world_root, self.res.items())
+                }
             } else {
-                self.player_autosaves
-                    .save_after(guest, &self.server.world_root, self.res.items());
-            }
+                false
+            };
+        if saved {
             let directory = playerdata::directory(&self.server.world_root);
             self.native_player_save_to_file(guest.uuid, &guest.name, &directory);
         }
         if let Some(host) = self.lan.as_ref() {
             self.save_guest_records(host, guest);
         }
+        saved
     }
     /// The vehicles the other players in level `dim` ride, all but the
     /// guest `but` (`Entity.hasExactlyOnePlayerPassenger`); `host` adds the
@@ -1723,14 +1820,16 @@ impl Game<'_> {
         stats.mark_all_dirty();
         host.play.entry(conn).or_default().stats = stats;
     }
-    /// The integrated server's owner into the world's player, for `Level::write`.
+    /// Copy the placed integrated owner's player state for the player-save phase.
     /// Returns the owner's uuid and name when they were stored.
     pub(super) fn store_owner(&mut self) -> Option<(u128, String)> {
         let uuid = self.lan.as_ref().and_then(|h| h.owner.as_ref())?.uuid;
-        let (riding, dim, others) = self.lan.as_ref().and_then(|h| {
-            let g = h.hub.online_players().find(|g| g.uuid == uuid)?;
+        let (conn, riding, dim, others) = self.lan.as_ref().and_then(|h| {
+            let g = h.hub.online_players().find(|g| {
+                g.uuid == uuid && !g.released && !self.server.crash_save.excludes(g.conn)
+            })?;
             let others = self.ridden_by_others(&h.hub.guests, &g.dimension, Some(uuid), true);
-            Some((g.vehicle, g.dimension.clone(), others))
+            Some((g.conn, g.vehicle, g.dimension.clone(), others))
         })?;
         // The vehicle the owner rides (`ServerPlayer.saveParentVehicle`).
         let vehicle = self
@@ -1738,27 +1837,27 @@ impl Game<'_> {
             .map(|(tag, _)| tag);
         let mut host = self.lan.take()?;
         let mut stored = None;
-        if let Some(i) =
-            host.hub.guests.iter().position(|g| {
-                g.uuid == uuid && g.placed && !self.server.crash_save.excludes(g.conn)
-            })
-        {
+        if let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn) {
             // The owner's map is the game's only during their own turn
             // (`guest_turn`); otherwise their record holds it, whoever acts.
             let live = (self.server.lan_acting_uuid == Some(uuid))
                 .then(|| self.player_state.attachments.clone());
+            let mut store_ok = true;
             host.hub.guests.update(i, |g| {
                 let held = live.map(|a| std::mem::replace(&mut g.attachments, a));
-                playerdata::store(g, &mut self.level, vehicle);
+                if let Err(error) = playerdata::try_store(g, &mut self.level, vehicle) {
+                    log::error!("Sunrise: the owner's playerdata is not saved: {error}");
+                    store_ok = false;
+                }
                 if let Some(held) = held {
                     g.attachments = held;
                 }
             });
             let g = &host.hub.guests[i];
             self.save_guest_records(&host, g);
-            stored = Some(g.name.clone());
-        } else if let Some(saved) = host.owner.as_ref().and_then(|o| o.saved.as_ref()) {
-            self.level.position = saved.position;
+            if store_ok {
+                stored = Some(g.name.clone());
+            }
         }
         self.lan = Some(host);
         stored.map(|name| (uuid, name))
@@ -1785,11 +1884,18 @@ impl Game<'_> {
         }
     }
 
-    /// Update the live view distance used for player chunk tracking.
-    pub(super) fn set_view_distance(&mut self, distance: i32) {
-        if let Some(host) = self.lan.as_mut() {
-            host.hub.set_view_distance(distance);
+    /// `PlayerList.setViewDistance`: advertise the supplied distance, but keep the
+    /// effective `ChunkMap` radius for the server's streaming and tickets.
+    pub(super) fn set_view_distance(&mut self, distance: i32) -> bool {
+        if !self.is_logical_server() {
+            return false;
         }
+        let Some(host) = self.lan.as_mut() else {
+            return false;
+        };
+        host.hub.set_view_distance(distance);
+        self.settings.render_distance = sunrise_client::lan::hub::effective_view_distance(distance);
+        true
     }
 
     /// Update the live spawn-protection radius.
@@ -1799,11 +1905,18 @@ impl Game<'_> {
         }
     }
 
-    /// Update the live simulation distance sent to player clients.
-    pub(super) fn set_simulation_distance(&mut self, distance: i32) {
-        if let Some(host) = self.lan.as_mut() {
-            host.hub.set_simulation_distance(distance);
+    /// `PlayerList.setSimulationDistance`: store and advertise the supplied distance
+    /// and update the setting used for simulation tickets.
+    pub(super) fn set_simulation_distance(&mut self, distance: i32) -> bool {
+        if !self.is_logical_server() {
+            return false;
         }
+        let Some(host) = self.lan.as_mut() else {
+            return false;
+        };
+        host.hub.set_simulation_distance(distance);
+        self.settings.simulation_distance = distance;
+        true
     }
 
     /// Update the live entity tracking range percentage.
@@ -1846,10 +1959,9 @@ impl Game<'_> {
         }
         // An integrated server gives guests commands only where the world
         // allows them (IntegratedServer.getCustomPermissionLevel).
-        let effective = guest_commands && (!self.serving() || self.allow_commands());
         if let Some(host) = self.lan.as_mut() {
             host.settings.guest_commands = guest_commands;
-            host.hub.config.guest_commands = effective;
+            host.hub.config.guest_commands = guest_commands;
         }
         self.set_force_game_mode(force);
         self.resend_commands_filtered();
@@ -1967,7 +2079,9 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            let stack = host.hub.stack(&Some(d.stack.clone()));
+            let stack = host.hub.stack(
+                &Some(d.stack.clone()).filter(|s| s.count > 0 && &*s.item != "minecraft:air"),
+            );
             // `ServerEntity.getRequiresPrecisePosition` is false for an item:
             // `needs_sync` asks for its data again, not for an exact position.
             // The collision case is `full_precision_required` in the tracker.
@@ -1998,6 +2112,8 @@ impl Game<'_> {
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
         self.lan_object_states(out, drain_minecart_steps, after);
+        // PersistentEntitySectionManager only tracks accessible sections.
+        out.retain(|entity| self.entity_position_accessible(entity.position));
     }
 
     /// `LivingEntity.updateSynchronizedMobEffectParticles` while a native mod
@@ -2150,11 +2266,8 @@ impl Game<'_> {
                         id,
                     });
                 }
-                event @ (HostEvent::Chat { .. } | HostEvent::Warn(_) | HostEvent::Error(_)) => {
+                event @ (HostEvent::Warn(_) | HostEvent::Error(_)) => {
                     self.lan_log_event(event);
-                }
-                HostEvent::PlayerChat { sender, text } => {
-                    self.lan_player_chatted(sender, &text);
                 }
                 HostEvent::ChatSubmitted {
                     message,
@@ -2233,15 +2346,23 @@ impl Game<'_> {
                     if cancel {
                         continue;
                     }
-                    let mut line = format!("<{name}> {raw}");
                     if text != original {
                         // `withUnsignedContent`: clients show the mod's text,
                         // the signature still covers what was typed.
                         message.unsigned_content =
                             Some(sunrise_client::lan::data::component_nbt(&text.component()));
-                        line = format!("<{name}> {}", text.plain());
                     }
-                    self.lan_broadcast_chat(&message, &bound, line, &name, &text.plain())?;
+                    let shown_name = sunrise_client::scoreboard::comp_text(
+                        &sunrise_client::scoreboard::tag_to_json(&bound.name),
+                    );
+                    let line = Text::translate("chat.type.text", &[shown_name, text.clone()]);
+                    self.lan_broadcast_chat(
+                        (sender, &name),
+                        &text.plain(),
+                        line,
+                        &bound,
+                        super::lan_chat::ChatDelivery::Player(&message),
+                    );
                     self.lan_player_chatted(sender, &raw);
                 }
                 HostEvent::ChatSessionStarted(update) => {
@@ -2319,7 +2440,7 @@ impl Game<'_> {
                     if self.options.execution_role.is_dedicated_server()
                         && let Some((uuid, name)) =
                             host.hub.guest(conn).map(|g| (g.uuid, g.name.clone()))
-                        && let Some(old) = super::dedicated::cached_user_by_id(uuid)
+                        && let Some(old) = self.user_cache.as_mut().and_then(|c| c.get_by_id(uuid))
                     {
                         if !old.name.eq_ignore_ascii_case(&name) {
                             renamed = Some(old.name.clone());
@@ -2328,15 +2449,23 @@ impl Game<'_> {
                     }
                     self.lan_guest_joined(conn, entities, spawn, prepared);
                     let host = self.lan.as_ref()?;
+                    let guest = host.hub.guest(conn);
                     super::cauldron_prediction::publish_registrations(
                         &super::cauldron_interactions::snapshot(),
-                        host.hub.guest(conn),
+                        guest,
                     );
-                    if self.is_dedicated_server()
-                        && let Some(g) = host.hub.guest(conn)
+                    // PlayerList.placeNewPlayer remembers the joined identity on either server.
+                    if let (Some(cache), Some(g)) =
+                        (self.user_cache.as_mut(), guest.filter(|g| g.placed))
                     {
-                        // PlayerList.placeNewPlayer, then the broadcast join message.
-                        super::dedicated::player_joined(g.uuid, &g.name);
+                        cache.add(NameAndId {
+                            id: g.uuid,
+                            name: g.name.clone(),
+                        });
+                    }
+                    if self.is_dedicated_server()
+                        && let Some(g) = guest
+                    {
                         super::dedicated::events::record(
                             "join",
                             &g.name,
@@ -2409,26 +2538,74 @@ impl Game<'_> {
                         }
                         continue;
                     }
-                    // Close the guest's menu in their level before `player_logged_out`.
+                    let tell_logout = self.announce_guest_left(&guest);
+                    // `ServerPlayer.disconnect` ejects passengers and wakes a sleeping player,
+                    // then `PlayerList.remove` posts logout at entry (player still listed in
+                    // join order so listener edits are saved), then
+                    // `ServerLevel.removePlayerImmediately` -> `Player.remove` closes the menu.
                     if guest.placed {
                         let back = self.dim;
                         let theirs = super::Dim::from_id(&guest.dimension);
-                        if self.enter_level(theirs).is_ok() {
-                            let conn = guest.conn;
-                            let host = self.lan.as_mut()?;
-                            let carrier = guest.entity_id as u32;
+                        if let Err(error) = self.enter_level(theirs) {
+                            log::error!(
+                                "Could not remove player {} in {}: {error}",
+                                guest.name,
+                                theirs.id()
+                            );
+                            if tell_logout {
+                                guest = self.native_departing_guest_logout(guest);
+                            }
+                            let held = guest.menu.as_ref().map(|menu| menu.window);
+                            if let Some(menu) = guest.menu.as_mut()
+                                && let Some(closed) = menu.native_removed(
+                                    guest.uuid,
+                                    guest.menu_generation,
+                                    &mut guest.native_menu,
+                                    false,
+                                )
+                            {
+                                self.deliver_menu_removed(closed);
+                            }
+                            // The Open a listener heard gets its matching Close before the
+                            // tracked menu is forgotten below.
+                            if let Some(window) = held {
+                                let generation = guest.menu_generation;
+                                guest = self
+                                    .native_departing_guest_menu_closed(guest, window, generation);
+                            }
+                        } else {
+                            let (conn, uuid, name, carrier) = (
+                                guest.conn,
+                                guest.uuid,
+                                guest.name.clone(),
+                                guest.entity_id as u32,
+                            );
                             let asleep = guest.bed.is_some();
-                            host.hub.guests.push(*guest);
+                            guest.disconnect_pending = true;
+                            let host = self.lan.as_mut()?;
+                            // Right behind the last of the players listed ahead of them who are still here.
+                            let at = host
+                                .hub
+                                .guests
+                                .iter()
+                                .rposition(|g| guest.listed_behind.contains(&g.conn))
+                                .map_or(0, |i| i + 1);
+                            host.hub.guests.insert(at, *guest);
+                            host.hub.departing = Some(conn);
                             // A player logging out carries no mob a mod seated on it.
                             self.eject_player_riders(Some(carrier));
                             // ServerPlayer.disconnect: stopSleepInBed(true, false).
                             if asleep && let Some(gi) = self.guest_index(conn) {
                                 self.wake_guest(gi, true, false);
                             }
+                            if tell_logout {
+                                self.native_player_logged_out(uuid, &name);
+                            }
                             self.guest_disconnected(conn);
                             let Some(host) = self.lan.as_mut() else {
                                 unreachable!("LanHost dropped inside a tick; closes are deferred")
                             };
+                            host.hub.departing = None;
                             let at =
                                 host.hub.guests.connection_index(conn).expect(
                                     "a leaving player stays listed while their menu closes",
@@ -2438,11 +2615,10 @@ impl Game<'_> {
                         if let Err(e) = self.enter_level(back) {
                             log::error!("could not reopen {}: {e}", back.id());
                         }
+                    } else if tell_logout {
+                        guest = self.native_departing_guest_logout(guest);
                     }
                     self.lan_crafting_left(&mut guest);
-                    // PlayerList.remove: the mods hear the leave first, then the
-                    // statistic, the vehicle and the save follow.
-                    let mut guest = self.native_guest_left(guest);
                     if guest.joined() {
                         self.award_leave_game(guest.conn, guest.uuid, &guest.name);
                     }
@@ -2457,6 +2633,13 @@ impl Game<'_> {
                     for e in guest.tracker.take_events() {
                         self.tell_tracking(guest.uuid, &guest.name, &e);
                     }
+                }
+                HostEvent::CloseInvalidContainer {
+                    conn,
+                    window,
+                    generation,
+                } => {
+                    self.close_guest_window(conn, window, generation, true);
                 }
                 HostEvent::Flight { conn, flying } => {
                     self.lan_flight_toggled(conn, flying);
@@ -2819,49 +3002,56 @@ impl Game<'_> {
     /// described (their ids are above the counter the states were taken at),
     /// and nothing when the counter has not moved or no guest is in the level.
     pub(super) fn lan_note_joined(&mut self) {
-        let Some(host) = self.lan.take() else {
+        if self.lan.is_none() {
             return;
-        };
-        let mut host = self.lan_flush_tracking(host);
-        host.states_next_entity = None;
-        self.lan = Some(host);
+        }
+        self.lan_flush_tracking();
+        if let Some(host) = self.lan.as_mut() {
+            host.states_next_entity = None;
+        }
         self.flush_attachment_sync();
     }
 
     /// Deliver start/stop callbacks before sounds and attachment snapshots.
     /// A callback can spawn another entity, whose pairing is part of the same
     /// operation, as a nested ChunkMap.addEntity would be in vanilla.
-    fn lan_flush_tracking(&mut self, mut host: LanHost) -> LanHost {
+    fn lan_flush_tracking(&mut self) {
         loop {
-            self.lan_pair_joined(&mut host);
+            self.lan_pair_joined();
+            let Some(host) = self.lan.as_mut() else {
+                return;
+            };
             host.hub.collect_tracking();
             if host.hub.native_tracking.is_empty() {
-                return host;
+                return;
             }
-            self.lan = Some(host);
             self.run_native_tracking();
-            host = self
-                .lan
-                .take()
-                .expect("the hub is back after the tracking events");
         }
     }
 
     /// Pair late arrivals before a sound flush as well as at the end of the
     /// tick. The counter prevents taking or draining an entity's state twice.
-    pub(super) fn lan_pair_joined(&mut self, host: &mut LanHost) {
-        if let Some(next) = host.states_next_entity
-            && host.hub.guests.iter().any(|g| host.hub.watches(g))
-        {
-            self.lan_assign_ids();
-            if self.server.next_entity != next {
-                let mut states = States::default();
-                self.lan_entities(&mut states, false, next, None);
-                self.lan_hook_states(&mut states);
-                self.lan_entity_uuids(&mut states);
+    pub(super) fn lan_pair_joined(&mut self) {
+        let Some(next) = self
+            .lan
+            .as_ref()
+            .filter(|host| host.hub.guests.iter().any(|g| host.hub.watches(g)))
+            .and_then(|host| host.states_next_entity)
+        else {
+            return;
+        };
+        self.lan_assign_ids();
+        if self.server.next_entity != next {
+            let mut states = States::default();
+            self.lan_entities(&mut states, false, next, None);
+            self.lan_hook_states(&mut states);
+            self.lan_entity_uuids(&mut states);
+            if let Some(host) = self.lan.as_mut() {
                 host.hub
                     .note_joined(states.as_slice(), Some(&*self.entity_attachments));
             }
+        }
+        if let Some(host) = self.lan.as_mut() {
             host.states_next_entity = Some(self.server.next_entity);
         }
     }
@@ -2970,7 +3160,11 @@ impl Game<'_> {
                 let mut idle_states = std::mem::take(&mut host.idle_states);
                 let mut kept = if self.server.level_pass.packets_drained {
                     let percent = if host.hub.config.integrated {
-                        (self.settings.entity_distance * 100.0).round() as i32
+                        let scale = self.serving.as_ref().map_or(
+                            self.settings.entity_distance,
+                            super::integrated::Serving::entity_distance,
+                        );
+                        (scale * 100.0).round() as i32
                     } else {
                         host.hub.entity_range_percent
                     };
@@ -3086,8 +3280,11 @@ impl Game<'_> {
                 // option scales what an integrated server or a LAN host tracks (a
                 // dedicated one keeps its entity-broadcast-range-percentage).
                 if host.hub.config.integrated {
-                    host.hub.entity_range_percent =
-                        (self.settings.entity_distance * 100.0).round() as i32;
+                    let scale = self.serving.as_ref().map_or(
+                        self.settings.entity_distance,
+                        super::integrated::Serving::entity_distance,
+                    );
+                    host.hub.entity_range_percent = (scale * 100.0).round() as i32;
                 }
                 host.hub.set_immediate_respawn(
                     self.ui
@@ -3183,7 +3380,6 @@ impl Game<'_> {
         self.lan_guest_poses();
         self.lan_update_waypoints();
         self.lan_sync_scoreboard();
-        self.lan_sync_border();
         drop(holding);
         self.flush_attachment_sync();
         self.flush_far_terrain();
@@ -3216,7 +3412,16 @@ impl Game<'_> {
         spawn: [f64; 3],
         prepared: Option<PreparedSpawn>,
     ) {
+        let Some(uuid) = self.command_guest(conn).map(|guest| guest.uuid) else {
+            return;
+        };
+        let loaded = self.loaded_level_order();
         let spawn_level = self.world_spawn_level();
+        let spawn_level = if loaded.contains(&spawn_level) {
+            spawn_level
+        } else {
+            super::Dim::Overworld
+        };
         let back = self.dim;
         // `PrepareSpawnTask.Ready.spawn` waits for saved entities before the player loads.
         // Streaming commits terrain and the corresponding entity records together.
@@ -3237,6 +3442,7 @@ impl Game<'_> {
                 return;
             }
         }
+        self.initialize_server_player(uuid, conn);
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -3244,9 +3450,8 @@ impl Game<'_> {
         let force = host.hub.config.force_game_mode;
         let root = self.server.world_root.clone();
         let in_place = host.hub.config.dimension.clone();
-        let levels = host.hub.config.levels;
         let owner = host.owner.as_mut();
-        let Some((known, uuid, name)) = host.hub.update_guest(conn, |g| {
+        let Some((known, name)) = host.hub.update_guest(conn, |g| {
             // PlayerList.loadPlayerData: the owner gets the world's player file,
             // everyone else their own.
             let known = match owner.filter(|o| o.uuid == g.uuid) {
@@ -3256,16 +3461,14 @@ impl Game<'_> {
             // `PrepareSpawnTask.start`: a saved level the world no longer has is the world
             // spawn's (the Overworld when that one is gone too); the saved position and
             // rotation stay.
-            if !levels.has(&g.dimension) {
+            if !loaded.iter().any(|dim| dim.id() == g.dimension) {
                 g.dimension = spawn_level.id().to_owned();
             }
-            // PlayerEvent.LoadFromFile: the player's data is read and applied,
-            // the player not yet placed.
-            (known, g.uuid, g.name.clone())
+            (known, g.name.clone())
         }) else {
             return;
         };
-        self.initialize_server_player(uuid, conn);
+        // PlayerEvent.LoadFromFile: data applied, the player not yet placed.
         self.native_player_load_from_file(uuid, &name, &playerdata::directory(&root));
         let Some(host) = self.lan.as_mut() else {
             return;
@@ -3309,7 +3512,7 @@ impl Game<'_> {
             return;
         };
         self.load_guest_records(conn);
-        // Collect the recipient's recipe types and filter their command tree.
+        // Collect the recipient's recipe types before their join packets.
         self.prepare_recipe_join(conn);
         // A level that will not open, its generator gone with a mod, is one the
         // world no longer has: left in it, the player would fail the next tick.
@@ -3340,29 +3543,45 @@ impl Game<'_> {
         } else {
             entities
         };
-        let clock_rate = self.network_clock_rate();
-        let mut ctx = TickCtx {
-            sea_level: self.end.locator().map_or(63, |terrain| terrain.sea_level()),
-            world: &mut self.world,
-            entities,
-            next_entity: &mut self.server.next_entity,
-            spawn,
-            spawn_angle: self.level.world_spawn_angle,
-            spawn_dimension: crate::game::Dim::of_world_spawn(&self.level).id(),
-            difficulty: i32::from(self.ui.difficulty),
-            difficulty_locked: self.level.difficulty_locked,
-            clock_rate,
-            tick_rate: self.clock.rate(),
-            tick_frozen: self.clock.frozen(),
-            tick_steps: self.clock.step_state(),
-            collision: Some(self.collision),
-            border: &self.border,
-            streaming: Some(&self.streaming),
+        macro_rules! join_ctx {
+            () => {{
+                let clock_rate = self.network_clock_rate();
+                TickCtx {
+                    sea_level: self.end.locator().map_or(63, |terrain| terrain.sea_level()),
+                    world: &mut self.world,
+                    entities,
+                    next_entity: &mut self.server.next_entity,
+                    spawn,
+                    spawn_angle: self.level.world_spawn_angle,
+                    spawn_dimension: crate::game::Dim::of_world_spawn(&self.level).id(),
+                    difficulty: i32::from(self.ui.difficulty),
+                    difficulty_locked: self.level.difficulty_locked,
+                    clock_rate,
+                    tick_rate: self.clock.rate(),
+                    tick_frozen: self.clock.frozen(),
+                    tick_steps: self.clock.step_state(),
+                    collision: Some(self.collision),
+                    border: &self.border,
+                    streaming: Some(&self.streaming),
+                }
+            }};
+        }
+        let joining = {
+            let ctx = join_ctx!();
+            self.lan
+                .as_mut()
+                .and_then(|host| host.hub.begin_player_join(conn, &ctx))
+                .is_some()
         };
-        let Some(host) = self.lan.as_mut() else {
-            return;
-        };
-        host.hub.place_new_player(conn, &mut ctx);
+        if joining {
+            self.send_player_command_tree(conn);
+            let ctx = join_ctx!();
+            if let Some(host) = self.lan.as_mut()
+                && let Some(i) = host.hub.guests.connection_index(conn)
+            {
+                host.hub.finish_player_join(i, &ctx);
+            }
+        }
         self.bind_player_attachments(conn, false);
         self.lan_register_player_waypoint(conn);
         self.lan_update_waypoints();
@@ -3538,6 +3757,7 @@ impl Game<'_> {
             ParticleOptions::simple(particle),
             TrackingTarget::Entity(id),
             body,
+            None,
         );
         if self.audio.capture.is_some() {
             self.server.lan_critical_hits.push((attacker, id, magic));
@@ -3716,7 +3936,8 @@ impl Game<'_> {
         // chunks past it. An extra area finishes its chunks out to its radius + 1. That covers what
         // the player tracks (`ChunkTrackingView`, within its view distance + 1) and those chunks'
         // lit neighbours. The viewed areas (#3716) are squares of their own.
-        let radius = host.hub.config.view_distance + 1;
+        let radius =
+            sunrise_client::lan::hub::effective_view_distance(host.hub.config.view_distance) + 1;
         let rule = self
             .ui
             .rules
@@ -3799,21 +4020,21 @@ impl Game<'_> {
         let conn = g.conn;
         self.detect_rate_spam(conn, false);
     }
-    /// A hub's chat and log lines: a dedicated server logs them
-    /// (MinecraftServer.logChatMessage, `[Not Secure]` for unsigned or
-    /// expired messages); a LAN host shows the chat.
+    /// `MinecraftServer.logChatMessage`: public chat is logged, not captured as command feedback.
+    pub(super) fn record_public_chat(&mut self, line: Text, secure: bool) {
+        let mark = if secure { "" } else { "[Not Secure] " };
+        if self.is_dedicated_server() {
+            super::dedicated::log_public_chat(&format!("{mark}{}", line.plain()));
+        } else {
+            log::info!("{mark}{}", line.plain());
+            self.player_message(line);
+        }
+    }
+
+    /// Warnings and errors from the hub's validation and connection paths.
     pub(super) fn lan_log_event(&mut self, event: HostEvent) {
         let dedicated = self.is_dedicated_server();
         match event {
-            HostEvent::Chat { line, secure } if dedicated => {
-                let tag = if secure { "" } else { "[Not Secure] " };
-                super::dedicated::log("INFO", &format!("{tag}{line}"));
-            }
-            // Player chat (and `/say`'s or `/me`'s, which are chat messages
-            // too): the host's Chat option decides, as `ChatListener` does
-            // for the guests' packets. Command feedback is a system message
-            // and takes the system-message permission instead.
-            HostEvent::Chat { line, .. } => self.player_message(Text::untrusted(line)),
             HostEvent::Warn(line) if dedicated => super::dedicated::log("WARN", &line),
             HostEvent::Warn(line) => log::warn!("{line}"),
             HostEvent::Error(line) if dedicated => super::dedicated::log("ERROR", &line),
@@ -3960,7 +4181,6 @@ pub(in crate::game) mod tests {
                 owner: None,
                 waypoints: Default::default(),
                 waypoint_dead: Default::default(),
-                border_sent: None,
                 commands: Default::default(),
                 quiet: Default::default(),
                 far: None,
@@ -4872,11 +5092,15 @@ pub(in crate::game) mod tests {
         use super::sync::{
             SyncCache, cached_sync_data, initialize_world_sync_data, prepare_sync_reload,
         };
-        use std::path::Path;
+        use std::path::{Path, PathBuf};
         use sunrise_world::{damage_source::Catalog, loot::PackOverlay};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/sunrise-client")
-            .join(sunrise_core::VANILLA_VERSION);
+        let root = std::env::var_os("SUNRISE_TEST_RESOURCES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/sunrise-client")
+                    .join(sunrise_core::VANILLA_VERSION)
+            });
         let item_data = sync_test_items(&root);
         let items =
             sunrise_client::items::Items::catalog(&root, &PackOverlay::NONE, item_data.defaults())
@@ -4887,15 +5111,15 @@ pub(in crate::game) mod tests {
             vec![br#"{"type":"minecraft:notice","title":"Before"}"#.to_vec()],
         )];
         let initial = PackOverlay::new(&initial);
-        let packed = sunrise_client::lan::data::SyncData::stage_registry_definitions(
+        let (packed, admitted) = sunrise_client::lan::data::SyncData::stage_registry_definitions(
             &root,
             item_data.defaults(),
             &initial,
             &Default::default(),
             &Default::default(),
             |_| true,
-        )
-        .unwrap();
+        );
+        admitted.unwrap();
         let mut cache = SyncCache {
             packed_registries: Some(std::sync::Arc::new(packed)),
             ..SyncCache::default()
@@ -5403,7 +5627,7 @@ pub(in crate::game) mod tests {
                     seed: 0,
                     max_players: 3,
                     integrated: true,
-                    levels: game.server.level_shapes,
+                    levels: game.server.level_shapes.clone(),
                     level_seeds: game.levels.runtime.seeds(),
                 };
                 game.lan_host(settings, net, config).unwrap();
@@ -5672,7 +5896,7 @@ pub(in crate::game) mod tests {
                 seed: 0,
                 max_players: 2,
                 integrated: true,
-                levels: game.server.level_shapes,
+                levels: game.server.level_shapes.clone(),
                 level_seeds: game.levels.runtime.seeds(),
             };
             game.lan_host(settings, net, config).unwrap();
@@ -5875,6 +6099,148 @@ pub(in crate::game) mod tests {
                 assert_eq!(sent(game), (zombie_swirls, Vec::new()));
                 assert!(asked().is_empty());
             });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn late_paired_item_display_sends_its_stack_on_pairing() {
+        use super::super::commands::OtherEntity;
+        use super::super::lan::LanSettings;
+        use mod_api::ItemDisplayContext;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicI32, AtomicUsize},
+        };
+        use sunrise_client::items::ItemStack;
+        use sunrise_client::lan::{
+            Joined, NetConfig, Out, PlayerSender, guest::Guest, hub::HubConfig,
+        };
+        use sunrise_client::text_display::resident::{DisplayContents, DisplayState};
+        use sunrise_core::geometry::Vec3;
+        use sunrise_protocol::entity_data::{Value, serializer};
+        use sunrise_protocol::packets::{configuration::ClientInformation, play::Clientbound};
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let settings = LanSettings {
+                port: 0,
+                guest_commands: false,
+                force_game_mode: false,
+            };
+            let net = NetConfig {
+                listen: false,
+                announce: false,
+                lod_distance: 0,
+                ..NetConfig::lan(0, String::new(), 2)
+            };
+            let config = HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: game.dim.id().to_owned(),
+                allow_flight: true,
+                seed: 0,
+                max_players: 2,
+                integrated: true,
+                levels: game.server.level_shapes.clone(),
+                level_seeds: game.levels.runtime.seeds(),
+            };
+            game.lan_host(settings, net, config).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut guest = Guest::new(
+                Joined {
+                    conn: 12,
+                    uuid: 12,
+                    name: "guest12".into(),
+                    properties: Vec::new(),
+                    info: ClientInformation::new(8),
+                    brand: String::new(),
+                    sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
+                    latency: Arc::new(AtomicI32::new(0)),
+                    address: "127.0.0.1:1".parse().unwrap(),
+                    expected: false,
+                },
+                12,
+                [3.0, 64.0, 5.0],
+                10,
+            );
+            guest.placed = true;
+            guest.dimension = game.dim.id().to_owned();
+            guest.sent_chunks.insert((0, 0));
+            let diamond_id = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .sync_data()
+                .builtin
+                .get("minecraft:item")
+                .unwrap()
+                .id("minecraft:diamond")
+                .unwrap();
+            {
+                let host = game.lan.as_mut().unwrap();
+                host.hub.guests.push(guest);
+                host.states_next_entity = Some(game.server.next_entity);
+            }
+            crate::game::native_entity_refs::tests::fixture_resident_column(
+                &mut game.world,
+                (0, 0),
+            );
+            let display_id = game.server.next_entity + 1;
+            game.server.next_entity = display_id;
+            game.others.push(OtherEntity {
+                attachment_lifetime: Default::default(),
+                knot_check: None,
+                size_answer: None,
+                eye: None,
+                join: Default::default(),
+                display: Some(Arc::new(DisplayState::new(DisplayContents::Item {
+                    stack: Some(Arc::new(ItemStack::new("minecraft:diamond", 3))),
+                    context: ItemDisplayContext::Head,
+                }))),
+                interaction: None,
+                id: display_id,
+                kind: "minecraft:item_display".into(),
+                position: Vec3::new(3.0, 64.0, 5.0),
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+            game.lan_note_joined();
+
+            let mut values = Vec::new();
+            for out in rx.try_iter() {
+                let bodies = match out {
+                    Out::Packet(body) => vec![body],
+                    Out::Packets(bodies) => bodies,
+                    Out::Disconnect(_) => Vec::new(),
+                };
+                for body in bodies {
+                    let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                    let id = reader.varint().unwrap();
+                    if let Clientbound::SetEntityData(data) =
+                        Clientbound::decode(id, reader.rest()).unwrap()
+                        && data.id == display_id as i32
+                    {
+                        values.extend(data.values);
+                    }
+                }
+            }
+            assert!(values.iter().any(|entry| matches!(
+                entry,
+                (23, kind, Value::Item(Some(stack)))
+                    if *kind == serializer::ITEM_STACK
+                        && stack.item == diamond_id
+                        && stack.count == 3
+            )));
+            assert!(values.contains(&(
+                24,
+                serializer::BYTE,
+                Value::Byte(ItemDisplayContext::Head as i8),
+            )));
         });
     }
 }
@@ -6215,6 +6581,8 @@ mod world_spawn_join_tests {
     fn a_returning_player_from_a_missing_level_joins_in_the_world_spawn_level() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.server.world_root = game.save.root.clone();
+            game.enter_level(super::super::Dim::Nether).unwrap();
+            game.enter_level(super::super::Dim::Overworld).unwrap();
             game.level.world_spawn_dimension = Some("minecraft:the_nether".into());
             let guests = &mut game.lan.as_mut().unwrap().hub.guests;
             guests.update(0, |g| {
@@ -6471,6 +6839,7 @@ mod merchant_packet_tests {
     use mod_api::HostTransaction;
 
     struct ReplaceOnTradeVoice {
+        buyer: mod_api::PlayerRef,
         abort: bool,
     }
 
@@ -6486,17 +6855,15 @@ mod merchant_packet_tests {
                     panic!("the trade voice is a server level sound");
                 };
                 let open = |host: &mut dyn mod_api::ServerHost| {
-                    assert!(
-                        host.open_menu(
-                            2,
+                    self.buyer
+                        .open_chest_menu(
+                            host,
                             1,
                             mod_api::Text::literal("Replacement"),
                             Vec::new(),
-                            mod_api::MenuReplace::InPlace
+                            mod_api::MenuReplace::InPlace,
                         )
-                        .unwrap()
-                        .is_some()
-                    );
+                        .unwrap();
                 };
                 if self.abort {
                     let aborted = host.transaction(|host, _| {
@@ -6546,6 +6913,7 @@ mod merchant_packet_tests {
         let case = std::env::var(CHILD).unwrap();
         let buyer_first = case == "buyer-first";
         use sunrise_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest};
+        use sunrise_protocol::packets::play;
 
         with_game(|game| {
             game.build_registries();
@@ -6641,6 +7009,11 @@ mod merchant_packet_tests {
             guest.placed = true;
             guest.dimension = "minecraft:overworld".into();
             guest.sent_chunks.insert((0, 0));
+            if !game.world.chunks.contains_key(&(0, 0)) {
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(sunrise_client::chunk::Chunk::empty(0, 0)));
+            }
             guest.inventory[0] = Some(sunrise_client::items::ItemStack::new(
                 "minecraft:emerald",
                 8,
@@ -6664,7 +7037,6 @@ mod merchant_packet_tests {
                 owner: None,
                 waypoints: Default::default(),
                 waypoint_dead: Default::default(),
-                border_sent: None,
                 commands: Default::default(),
                 quiet: Default::default(),
                 far: None,
@@ -6828,7 +7200,11 @@ mod merchant_packet_tests {
                 1,
                 "price refresh sends even an unchanged offer"
             );
-            assert!(game.lan_merchant_closed(1, Some(window)));
+            game.lan_guest_packet(
+                1,
+                play::Serverbound::ContainerClose(play::ContainerClose { container: window }),
+            );
+            assert!(game.lan.as_ref().unwrap().menus[&1].merchant.is_none());
             assert!(packets(&rx).0.is_empty(), "closing does not resend offers");
 
             // Crossing the real level-two boundary runs updateSpecialPrices while
@@ -7001,10 +7377,11 @@ mod merchant_packet_tests {
                 );
             };
             if case.starts_with("sound-replaces-") {
+                let buyer = game.player(2).expect("buyer player handle");
                 let abort = case.ends_with("-abort");
                 let mods = vec![mod_api::ModEntry::new(
                     "replace_on_trade_voice",
-                    Box::new(ReplaceOnTradeVoice { abort }),
+                    Box::new(ReplaceOnTradeVoice { buyer, abort }),
                 )]
                 .into();
                 mod_platform::testing::with_mods(mods, || {
@@ -7156,7 +7533,7 @@ mod merchant_packet_tests {
                 .push(Mob::new(78, kind.clone(), Vec3::new(1.0, 4.0, 1.0), 0.0));
             game.mobs
                 .push(Mob::new(79, kind, Vec3::new(1.5, 4.0, 1.0), 0.0));
-            game.native_mobs_joined(0, false);
+            game.admit_new_mobs(0);
             assert!(game.mob_hits_mob(77, 5.0, Damage::mob(78, at)));
             assert!(!game.mob_hits_mob(77, 2.0, Damage::mob(79, at)));
             assert!(game.mob_hits_mob(77, 7.0, Damage::mob(78, at)));

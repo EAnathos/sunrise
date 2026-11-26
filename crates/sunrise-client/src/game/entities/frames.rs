@@ -245,8 +245,7 @@ impl Game<'_> {
             return true;
         }
         self.server.next_entity += 1;
-        self.audio
-            .play(&sound(&frame, "place"), Some(center(&frame)), 1.0, 1.0);
+        self.play_audio(&sound(&frame, "place"), Some(center(&frame)), 1.0, 1.0);
         // HangingEntityItem.useOn: ENTITY_PLACE at the frame, by the player, before it is
         // added; ItemStack.useOn then counts the use.
         let ctx = self.player_context(None);
@@ -339,11 +338,10 @@ impl Game<'_> {
             }
             self.item_frames[i].set_item(Some(held));
             action = "put";
-            self.audio
-                .play(&sound(&self.item_frames[i], "add_item"), Some(at), 1.0, 1.0);
+            self.play_audio(&sound(&self.item_frames[i], "add_item"), Some(at), 1.0, 1.0);
         } else {
             let s = sound(&self.item_frames[i], "rotate_item");
-            self.audio.play(&s, Some(at), 1.0, 1.0);
+            self.play_audio(&s, Some(at), 1.0, 1.0);
             let f = &mut self.item_frames[i];
             f.rotation = (f.rotation + 1) % 8;
             action = "rotate";
@@ -486,7 +484,7 @@ impl Game<'_> {
         } else {
             // BlockAttachedEntity.kill precedes ItemFrame.dropItem's break sound.
             self.entity_killed_event_by(at, source);
-            self.audio.play(&sound(&f, "break"), Some(at), 1.0, 1.0);
+            self.play_audio(&sound(&f, "break"), Some(at), 1.0, 1.0);
         }
         // ItemFrame.dropItem clears the item (updating comparators) before drops.
         if f.item.is_some() {
@@ -527,8 +525,7 @@ impl Game<'_> {
         self.post_game_event("minecraft:block_change", at, ctx);
         if !with_frame {
             // ItemFrame.hurtServer plays this after the event.
-            self.audio
-                .play(&sound(&f, "remove_item"), Some(at), 1.0, 1.0);
+            self.play_audio(&sound(&f, "remove_item"), Some(at), 1.0, 1.0);
         }
         self.world.modified.insert((f.pos[0] >> 4, f.pos[2] >> 4));
         if by_player
@@ -558,7 +555,7 @@ impl Game<'_> {
                 sound(&self.item_frames[i], "add_item"),
                 center(&self.item_frames[i]),
             );
-            self.audio.play(&name, Some(at), 1.0, 1.0);
+            self.play_audio(&name, Some(at), 1.0, 1.0);
         }
         self.frame_output_changed(pos);
     }
@@ -682,8 +679,7 @@ impl Game<'_> {
         };
         let mut f = self.item_frames.remove(index);
         self.entity_killed_event_by(center(&f), source);
-        self.audio
-            .play(&sound(&f, "break"), Some(center(&f)), 1.0, 1.0);
+        self.play_audio(&sound(&f, "break"), Some(center(&f)), 1.0, 1.0);
         self.drop_frame_items(&mut f, true, false, false);
         // ItemFrame.dropItem(level, causedBy): BLOCK_CHANGE after the drops.
         let ctx = self.who_context(None, None);
@@ -698,13 +694,53 @@ impl Game<'_> {
     pub(super) fn tick_item_frames(&mut self) {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
+        // The frame whose tick just ended: it hears its Post before the next one's Pre.
+        let mut told = None;
+        // EntityTickList copy-on-iterate: while a listener may remove frames, the round visits
+        // the frames that were there when it began, each found again by its join.
+        let joins: Option<Vec<_>> = round
+            .told_listening()
+            .then(|| self.item_frames.iter().map(|f| f.join).collect());
+        let mut turns = joins.iter().flatten();
         let mut i = 0;
-        while i < self.item_frames.len() {
+        loop {
+            if let Some((id, kind)) = told.take() {
+                self.native_tick_post_one(&round, id, kind);
+            }
+            if joins.is_some() {
+                let Some(&join) = turns.next() else { break };
+                let Some(at) = self.item_frames.locate(join) else {
+                    continue;
+                };
+                i = at;
+            } else if i >= self.item_frames.len() {
+                break;
+            }
             let at = center(&self.item_frames[i]);
             if !ticking(at[0].floor() as i32, at[2].floor() as i32) {
                 i += 1;
                 continue;
             }
+            let (id, kind) = (self.item_frames[i].id, self.item_frames[i].kind());
+            // ServerLevel.tick skips an entity that `isRemoved`, here one whose removal is queued.
+            let target = super::commands::Target::Frame(id);
+            if self.target_removed(&target) || !self.native_tick_pre_one(&mut round, id, kind) {
+                i += 1;
+                continue;
+            }
+            // The Pre's listener may have removed frames, this one included.
+            if self.target_removed(&target) {
+                i += 1;
+                continue;
+            }
+            if self.item_frames.get(i).is_none_or(|f| f.id != id) {
+                let Some(now) = self.item_frames.iter().position(|f| f.id == id) else {
+                    continue;
+                };
+                i = now;
+            }
+            told = Some((id, kind));
             // `Entity.tickCount` is raised before the rest of the tick, and is not saved.
             self.item_frames[i].ticks = self.item_frames[i].ticks.saturating_add(1);
             self.item_frames[i].check_interval += 1;
@@ -725,8 +761,7 @@ impl Game<'_> {
                     i = now;
                     let mut f = self.item_frames.remove(i);
                     // BlockAttachedEntity.tick discards without a death event.
-                    self.audio
-                        .play(&sound(&f, "break"), Some(center(&f)), 1.0, 1.0);
+                    self.play_audio(&sound(&f, "break"), Some(center(&f)), 1.0, 1.0);
                     if f.item.is_some() {
                         self.frame_output_changed(f.pos);
                     }
@@ -738,6 +773,9 @@ impl Game<'_> {
                 }
             }
             i += 1;
+        }
+        if let Some((id, kind)) = told {
+            self.native_tick_post_one(&round, id, kind);
         }
     }
     /// ItemFrameRenderer: the frame model, then the item half size on its face.
@@ -809,6 +847,11 @@ impl Game<'_> {
                         age: f.ticks as f32 + partial,
                         yaw,
                         pitch,
+                        position: at.to_array(),
+                        // EntityTypes.ITEM_FRAME / GLOW_ITEM_FRAME: sized(0.5F, 0.5F).eyeHeight(0.0F).
+                        size: [0.5, 0.5],
+                        eye_height: 0.0,
+                        distance_to_camera_sq: (at - camera).length_squared(),
                         living: None,
                         tnt_fuse: None,
                         orb_value: None,

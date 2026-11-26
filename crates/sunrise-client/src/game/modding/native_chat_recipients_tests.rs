@@ -1,6 +1,6 @@
 //! `chat_recipient`: asked once for each placed receiver before a public line is sent, and a
 //! receiver it hides is sent nothing while the others still get the line.
-use super::native_entity_refs::tests::with_game;
+use super::native_entity_refs::tests::{run_fresh_cases, with_game};
 use mod_api::{ChatRecipientEvent, CommandResult, Flow, Hooks, PermissionLevel, ServerHost};
 use std::sync::{Arc, Mutex, atomic::AtomicI32, mpsc};
 use sunrise_client::lan::hub::chat::ChatMessage;
@@ -53,14 +53,17 @@ impl Hooks for Echo {
             event.message.to_owned(),
             event.recipient,
         ));
-        // Only retry the outer message so a missing guard fails without overflowing the stack.
-        if event.message == "outer" && event.recipient == 12 {
+        if event.message == "outer" && event.recipient == 13 {
             let result = host
                 .commands()
                 .run_command_with_output("execute run say nested");
             *self.nested.lock().unwrap() = Some(result);
         }
-        Flow::Continue
+        if event.message == "nested" && event.recipient == 13 {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 }
 
@@ -89,6 +92,32 @@ impl Hooks for Queries {
     }
 }
 
+/// A placed operator guest, named `guest<conn>`, and what the hub sends it.
+fn join_guest(game: &mut super::Game<'_>, conn: u32) -> mpsc::Receiver<Out> {
+    let (tx, rx) = mpsc::channel();
+    let mut guest = Guest::new(
+        Joined {
+            conn,
+            uuid: u128::from(conn),
+            name: format!("guest{conn}"),
+            properties: Vec::new(),
+            info: ClientInformation::new(8),
+            brand: String::new(),
+            sender: PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(AtomicI32::new(0)),
+            address: "127.0.0.1:1".parse().unwrap(),
+            expected: false,
+        },
+        conn as i32,
+        [0.5, 64.0, 0.5],
+        2,
+    );
+    guest.placed = true;
+    guest.permission = 4;
+    game.lan.as_mut().unwrap().hub.guests.push(guest);
+    rx
+}
+
 /// Guests 12 (the sender) and 13 on a LAN host, with what each is sent.
 fn two_guests(game: &mut super::Game<'_>) -> (mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
     let net = NetConfig {
@@ -109,7 +138,7 @@ fn two_guests(game: &mut super::Game<'_>) -> (mpsc::Receiver<Out>, mpsc::Receive
         seed: 0,
         max_players: 3,
         integrated: true,
-        levels: game.server.level_shapes,
+        levels: game.server.level_shapes.clone(),
         level_seeds: game.levels.runtime.seeds(),
     };
     let settings = super::lan::LanSettings {
@@ -118,31 +147,7 @@ fn two_guests(game: &mut super::Game<'_>) -> (mpsc::Receiver<Out>, mpsc::Receive
         force_game_mode: false,
     };
     game.lan_host(settings, net, config).unwrap();
-    let mut join = |conn: u32| {
-        let (tx, rx) = mpsc::channel();
-        let mut guest = Guest::new(
-            Joined {
-                conn,
-                uuid: u128::from(conn),
-                name: format!("guest{conn}"),
-                properties: Vec::new(),
-                info: ClientInformation::new(8),
-                brand: String::new(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:1".parse().unwrap(),
-                expected: false,
-            },
-            conn as i32,
-            [0.5, 64.0, 0.5],
-            2,
-        );
-        guest.placed = true;
-        guest.permission = 4;
-        game.lan.as_mut().unwrap().hub.guests.push(guest);
-        rx
-    };
-    (join(12), join(13))
+    (join_guest(game, 12), join_guest(game, 13))
 }
 
 fn packets(rx: &mpsc::Receiver<Out>) -> impl Iterator<Item = play::Clientbound> + '_ {
@@ -175,7 +180,7 @@ fn signed(content: &str) -> ChatMessage {
     ChatMessage {
         sender: 12,
         index: 0,
-        signature: None,
+        signature: Some([9; sunrise_protocol::secure_chat::SIGNATURE_BYTES]),
         content: content.to_owned(),
         timestamp: 0,
         salt: 0,
@@ -208,12 +213,23 @@ fn a_chat_line_hidden_from_one_receiver_reaches_the_others() {
                 target: None,
             };
             let say = |game: &mut super::Game<'_>, content: &str| {
-                let line = format!("<guest12> {content}");
-                game.lan_broadcast_chat(&signed(content), &bound, line, "guest12", content)
-                    .unwrap();
+                game.lan_broadcast_chat(
+                    (12, "guest12"),
+                    content,
+                    Text::literal(format!("<guest12> {content}")),
+                    &bound,
+                    super::lan_chat::ChatDelivery::Player(&signed(content)),
+                );
             };
             say(game, "a secret");
-            assert_eq!(lines(&sender), 1, "the sender still sees it");
+            let play::Clientbound::PlayerChat(chat) = packets(&sender).next().unwrap() else {
+                panic!("the sender still sees signed player chat");
+            };
+            assert_eq!(chat.content, "a secret");
+            assert_eq!(
+                chat.signature.as_deref(),
+                Some([9; sunrise_protocol::secure_chat::SIGNATURE_BYTES].as_slice())
+            );
             assert_eq!(lines(&other), 0, "the hidden receiver is not sent it");
             assert_eq!(
                 std::mem::take(&mut *asked.lock().unwrap()),
@@ -225,7 +241,10 @@ fn a_chat_line_hidden_from_one_receiver_reaches_the_others() {
             );
             say(game, "hello");
             assert_eq!(lines(&sender), 1);
-            assert_eq!(lines(&other), 1, "a line no mod hides reaches everyone");
+            let play::Clientbound::PlayerChat(chat) = packets(&other).next().unwrap() else {
+                panic!("a line no mod hides reaches everyone");
+            };
+            assert_eq!(chat.global_index, 0, "an omitted line consumes no index");
         });
     });
 }
@@ -293,7 +312,7 @@ fn console_and_command_block_say_can_be_hidden_per_receiver() {
             lines(&first);
             lines(&second);
 
-            game.dedicated_console_say("console secret".into());
+            assert!(game.as_console_in_spawn_level(|game| game.run_command("say console secret")));
             assert_eq!(lines(&first), 1);
             assert_eq!(lines(&second), 0);
             game.command_block_tick(block);
@@ -302,7 +321,9 @@ fn console_and_command_block_say_can_be_hidden_per_receiver() {
             game.lan.as_mut().unwrap().hub.update_guest(13, |guest| {
                 guest.info.chat_visibility = 1; // Commands Only
             });
-            game.dedicated_console_say("public announcement".into());
+            assert!(
+                game.as_console_in_spawn_level(|game| game.run_command("say public announcement"))
+            );
             assert_eq!(lines(&first), 1);
             assert_eq!(lines(&second), 0, "Commands Only does not show /say");
             assert_eq!(
@@ -313,7 +334,6 @@ fn console_and_command_block_say_can_be_hidden_per_receiver() {
                     ("Announcer", "block secret", 12),
                     ("Announcer", "block secret", 13),
                     ("Server", "public announcement", 12),
-                    ("Server", "public announcement", 13),
                 ]
                 .map(|(name, message, receiver)| (
                     0,
@@ -328,7 +348,7 @@ fn console_and_command_block_say_can_be_hidden_per_receiver() {
 
 #[test]
 #[ignore = "daily"]
-fn dispatcher_say_filters_the_acting_guests_captured_copy() {
+fn dispatcher_say_uses_player_chat_for_the_source_too() {
     use super::lan_actions::GuestCommand;
     use play::Clientbound as C;
     use sunrise_client::scoreboard::{comp_text, tag_to_json};
@@ -354,7 +374,14 @@ fn dispatcher_say_filters_the_acting_guests_captured_copy() {
             };
             chat(&peer);
             chat(&actor);
-            for (message, should_capture) in [("a secret", false), ("hello", true)] {
+            for (message, visibility, delivered) in [
+                ("a secret", 0, false),
+                ("hello", 0, true),
+                ("commands only", 1, false),
+            ] {
+                game.lan.as_mut().unwrap().hub.update_guest(13, |guest| {
+                    guest.info.chat_visibility = visibility;
+                });
                 assert!(game.run_guest_command(GuestCommand {
                     conn: 13,
                     command: format!("execute run say {message}"),
@@ -364,13 +391,10 @@ fn dispatcher_say_filters_the_acting_guests_captured_copy() {
                 }));
                 assert_eq!(chat(&peer), [(false, message.to_owned())]);
                 let actor_lines = chat(&actor);
-                if should_capture {
-                    assert_eq!(actor_lines, [(true, "[guest13] hello".to_owned())]);
+                if delivered {
+                    assert_eq!(actor_lines, [(false, message.to_owned())]);
                 } else {
-                    assert!(
-                        actor_lines.is_empty(),
-                        "the veto also hides captured output: {actor_lines:?}"
-                    );
+                    assert!(actor_lines.is_empty(), "no indirect copy: {actor_lines:?}");
                 }
             }
             assert_eq!(
@@ -379,7 +403,8 @@ fn dispatcher_say_filters_the_acting_guests_captured_copy() {
                     ("a secret", 12),
                     ("a secret", 13),
                     ("hello", 12),
-                    ("hello", 13)
+                    ("hello", 13),
+                    ("commands only", 12),
                 ]
                 .map(|(message, recipient)| (
                     13,
@@ -427,7 +452,7 @@ fn listener_commands_do_not_count_as_command_block_successes() {
 
 #[test]
 #[ignore = "daily"]
-fn nested_say_fails_without_sending_an_unchecked_line() {
+fn nested_say_passes_through_the_same_recipient_checks() {
     let asked = Asked::default();
     let nested = Arc::new(Mutex::new(None));
     let mods = vec![mod_api::ModEntry::new(
@@ -443,17 +468,313 @@ fn nested_say_fails_without_sending_an_unchecked_line() {
             let (first, second) = two_guests(game);
             lines(&first);
             lines(&second);
-            game.dedicated_console_say("outer".into());
+            assert!(game.as_console_in_spawn_level(|game| game.run_command("say outer")));
             let result = nested.lock().unwrap().take().unwrap();
-            assert!(!result.success, "nested /say must fail");
-            assert_eq!(result.feedback.len(), 1, "the command reports its failure");
-            assert_eq!(lines(&first), 1);
-            assert_eq!(lines(&second), 1);
+            assert!(result.success, "nested /say is a normal command");
+            assert!(
+                result.feedback.is_empty(),
+                "the public message is not command feedback"
+            );
+            use sunrise_client::scoreboard::{comp_text, tag_to_json};
+            let messages: Vec<_> = packets(&first)
+                .filter_map(|packet| match packet {
+                    play::Clientbound::DisguisedChat(chat) => {
+                        Some(comp_text(&tag_to_json(&chat.message)).plain())
+                    }
+                    _ => None,
+                })
+                .collect();
             assert_eq!(
-                *asked.lock().unwrap(),
-                [12, 13].map(|recipient| (0, "Server".to_owned(), "outer".to_owned(), recipient)),
-                "both delivered copies were asked; no nested copy was asked or sent",
+                messages,
+                ["outer", "nested"],
+                "the first delivery already happened when the second listener runs"
+            );
+            assert_eq!(lines(&second), 1, "the nested veto still applies");
+            let recorded = game.ui.chat.recent_lines(2);
+            assert!(
+                recorded[0].ends_with("nested") && recorded[1].ends_with("outer"),
+                "outer is recorded before nested: {recorded:?}"
+            );
+            let seen = asked.lock().unwrap();
+            assert_eq!(
+                seen.iter()
+                    .map(|row| (row.2.as_str(), row.3))
+                    .collect::<Vec<_>>(),
+                [("outer", 12), ("outer", 13), ("nested", 12), ("nested", 13)],
             );
         });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn panicking_chat_filter_is_reported_without_losing_other_vetoes() {
+    if run_fresh_cases(
+        "game::native_chat_recipients_tests::panicking_chat_filter_is_reported_without_losing_other_vetoes",
+        "SUNRISE_CHAT_FILTER_PANIC_CASE",
+        &["panic"],
+    ) {
+        return;
+    }
+    struct Broken;
+    #[mod_api::__subscriptions]
+    impl Hooks for Broken {
+        fn chat_recipient(&self, _: &mut dyn ServerHost, _: &mut ChatRecipientEvent<'_>) -> Flow {
+            panic!("chat filter failed");
+        }
+    }
+    let mods = vec![
+        mod_api::ModEntry::new("a_broken", Box::new(Broken)),
+        mod_api::ModEntry::new("z_ignorer", Box::new(Ignorer(Asked::default()))),
+    ]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (first, second) = two_guests(game);
+            lines(&first);
+            lines(&second);
+            assert!(game.as_console_in_spawn_level(|game| game.run_command("say first secret")));
+            assert!(game.as_console_in_spawn_level(|game| game.run_command("say second secret")));
+            assert_eq!(lines(&first), 2);
+            assert_eq!(lines(&second), 0);
+            assert_eq!(
+                mod_api::__private::take_hook_panics(),
+                [mod_api::__private::HookPanicReport {
+                    mod_id: "a_broken",
+                    hook: "chat_recipient",
+                }]
+            );
+        });
+    });
+}
+
+/// MessageArgument uses the command source's permission and selectors; its result is unsigned display only.
+#[test]
+#[ignore = "daily"]
+fn guest_public_command_selectors_change_display_not_the_signed_body() {
+    use play::Clientbound as C;
+    use sunrise_client::scoreboard::{comp_text, tag_to_json};
+    let asked = Asked::default();
+    mod_platform::testing::with_mods(
+        vec![mod_api::ModEntry::new(
+            "chat_selectors",
+            Box::new(Ignorer(asked.clone())),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                let (first, second) = two_guests(game);
+                lines(&first);
+                lines(&second);
+                let plain = |tag| comp_text(&tag_to_json(&tag)).plain();
+                let body = "hello @s";
+                let signed_message = signed(body);
+                assert!(game.guest_message_command(
+                    12,
+                    "say hello @s",
+                    Some(&vec![("message".into(), signed_message.clone())])
+                ));
+                for receiver in [&first, &second] {
+                    let C::PlayerChat(chat) = packets(receiver)
+                        .find(|p| matches!(p, C::PlayerChat(_)))
+                        .unwrap()
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        chat.signature.as_deref(),
+                        signed_message
+                            .signature
+                            .as_ref()
+                            .map(|signature| signature.as_slice())
+                    );
+                    assert_eq!(chat.content, body);
+                    assert_eq!(plain(chat.unsigned_content.unwrap()), "hello guest12");
+                }
+                assert_eq!(asked.lock().unwrap().len(), 2);
+                assert!(
+                    asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|row| row.2 == "hello guest12")
+                );
+                asked.lock().unwrap().clear();
+                assert!(game.guest_message_command(12, "me waves to @s", None));
+                let C::DisguisedChat(chat) = packets(&second)
+                    .find(|p| matches!(p, C::DisguisedChat(_)))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                assert_eq!(plain(chat.message), "waves to guest12");
+                assert_eq!(asked.lock().unwrap().len(), 2);
+                assert!(
+                    asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|row| row.2 == "waves to guest12")
+                );
+                asked.lock().unwrap().clear();
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |guest| guest.permission = 0);
+                assert!(game.guest_message_command(12, "me waves to @s", None));
+                let C::DisguisedChat(chat) = packets(&second)
+                    .find(|p| matches!(p, C::DisguisedChat(_)))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                assert_eq!(plain(chat.message), "waves to @s");
+                assert_eq!(asked.lock().unwrap().len(), 2);
+                assert!(
+                    asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|row| row.2 == "waves to @s")
+                );
+            });
+        },
+    );
+}
+
+/// Two lines that each make the listener say the other would reenter the broadcast without
+/// end: each nested line waits for the running one, and a line repeating one that led to it
+/// is dropped, so the exchange ends after each was said once.
+#[test]
+#[ignore = "daily"]
+fn a_relay_answering_its_own_answer_stops_at_the_repeat() {
+    struct Relay(Asked);
+    #[mod_api::__subscriptions]
+    impl Hooks for Relay {
+        fn chat_recipient(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut ChatRecipientEvent<'_>,
+        ) -> Flow {
+            self.0.lock().unwrap().push((
+                event.sender,
+                event.sender_name.to_owned(),
+                event.message.to_owned(),
+                event.recipient,
+            ));
+            if event.recipient == 13 {
+                let answer = match event.message {
+                    "ping" => "execute run say pong",
+                    "pong" => "execute run say ping",
+                    _ => return Flow::Continue,
+                };
+                host.commands().run_command_with_output(answer);
+            }
+            Flow::Continue
+        }
+    }
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "relay",
+        Box::new(Relay(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            two_guests(game);
+            assert!(game.as_console_in_spawn_level(|game| game.run_command("say ping")));
+            let seen: Vec<_> = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|row| (row.2.clone(), row.3))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    ("ping".to_owned(), 12),
+                    ("ping".to_owned(), 13),
+                    ("pong".to_owned(), 12),
+                    ("pong".to_owned(), 13),
+                ]
+            );
+        });
+    });
+}
+
+/// `/teammsg` is chat to the team: the other member is sent a disguised chat of the world's
+/// `team_msg_command_incoming` type, the sender one of `team_msg_command_outgoing`, both
+/// bound to the team's display name; a player outside the team is sent nothing.
+#[test]
+#[ignore = "daily"]
+fn teammsg_sends_the_team_chat_types_bound_to_the_team_name() {
+    with_game(|game| {
+        let (sender, other) = two_guests(game);
+        let outsider = join_guest(game, 14);
+        lines(&sender);
+        lines(&other);
+        game.score.board.add_team("red");
+        game.score.board.add_to_team("guest12", "red");
+        game.score.board.add_to_team("guest13", "red");
+        game.guest_command(12, "teammsg hi", None);
+        game.run_guest_commands();
+        let hub = &game.lan.as_ref().unwrap().hub;
+        let (outgoing, incoming) = (
+            hub.chat_type_id("team_msg_command_outgoing")
+                .unwrap()
+                .network_id() as i32,
+            hub.chat_type_id("team_msg_command_incoming")
+                .unwrap()
+                .network_id() as i32,
+        );
+        assert_ne!(outgoing, incoming);
+        let hi = sunrise_client::lan::data::component_nbt(&Text::literal("hi").component());
+        let play::Clientbound::DisguisedChat(mine) = packets(&sender).next().unwrap() else {
+            panic!("the sender is sent chat");
+        };
+        assert_eq!(mine.chat_type.chat_type, outgoing);
+        assert_eq!(mine.message, hi);
+        let play::Clientbound::DisguisedChat(theirs) = packets(&other).next().unwrap() else {
+            panic!("the team member is sent chat");
+        };
+        assert_eq!(theirs.chat_type.chat_type, incoming);
+        assert_eq!(theirs.message, hi);
+        assert!(
+            theirs.chat_type.target.is_some(),
+            "bound to the team's name"
+        );
+        assert_eq!(theirs.chat_type.target, mine.chat_type.target);
+        assert_eq!(
+            lines(&outsider),
+            0,
+            "a player outside the team is sent nothing"
+        );
+    });
+}
+
+/// The vanilla pack is not required (`/datapack disable vanilla`) and a `pack.mcmeta` filter can
+/// hide a built-in `chat_type` file, so the registry may lack a chat type. `ChatType.bind` then
+/// throws, `Commands.performCommand` catches it and the command fails with `command.failed`:
+/// nobody is sent the chat, and nothing panics.
+#[test]
+#[ignore = "daily"]
+fn teammsg_fails_without_a_panic_when_a_chat_type_is_missing() {
+    with_game(|game| {
+        let (sender, other) = two_guests(game);
+        lines(&sender);
+        lines(&other);
+        game.score.board.add_team("red");
+        game.score.board.add_to_team("guest12", "red");
+        game.score.board.add_to_team("guest13", "red");
+        let mut sync = sunrise_client::lan::data::SyncData::empty();
+        sync.dynamic
+            .registries
+            .insert("minecraft:chat_type".to_owned(), Vec::new());
+        game.lan.as_mut().unwrap().hub.sync = Arc::new(sync);
+        game.guest_command(12, "teammsg hi", None);
+        game.run_guest_commands();
+        assert_eq!(lines(&sender), 0);
+        assert_eq!(lines(&other), 0);
     });
 }

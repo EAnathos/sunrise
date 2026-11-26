@@ -409,7 +409,7 @@ impl Game<'_> {
             // PrimedTnt.getRandomShortFuse
             r.next_int_bound(20).unwrap_or(0) + 10
         } else {
-            self.audio.play(
+            self.play_audio(
                 "minecraft:entity.tnt.primed",
                 Some([
                     f64::from(pos.x) + 0.5,
@@ -630,7 +630,7 @@ impl Game<'_> {
             let interaction =
                 self.destroy_type(sunrise_client::gamerules::vanilla::TNT_EXPLOSION_DROP_DECAY);
             self.combat.explosion_in_water = in_water;
-            self.combat.explosion_direct = Some(id);
+            self.combat.explosion_direct = Some((id, "minecraft:tnt"));
             self.set_blast_owner(owner, guest);
             let result = self.with_hive_emptying_blast(|g| {
                 g.server_explode_from(
@@ -767,10 +767,16 @@ impl Game<'_> {
         }
         self.mob_by_uuid(uuid).map(|m| (Who::Mob(m), None))
     }
-    /// `TntBlock.useItemOn`: flint and steel or a fire charge primes TNT.
+    /// `TntBlock.useItemOn`: a fire starter (`firestarter_light`: flint and steel or a fire
+    /// charge) primes TNT.
     pub(super) fn ignite_tnt(&mut self, stack: &ItemStack) -> Result<bool> {
         let item = &*stack.item;
-        if item != "minecraft:flint_and_steel" && item != "minecraft:fire_charge" {
+        let starter = matches!(item, "minecraft:flint_and_steel" | "minecraft:fire_charge");
+        if !self.stack_can_perform(
+            stack,
+            super::item_abilities::ability::FIRESTARTER_LIGHT,
+            starter,
+        ) {
             return Ok(false);
         }
         let Some(hit) = self.pick() else {
@@ -897,6 +903,11 @@ impl Game<'_> {
                     t.previous.y + (t.position.y - t.previous.y) * alpha,
                     t.previous.z + (t.position.z - t.previous.z) * alpha,
                 );
+                let [width, height, eye_height] = t
+                    .size_answer
+                    .filter(|s| s.vanilla == PrimedTnt::DIMENSIONS)
+                    .and_then(|s| s.size)
+                    .unwrap_or(PrimedTnt::DIMENSIONS);
                 let entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: t.id,
@@ -904,6 +915,10 @@ impl Game<'_> {
                         age: t.ticks as f32 + partial,
                         yaw: t.rotation[0],
                         pitch: t.rotation[1],
+                        position: at.to_array(),
+                        size: [width, height],
+                        eye_height,
+                        distance_to_camera_sq: (at - camera).length_squared(),
                         living: None,
                         tnt_fuse: Some(fuse),
                         orb_value: None,
@@ -1064,6 +1079,7 @@ pub(super) fn tnt_general_seat(tnt: Vec3) -> Vec3 {
 #[cfg(test)]
 pub(in crate::game) mod tests {
     use super::*;
+    use crate::game::game_tests::tests::on_big_stack;
 
     #[test]
     fn saved_block_state_follows_the_model_instead_of_raw_input() {
@@ -2467,19 +2483,6 @@ pub(in crate::game) mod tests {
             }
             write_silence_output("bottles", &rows);
         });
-    }
-
-    /// Runs `test` on a thread with an 8 MiB stack. A Game's explosion and potion-impact paths
-    /// need more than the 2 MiB test thread in a Windows debug build, where those tests
-    /// overflowed it (4 MiB is enough).
-    fn on_big_stack(test: impl FnOnce() + Send + 'static) {
-        let thread = std::thread::Builder::new()
-            .stack_size(8 << 20)
-            .spawn(test)
-            .unwrap();
-        if let Err(panic) = thread.join() {
-            std::panic::resume_unwind(panic);
-        }
     }
 
     fn source_silence_game(

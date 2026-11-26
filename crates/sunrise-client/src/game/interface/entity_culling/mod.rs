@@ -18,12 +18,10 @@ impl Game<'_> {
     pub(super) fn prepare_entity_culling(&mut self) {
         // The mods' render hooks: whether any listens this frame, and no entity canceled yet.
         super::native_mob_draw::begin_entity_frame();
+        self.extract_local_player_vehicle();
         // Spans tell the pack's passes which entities are hidden; without them, nothing changes.
         self.occlusion.shadow_casters = match (&self.renderer, &self.client.pack_ids) {
             (Some(r), Some(_)) => r.pack_shadow_casters(),
-            // A native pack's shadow pass has no spans to hide entities with: it only needs
-            // the first-person model.
-            (Some(r), None) => (false, r.native_shadow()),
             _ => (false, false),
         };
     }

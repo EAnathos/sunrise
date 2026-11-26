@@ -278,6 +278,15 @@ impl Poses {
     pub fn pose_of(&self, name: &str) -> Option<[f32; 9]> {
         self.pose_by_key(key(name)).copied()
     }
+    /// Overwrites the pose of the part keyed `key`; false when the model has no such part.
+    pub(super) fn set_pose_by_key(&mut self, key: u64, pose: [f32; 9]) -> bool {
+        let Some(entry) = self.map.get_mut(&key) else {
+            return false;
+        };
+        entry.pose = pose;
+        self.changed();
+        true
+    }
     pub(super) fn pose_by_key(&self, key: u64) -> Option<&[f32; 9]> {
         self.map.get(&key).map(|entry| &entry.pose)
     }
@@ -303,7 +312,10 @@ impl Poses {
     }
     /// `skips` by the part's name.
     pub fn skips_named(&self, name: &str) -> bool {
-        !self.skipped.is_empty() && self.skipped.contains(&key(name))
+        !self.skipped.is_empty() && self.skips_key(key(name))
+    }
+    pub(super) fn skips_key(&self, key: u64) -> bool {
+        self.skipped.contains(&key)
     }
     pub fn has(&self, name: &str) -> bool {
         self.map.contains_key(&key(name))
@@ -336,11 +348,10 @@ impl Poses {
     }
     /// Base visibility for animation, without the draw-local overlay.
     pub fn is_hidden_named(&self, name: &str) -> bool {
-        self.base_hidden_count != 0
-            && self
-                .map
-                .get(&key(name))
-                .is_some_and(|entry| entry.base_hidden)
+        self.base_hidden_count != 0 && self.is_hidden_key(key(name))
+    }
+    pub(super) fn is_hidden_key(&self, key: u64) -> bool {
+        self.base_hidden_count != 0 && self.map.get(&key).is_some_and(|entry| entry.base_hidden)
     }
     /// Refill pooled visibility storage before calling Pre, so edits never grow it.
     pub(super) fn prepare_frame_visibility(&mut self, layout: Arc<BakedFrameModel>) {
@@ -416,8 +427,7 @@ impl Poses {
         self.base_hidden_count != 0 || self.frame_visibility_active()
     }
     pub(super) fn is_hidden_at(&self, index: usize, key: u64) -> bool {
-        (self.base_hidden_count != 0 && self.map.get(&key).is_some_and(|entry| entry.base_hidden))
-            || self.frame_visibility_active() && self.frame_hidden[index]
+        self.is_hidden_key(key) || self.frame_visibility_active() && self.frame_hidden[index]
     }
     fn frame_visibility_active(&self) -> bool {
         self.apply_frame_visibility && self.has_frame_edits
@@ -473,6 +483,9 @@ pub struct State<'a> {
     pub partial: f32,
     /// Optional frame-local observer; absent without subscribers.
     pub observer: Option<Observation<'a>>,
+    /// The resources the frame draws from, which answer its tag reads (a piglin's
+    /// `#piglin_loved`); absent for tools, probes and tests, which then read no tag.
+    pub data: Option<&'a dyn super::render::RenderDataSource>,
 }
 
 impl State<'static> {
@@ -485,6 +498,17 @@ impl State<'static> {
         State {
             observer: observer.map(|observer| Observation { source, observer }),
             ..self
+        }
+    }
+    /// [`Self::observed`] by `data`'s observer, with `data` answering the frame's tag reads.
+    pub fn drawn_from<'a>(
+        self,
+        source: &'a Mob,
+        data: &'a dyn super::render::RenderDataSource,
+    ) -> State<'a> {
+        State {
+            data: Some(data),
+            ..self.observed(source, data.humanoid_setup())
         }
     }
 }
@@ -537,6 +561,7 @@ pub fn state(m: &Mob, alpha: f32) -> State<'static> {
         baby: m.is_baby(),
         partial: alpha,
         observer: None,
+        data: None,
     }
 }
 fn head(p: &mut Poses, s: &State) {
@@ -1538,6 +1563,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let mut poses = Poses {
             map: [
@@ -1593,6 +1619,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let make = || Poses {
             map: [
@@ -1640,6 +1667,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let make = || Poses {
             map: ["head", "right_arm", "left_arm", "right_leg", "left_leg"]
@@ -1745,6 +1773,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let mut p = Poses {
             map: ["head", "right_arm", "left_arm"]
@@ -1797,6 +1826,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let make = || Poses {
             map: ["head", "right_arm", "left_arm"]
@@ -1862,6 +1892,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         let make = || Poses {
             map: ["head", "right_arm", "left_arm", "right_leg", "left_leg"]
@@ -1908,6 +1939,7 @@ mod flight_pose_tests {
             baby: false,
             partial: 0.0,
             observer: None,
+            data: None,
         };
         for (anim, pose, expected) in [
             (Anim::Zombie, ArmPose::ThrowTrident, -PI),
@@ -2103,6 +2135,7 @@ mod flight_pose_tests {
                 baby: false,
                 partial: 0.0,
                 observer: None,
+                data: None,
             };
             setup(&m, &state, &mut p, &HashMap::new());
             for arm in ["right_arm", "left_arm"] {

@@ -15,7 +15,10 @@ impl BlockEntityTickSlot for Throttle {
                 state.cooldown -= 1;
                 self.skipped += 1;
                 if self.skipped % 1000 == 1 {
-                    fnr_loop::note(&format!("throttle skips #{}: cooldown {cooldown}", self.skipped));
+                    fnr_loop::note(&format!(
+                        "throttle skips #{}: cooldown {cooldown}",
+                        self.skipped
+                    ));
                 }
                 LoopFlow::Skip
             }
