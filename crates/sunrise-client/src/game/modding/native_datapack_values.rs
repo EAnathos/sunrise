@@ -910,41 +910,37 @@ impl<'g> Game<'g> {
         })
     }
 
-    /// `EntityGetter.isUnobstructed(null, Shapes.block().move(pos))`: checks every live
-    /// non-spectator player (including LAN guests and dedicated-server players) and every
-    /// `blocksBuilding` entity in `level` (active or parked). Mobs come from the level's entity
-    /// lookup by the cell's box, as `EntityGetter.getEntities(source, shape.bounds())` does,
-    /// not from a walk over every mob.
+    /// `EntityGetter.isUnobstructed(null, Shapes.block().move(pos))`: the unit cell at
+    /// `position` through [`Self::is_shape_unobstructed`].
     fn is_datapack_block_unobstructed(
         &self,
         level: LevelRef,
         world: &World,
         position: [i32; 3],
     ) -> Result<bool, PlacementQueryError> {
-        let cell = Aabb::new(
-            Vec3::new(
-                f64::from(position[0]),
-                f64::from(position[1]),
-                f64::from(position[2]),
-            ),
-            Vec3::new(
-                f64::from(position[0]) + 1.0,
-                f64::from(position[1]) + 1.0,
-                f64::from(position[2]) + 1.0,
-            ),
-        );
-        let mut cell_shape: Option<sunrise_core::geometry::VoxelShape> = None;
+        let cell = sunrise_core::geometry::VoxelShape::block().moved(Vec3::new(
+            f64::from(position[0]),
+            f64::from(position[1]),
+            f64::from(position[2]),
+        ));
+        self.is_shape_unobstructed(level, world, &cell)
+    }
+
+    /// `EntityGetter.isUnobstructed(null, shape)` for a world-space `shape`: checks every live
+    /// non-spectator player (including LAN guests and dedicated-server players) and every
+    /// `blocksBuilding` entity in `level` (active or parked). Mobs come from the level's entity
+    /// lookup by the shape's bounds, as `EntityGetter.getEntities(source, shape.bounds())` does,
+    /// not from a walk over every mob. An empty shape is unobstructed.
+    pub(super) fn is_shape_unobstructed(
+        &self,
+        level: LevelRef,
+        world: &World,
+        shape: &sunrise_core::geometry::VoxelShape,
+    ) -> Result<bool, PlacementQueryError> {
+        let Some(cell) = shape.bounds() else {
+            return Ok(true);
+        };
         let mut obstructs = |blocker: Aabb| {
-            if !blocker.intersects(cell) {
-                return false;
-            }
-            let shape = cell_shape.get_or_insert_with(|| {
-                sunrise_core::geometry::VoxelShape::block().moved(Vec3::new(
-                    f64::from(position[0]),
-                    f64::from(position[1]),
-                    f64::from(position[2]),
-                ))
-            });
             sunrise_client::mobs::spawn_selection::blocks_spawn_shape(shape, cell, blocker)
         };
 

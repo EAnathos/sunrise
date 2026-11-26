@@ -138,6 +138,26 @@ impl Game<'_> {
         outline_boxes(outline, base)
     }
 
+    /// `LevelReader.isUnobstructed(state, pos, CollisionContext.empty())` in a server level:
+    /// whether no `blocksBuilding` entity is in the supplied state's collision shape at `pos`.
+    pub(super) fn level_is_unobstructed(
+        &self,
+        level: mod_api::LevelRef,
+        pos: [i32; 3],
+        state: BlockStateId,
+    ) -> Result<bool, mod_api::LevelReadError> {
+        let world = self.native_level_world_result(level)?;
+        let shape = collision_shape(self.collision, world, state, pos).moved(
+            sunrise_core::geometry::Vec3::new(
+                f64::from(pos[0]),
+                f64::from(pos[1]),
+                f64::from(pos[2]),
+            ),
+        );
+        self.is_shape_unobstructed(level, world, &shape)
+            .map_err(|_| mod_api::LevelReadError::Unavailable)
+    }
+
     pub(super) fn visit_state_shape(
         &self,
         world: &World,
@@ -282,6 +302,58 @@ mod tests {
                 }
             }
             assert_eq!(game.world.block(pos[0], pos[1], pos[2]), before);
+        });
+    }
+
+    /// `LevelReader.isUnobstructed(state, pos, CollisionContext.empty())`: a standing armor stand
+    /// blocks a full block, does not block a slab whose top is below the stand's feet, a marker
+    /// stand blocks nothing, and a state with no collision shape is never obstructed.
+    #[test]
+    #[ignore = "daily"]
+    fn is_unobstructed_tests_the_supplied_states_shape_against_building_entities() {
+        use sunrise_core::geometry::Vec3;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let level = game.level("minecraft:overworld").unwrap();
+            let pos = [0, 64, 0];
+            let state = |name: &str| {
+                let id = game.pack.assets.registry.default_state(name).unwrap();
+                id.try_into_api().unwrap()
+            };
+            let (stone, slab, air) = (
+                state("minecraft:stone"),
+                state("minecraft:stone_slab"),
+                state("minecraft:air"),
+            );
+            for state in [stone, slab, air] {
+                assert_eq!(level.is_unobstructed(game, pos, state), Ok(true));
+            }
+            // Feet at y 64.6: above the slab's top (64.5), inside the full block.
+            game.armor_stands
+                .push(sunrise_client::entities::ArmorStand::new(
+                    9101,
+                    Vec3::new(0.5, 64.6, 0.5),
+                    0.0,
+                ));
+            assert_eq!(level.is_unobstructed(game, pos, stone), Ok(false));
+            assert_eq!(level.is_unobstructed(game, pos, slab), Ok(true));
+            assert_eq!(level.is_unobstructed(game, pos, air), Ok(true));
+            assert_eq!(level.is_unobstructed(game, [4, 64, 0], stone), Ok(true));
+            // Feet at y 64.4: inside the slab's shape too.
+            game.armor_stands.clear();
+            game.armor_stands
+                .push(sunrise_client::entities::ArmorStand::new(
+                    9102,
+                    Vec3::new(0.5, 64.4, 0.5),
+                    0.0,
+                ));
+            assert_eq!(level.is_unobstructed(game, pos, slab), Ok(false));
+            // `Entity.blocksBuilding` is false for a marker armor stand.
+            game.armor_stands.clear();
+            let mut marker =
+                sunrise_client::entities::ArmorStand::new(9103, Vec3::new(0.5, 64.4, 0.5), 0.0);
+            marker.marker = true;
+            game.armor_stands.push(marker);
+            assert_eq!(level.is_unobstructed(game, pos, stone), Ok(true));
         });
     }
 }
