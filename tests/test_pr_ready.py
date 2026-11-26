@@ -1,8 +1,6 @@
 import argparse
 import contextlib
 import io
-import datetime
-import io
 import json
 import os
 from pathlib import Path
@@ -682,19 +680,21 @@ class PrReadyTests(unittest.TestCase):
                                   {"sunrise-world"}, {})
             self.assertIn("--changed-files", steps[-1].command)
 
-    def test_ci_s_rust_follows_the_six_week_train(self):
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2025, 2, 20)), 85)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2025, 6, 26)), 88)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2026, 10, 31)), 99)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2026, 11, 12)), 100)
+    def test_rust_warning_uses_the_exact_pin_in_this_checkout(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pr_ready, "ROOT", Path(directory)):
+            pin = pr_ready.ROOT / "tools/ci/rust-version"
+            pin.parent.mkdir(parents=True)
+            pin.write_text("1.101.10\n", encoding="utf-8")
+            warning = pr_ready.old_rust((1, 101, 9))
+            self.assertIn("1.101.9 is older than CI's pin (1.101.10)", warning)
+            self.assertIn("`rustup run 1.101.10 python3 tools/pr_ready.py`", warning)
+            self.assertIn("1.99.0 is older than CI's pin (1.101.10)", pr_ready.old_rust((1, 99, 0)))
+            for version in (None, (1, 101, 10), (1, 101, 11), (2, 0, 0)):
+                with self.subTest(version=version):
+                    self.assertIsNone(pr_ready.old_rust(version))
 
     def test_an_older_rust_warns_without_failing(self):
-        today = datetime.date(2026, 10, 31)
-        self.assertIsNone(pr_ready.old_rust((1, 99, 1), today))
-        self.assertIsNone(pr_ready.old_rust(None, today))
-        warning = pr_ready.old_rust((1, 97, 0), today)
-        self.assertIn("1.97.0 is older than CI's stable (1.99)", warning)
-        self.assertIn("`rustup update`", warning)
+        warning = "older than CI's pin"
         steps = pr_ready.plan(args(quick=True), "origin/main", {"crates/sunrise-core/src/jmath.rs"}, PACKAGES, LIBRARIES,
                               DEPENDENCIES)
         by_name = {step.name: step for step in steps}
