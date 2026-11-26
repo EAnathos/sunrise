@@ -1,7 +1,7 @@
 use super::*;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
-const BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
+pub(crate) const BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
 const SURFACE_STUB: &str = r#"{"hash":"ab"}"#;
 
 /// A release folder `sdk-<BUILD>` under a base folder, signed with a fresh key: the base and the
@@ -10,7 +10,10 @@ fn release(nightly: Option<&str>) -> (tempfile::TempDir, PublicKey) {
     release_with_surface(nightly, SURFACE_STUB)
 }
 
-fn release_with_surface(nightly: Option<&str>, surface: &str) -> (tempfile::TempDir, PublicKey) {
+pub(crate) fn release_with_surface(
+    nightly: Option<&str>,
+    surface: &str,
+) -> (tempfile::TempDir, PublicKey) {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
     let key: PublicKey = pair.public_key().as_ref().try_into().unwrap();

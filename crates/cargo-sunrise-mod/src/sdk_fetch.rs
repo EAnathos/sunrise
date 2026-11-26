@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use sunrise_mod_package::{
     Manifest, build_data,
     index::native,
@@ -119,7 +118,7 @@ pub(crate) struct PinnedSdk {
     pub(crate) dir: PathBuf,
     pub(crate) index: Index,
     /// Parsed from the bytes the index verified. An unreadable schema can still be repinned.
-    pub(crate) surface: Result<Rc<Surface>, SurfaceError>,
+    pub(crate) surface: Result<Surface, SurfaceError>,
 }
 
 impl PinnedSdk {
@@ -133,18 +132,25 @@ impl PinnedSdk {
     }
 }
 
-struct VerifiedSdk {
+pub(crate) struct VerifiedSdk {
     index: Index,
     surface_bytes: Vec<u8>,
 }
 
 impl VerifiedSdk {
+    /// Parse only for consumers of the full surface. Reading it is separate from verifying it:
+    /// an SDK can be authentic even when this tool does not read its schema.
+    pub(crate) fn into_parsed(self) -> (Index, Result<Surface, SurfaceError>) {
+        (self.index, Surface::read(&self.surface_bytes))
+    }
+
     fn pinned(self, dir: PathBuf) -> PinnedSdk {
+        let (index, surface) = self.into_parsed();
         PinnedSdk {
-            name: name(&self.index),
+            name: name(&index),
             dir,
-            index: self.index,
-            surface: Surface::read(&self.surface_bytes).map(Rc::new),
+            index,
+            surface,
         }
     }
 }
@@ -458,7 +464,7 @@ pub(crate) fn fetch_index(
     fetch_verified(base, keys, build, dir, api).map(|sdk| sdk.index)
 }
 
-fn fetch_verified(
+pub(crate) fn fetch_verified(
     base: &Base,
     keys: &[PublicKey],
     build: &str,
@@ -815,4 +821,4 @@ pub(crate) fn release_data(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

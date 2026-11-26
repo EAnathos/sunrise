@@ -14,7 +14,6 @@ use mod_surface::{Surface, leaf};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
-use std::rc::Rc;
 use sunrise_mod_package::{Manifest, Package, manifest::MAX_USES};
 use sunrise_native_build::check::{self, Builds, Judged, Unlisted, Verdict};
 use sunrise_native_build::game_uses;
@@ -205,11 +204,7 @@ pub(crate) fn sdk(args: &[String]) -> Result<(), String> {
     println!("{} to {}", old.name, new.name);
     print!(
         "{}",
-        diff_text(
-            surface_of(&old)?.as_ref(),
-            surface_of(&new)?.as_ref(),
-            &chain.notes
-        )
+        diff_text(surface_of(&old)?, surface_of(&new)?, &chain.notes)
     );
     if let Some(line) = chain.stopped_line() {
         println!("{line}");
@@ -302,7 +297,7 @@ fn folder_subject(entry: ChildEntry, root: &Path) -> Result<Subject, String> {
         });
     }
     let sdk = fetch_pinned(root, &native.sunrise)?;
-    match uses_table::scan(entry, root, &parsed, surface_of(&sdk)?.as_ref())? {
+    match uses_table::scan(entry, root, &parsed, surface_of(&sdk)?)? {
         Scanned::Uses(uses) => Ok(Subject::Table {
             name: name.clone(),
             table: uses_table::table(&uses, &parsed, &sdk)?,
@@ -408,7 +403,7 @@ fn fit_lines(entry: ChildEntry, package: Option<&Path>, builds: &[&str]) -> Resu
                 mixins_rev: &target.index.mixins.rev,
             },
             || Ok(&mut target_table),
-            &mut || Ok(Rc::clone(target_surface)),
+            &mut || Ok(target_surface),
             &mut || build_data(&manifest, &target),
             Some(&mut || {
                 made_for_surface
@@ -1127,7 +1122,7 @@ mod tests {
         index.surface.notes = notes;
         PinnedSdk {
             name: format!("name-{}", &commit[..1]),
-            surface: Ok(Rc::new(surface)),
+            surface: Ok(surface),
             dir,
             index,
         }

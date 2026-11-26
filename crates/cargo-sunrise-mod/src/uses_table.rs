@@ -7,13 +7,12 @@ use mod_surface::uses::{Built, ManifestFacts, Origin, Uses, UsesTable, uses_cont
 use mod_surface::{ReadError as SurfaceError, Surface, leaf};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::Rc;
 use sunrise_mod_package::Manifest;
 use sunrise_native_build::game_uses;
 
 /// The surface export a fetched SDK holds. A schema this tool does not read names the two ways
 /// out: a build this tool reads, or the tool that SDK's release ships.
-pub(crate) fn surface_of(sdk: &PinnedSdk) -> Result<&Rc<Surface>, String> {
+pub(crate) fn surface_of(sdk: &PinnedSdk) -> Result<&Surface, String> {
     sdk.surface.as_ref().map_err(|e| match e {
         SurfaceError::Schema(_) => format!(
             "{}: {e}. Pin the mod to a build this tool reads with `cargo sunrise-mod pin <build>`, or use the tool in sdk-{}",
