@@ -5916,7 +5916,7 @@ void main() {
 
     /// Retained GPU `MeshRef` with a compact 8-byte vertex format (`Uint8x4` + `Unorm8x4`) and
     /// `Uint16` index buffer draws identically across two frames without re-uploading, and
-    /// returns `MeshError::Stale` after `release` (#1159).
+    /// returns `HandleError::Stale` after `release` (#1159).
     #[test]
     #[ignore = "daily"]
     fn retained_compact_8byte_mesh_draws_two_frames_and_release_returns_stale() {
@@ -6057,7 +6057,9 @@ void main() {
                     &mesh_draw,
                 )
                 .unwrap_err(),
-            mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)
+            mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Handle(
+                mod_api::HandleError::Stale
+            ))
         );
     }
 
@@ -6708,7 +6710,9 @@ void main() {
         uniforms.release(None, ubo).unwrap();
         assert_eq!(
             uniforms.resolve(None, ubo, 16).unwrap_err(),
-            mod_api::PipelineDrawError::Buffer(mod_api::BufferError::Stale)
+            mod_api::PipelineDrawError::Buffer(mod_api::BufferError::Handle(
+                mod_api::HandleError::Stale
+            ))
         );
     }
 
@@ -7050,7 +7054,9 @@ void main() {
             meshes
                 .resolve_indirect(None, mesh, set.vertex_bindings(0).unwrap())
                 .unwrap_err(),
-            mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)
+            mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Handle(
+                mod_api::HandleError::Stale
+            ))
         );
     }
 

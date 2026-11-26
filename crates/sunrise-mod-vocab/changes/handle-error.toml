@@ -1,0 +1,13 @@
+ids = [
+    "type:HandleError",
+    "type:HandleError.Stale",
+    "type:HandleError.NotOwned",
+    "type:MeshError.Stale",
+    "type:MeshError.NotOwned",
+    "type:MeshError.Handle",
+    "type:BufferError.Stale",
+    "type:BufferError.NotOwned",
+    "type:BufferError.Handle",
+]
+why = """Retained mesh, uniform buffer and storage buffer handles resolve through one owner and generation table, and now refuse through one error (#6001). MeshError and BufferError keep Unavailable and their own domain variants, lose their own Stale and NotOwned, and gain Handle(HandleError) with HandleError { Stale, NotOwned }. RenderTargetRef is not part of this."""
+migrate = """Match MeshError::Handle(HandleError::Stale) where you matched MeshError::Stale or BufferError::Stale, and Handle(HandleError::NotOwned) where you matched NotOwned. A match on HandleError needs a wildcard arm: it is non-exhaustive."""

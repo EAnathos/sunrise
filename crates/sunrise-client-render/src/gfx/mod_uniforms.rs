@@ -6,6 +6,7 @@
 //! owner-checked, and retired on mod disable, world close, resource reload, or explicit
 //! [`mod_api::UniformBufferRef::release`].
 
+use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
 use mod_api::{BufferError, Identifier, PipelineDrawError, UniformBufferRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +21,6 @@ const FIRST_CUSTOM_VIEW_ID: u64 = 16;
 pub const DYNAMIC_VIEW_ID_BIT: u64 = 1 << 63;
 
 struct ModUniformBuffer {
-    generation: u64,
-    owner: Option<&'static str>,
     buffer: wgpu::Buffer,
     byte_len: u64,
 }
@@ -34,8 +33,7 @@ struct CachedStandaloneTexture {
 /// Generational store of retained GPU [`UniformBufferRef`] buffers and cached mod pipeline
 /// textures owned by `Renderer`.
 pub struct ModUniformBuffers {
-    next_generation: u64,
-    slots: Vec<Option<ModUniformBuffer>>,
+    buffers: HandleTable<ModUniformBuffer>,
     next_view_id: u64,
     standalone_textures: BTreeMap<Identifier, Option<CachedStandaloneTexture>>,
 }
@@ -43,8 +41,7 @@ pub struct ModUniformBuffers {
 impl Default for ModUniformBuffers {
     fn default() -> Self {
         Self {
-            next_generation: 0,
-            slots: Vec::new(),
+            buffers: HandleTable::default(),
             next_view_id: FIRST_CUSTOM_VIEW_ID,
             standalone_textures: BTreeMap::new(),
         }
@@ -81,30 +78,12 @@ impl ModUniformBuffers {
             mapped_at_creation: false,
         });
         queue.write_buffer(&buffer, 0, bytes);
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
+        let (generation, slot) = self
+            .buffers
+            .insert(owner, ModUniformBuffer { buffer, byte_len })
             .expect("retained uniform buffer generation exhausted");
-        let generation = self.next_generation;
-        let entry = ModUniformBuffer {
-            generation,
-            owner,
-            buffer,
-            byte_len,
-        };
-        let slot = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.slots.len());
-        if slot == self.slots.len() {
-            self.slots.push(Some(entry));
-        } else {
-            self.slots[slot] = Some(entry);
-        }
         Ok(mod_api::__private::built::uniform_buffer_ref(
-            generation,
-            slot as u32,
+            generation, slot,
         ))
     }
 
@@ -133,35 +112,29 @@ impl ModUniformBuffers {
         Ok(())
     }
 
-    /// Free `handle`'s GPU buffer and retire it (`BufferError::Stale` thereafter).
+    /// Free `handle`'s GPU buffer and retire it (`HandleError::Stale` thereafter).
     pub fn release(
         &mut self,
         owner: Option<&'static str>,
         handle: UniformBufferRef,
     ) -> Result<(), BufferError> {
-        self.get_owned(owner, handle)?;
-        let slot = handle.fields().slot as usize;
-        self.slots[slot] = None;
+        let fields = handle.fields();
+        self.buffers
+            .remove(owner, fields.generation, fields.slot)
+            .map_err(BufferError::Handle)?;
         Ok(())
     }
 
     /// Retire all retained uniform buffers and clear cached standalone textures (called on
     /// world close and resource reload).
     pub fn clear(&mut self) {
-        self.slots.clear();
+        self.buffers.clear();
         self.standalone_textures.clear();
     }
 
     /// Retire all retained uniform buffers owned by any mod in `disabled`.
     pub fn retire_disabled(&mut self, disabled: &BTreeSet<String>) {
-        for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .is_some_and(|buf| buf.owner.is_some_and(|id| disabled.contains(id)))
-            {
-                *slot = None;
-            }
-        }
+        self.buffers.retire_owned_by(disabled);
     }
 
     /// Resolve a retained [`UniformBufferRef`] for a draw call, validating ownership, liveness,
@@ -178,7 +151,7 @@ impl ModUniformBuffers {
         if buf.byte_len < u64::from(min_size) {
             return Err(PipelineDrawError::InvalidBinding);
         }
-        Ok((buf.generation, buf.buffer.clone(), buf.byte_len))
+        Ok((handle.fields().generation, buf.buffer.clone(), buf.byte_len))
     }
 
     /// Resolve or lazily decode+upload a standalone PNG texture asset (`id`), using `read_png`
@@ -237,16 +210,9 @@ impl ModUniformBuffers {
         handle: UniformBufferRef,
     ) -> Result<&ModUniformBuffer, BufferError> {
         let fields = handle.fields();
-        let Some(Some(buf)) = self.slots.get(fields.slot as usize) else {
-            return Err(BufferError::Stale);
-        };
-        if buf.generation != fields.generation {
-            return Err(BufferError::Stale);
-        }
-        if buf.owner != owner {
-            return Err(BufferError::NotOwned);
-        }
-        Ok(buf)
+        self.buffers
+            .get(owner, fields.generation, fields.slot)
+            .map_err(BufferError::Handle)
     }
 }
 
@@ -377,5 +343,33 @@ impl super::mod_gpu::ModGpuResources {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve_standalone_texture(&self.device, &self.queue, id, read_png)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::HandleError;
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_stale_or_foreign_uniform_handle_gives_the_nested_handle_error() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let mut buffers = ModUniformBuffers::default();
+        let handle = buffers
+            .create_uniform_buffer(&device, &queue, Some("owner"), &[0; 16])
+            .unwrap();
+        assert_eq!(
+            buffers.write(&queue, Some("other"), handle, 0, &[0; 4]),
+            Err(BufferError::Handle(HandleError::NotOwned))
+        );
+        buffers.release(Some("owner"), handle).unwrap();
+        assert_eq!(
+            buffers.release(Some("owner"), handle),
+            Err(BufferError::Handle(HandleError::Stale))
+        );
     }
 }

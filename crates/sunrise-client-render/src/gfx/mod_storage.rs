@@ -8,13 +8,14 @@
 //! are. A buffer survives a resource reload and a world close: it is freed by an explicit release
 //! or when its mod unloads.
 
+use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
-use mod_api::{BufferError, StorageBufferDescriptor, StorageBufferRef, StorageBufferSlice};
+use mod_api::{
+    BufferError, HandleError, StorageBufferDescriptor, StorageBufferRef, StorageBufferSlice,
+};
 use std::collections::BTreeSet;
 
 struct ModStorageBuffer {
-    generation: u64,
-    owner: Option<&'static str>,
     buffer: wgpu::Buffer,
     byte_len: u64,
 }
@@ -38,8 +39,7 @@ pub struct ResolvedStorageRange {
 /// Generational store of retained GPU [`StorageBufferRef`] buffers owned by `Renderer`.
 #[derive(Default)]
 pub struct ModStorageBuffers {
-    next_generation: u64,
-    slots: Vec<Option<ModStorageBuffer>>,
+    buffers: HandleTable<ModStorageBuffer>,
     pending: Vec<PendingWrite>,
     /// Generations freed since the pipelines last dropped their cached bind groups.
     released: Vec<u64>,
@@ -63,10 +63,6 @@ impl ModStorageBuffers {
         if desc.size > device.limits().max_buffer_size {
             return Err(BufferError::ExceedsDeviceLimit);
         }
-        let generation = self
-            .next_generation
-            .checked_add(1)
-            .ok_or(BufferError::Unavailable)?;
         let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         if desc.indirect {
             usage |= wgpu::BufferUsages::INDIRECT;
@@ -89,26 +85,18 @@ impl ModStorageBuffers {
             log::warn!("Sunrise: the device has no memory for a mod storage buffer: {error}");
             return Err(BufferError::ExceedsDeviceLimit);
         }
-        self.next_generation = generation;
-        let entry = ModStorageBuffer {
-            generation,
-            owner,
-            buffer,
-            byte_len: desc.size,
-        };
-        let slot = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.slots.len());
-        if slot == self.slots.len() {
-            self.slots.push(Some(entry));
-        } else {
-            self.slots[slot] = Some(entry);
-        }
+        let (generation, slot) = self
+            .buffers
+            .insert(
+                owner,
+                ModStorageBuffer {
+                    buffer,
+                    byte_len: desc.size,
+                },
+            )
+            .ok_or(BufferError::Unavailable)?;
         Ok(mod_api::__private::built::storage_buffer_ref(
-            generation,
-            slot as u32,
+            generation, slot,
         ))
     }
 
@@ -151,9 +139,7 @@ impl ModStorageBuffers {
         }
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         for write in self.pending.drain(..) {
-            if let Some(Some(buf)) = self.slots.get(write.slot)
-                && buf.generation == write.generation
-            {
+            if let Some(buf) = self.buffers.live(write.slot, write.generation) {
                 queue.write_buffer(&buf.buffer, write.offset, &write.data);
             }
         }
@@ -171,31 +157,27 @@ impl ModStorageBuffers {
         self.get_owned(owner, handle).map(|buf| buf.byte_len)
     }
 
-    /// Free `handle`'s buffer and retire it (`BufferError::Stale` thereafter), dropping its
+    /// Free `handle`'s buffer and retire it (`HandleError::Stale` thereafter), dropping its
     /// queued writes. A draw already recorded keeps the buffer alive until the frame is done.
     pub fn release(
         &mut self,
         owner: Option<&'static str>,
         handle: StorageBufferRef,
     ) -> Result<(), BufferError> {
-        let generation = self.get_owned(owner, handle)?.generation;
-        self.slots[handle.fields().slot as usize] = None;
-        self.pending.retain(|w| w.generation != generation);
-        self.released.push(generation);
+        let fields = handle.fields();
+        self.buffers
+            .remove(owner, fields.generation, fields.slot)
+            .map_err(BufferError::Handle)?;
+        self.pending.retain(|w| w.generation != fields.generation);
+        self.released.push(fields.generation);
         Ok(())
     }
 
     /// Release every buffer owned by a mod in `unloaded`.
     pub fn retire_unloaded(&mut self, unloaded: &BTreeSet<String>) {
-        for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .is_some_and(|buf| buf.owner.is_some_and(|id| unloaded.contains(id)))
-                && let Some(buf) = slot.take()
-            {
-                self.pending.retain(|w| w.generation != buf.generation);
-                self.released.push(buf.generation);
-            }
+        for generation in self.buffers.retire_owned_by(unloaded) {
+            self.pending.retain(|w| w.generation != generation);
+            self.released.push(generation);
         }
     }
 
@@ -238,7 +220,7 @@ impl ModStorageBuffers {
             return Err(BufferError::OutOfRange);
         }
         Ok(ResolvedStorageRange {
-            id: buf.generation,
+            id: slice.buffer.fields().generation,
             buffer: buf.buffer.clone(),
             offset: slice.offset,
             length: slice.length,
@@ -261,16 +243,9 @@ impl ModStorageBuffers {
         handle: StorageBufferRef,
     ) -> Result<&ModStorageBuffer, BufferError> {
         let fields = handle.fields();
-        let Some(Some(buf)) = self.slots.get(fields.slot as usize) else {
-            return Err(BufferError::Stale);
-        };
-        if buf.generation != fields.generation {
-            return Err(BufferError::Stale);
-        }
-        if buf.owner != owner {
-            return Err(BufferError::NotOwned);
-        }
-        Ok(buf)
+        self.buffers
+            .get(owner, fields.generation, fields.slot)
+            .map_err(BufferError::Handle)
     }
 }
 
@@ -433,7 +408,7 @@ mod tests {
         );
         assert_eq!(
             store.write_range(Some("other"), handle, 0, &[0; 4]),
-            Err(BufferError::NotOwned)
+            Err(BufferError::Handle(HandleError::NotOwned))
         );
         store.write_range(None, handle, 0, &[1; 8]).unwrap();
         store.write_range(None, handle, 4, &[2; 8]).unwrap();
@@ -483,11 +458,17 @@ mod tests {
         store.release(None, handle).unwrap();
         assert!(store.pending.is_empty());
         assert_eq!(store.take_released(), vec![1]);
-        assert_eq!(store.size(None, handle), Err(BufferError::Stale));
+        assert_eq!(
+            store.size(None, handle),
+            Err(BufferError::Handle(HandleError::Stale))
+        );
         assert_eq!(
             store.write_range(None, handle, 0, &[0; 4]),
-            Err(BufferError::Stale)
+            Err(BufferError::Handle(HandleError::Stale))
         );
-        assert_eq!(store.release(None, handle), Err(BufferError::Stale));
+        assert_eq!(
+            store.release(None, handle),
+            Err(BufferError::Handle(HandleError::Stale))
+        );
     }
 }

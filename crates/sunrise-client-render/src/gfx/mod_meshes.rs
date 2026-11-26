@@ -6,6 +6,7 @@
 //! Handles are generational, owner-checked, and retired on mod disable, world close, resource
 //! reload, or explicit [`mod_api::MeshRef::release`].
 
+use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
 use mod_api::{
     DrawRange, IndexFormat, MAX_VERTEX_BINDINGS, MeshDescriptor, MeshDraw, MeshError, MeshRef,
@@ -30,8 +31,6 @@ pub struct ModMeshIndexBuffer {
 }
 
 struct ModMesh {
-    generation: u64,
-    owner: Option<&'static str>,
     vertex_buffers: Vec<ModMeshBuffer>,
     index_buffer: Option<ModMeshIndexBuffer>,
 }
@@ -48,8 +47,7 @@ pub struct ResolvedMeshDraw {
 /// Generational store of retained GPU [`MeshRef`] buffers owned by `Renderer`.
 #[derive(Default)]
 pub struct ModMeshes {
-    next_generation: u64,
-    slots: Vec<Option<ModMesh>>,
+    meshes: HandleTable<ModMesh>,
 }
 
 impl ModMeshes {
@@ -62,28 +60,15 @@ impl ModMeshes {
         desc: &MeshDescriptor<'_>,
     ) -> Result<MeshRef, MeshError> {
         let (vertex_buffers, index_buffer) = build_buffers(device, queue, desc)?;
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .expect("retained mesh generation exhausted");
-        let generation = self.next_generation;
         let mesh = ModMesh {
-            generation,
-            owner,
             vertex_buffers,
             index_buffer,
         };
-        let slot = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.slots.len());
-        if slot == self.slots.len() {
-            self.slots.push(Some(mesh));
-        } else {
-            self.slots[slot] = Some(mesh);
-        }
-        Ok(mod_api::__private::built::mesh_ref(generation, slot as u32))
+        let (generation, slot) = self
+            .meshes
+            .insert(owner, mesh)
+            .expect("retained mesh generation exhausted");
+        Ok(mod_api::__private::built::mesh_ref(generation, slot))
     }
 
     /// Partially or fully update vertex buffer `binding` of `handle`.
@@ -137,40 +122,37 @@ impl ModMeshes {
     ) -> Result<(), MeshError> {
         self.get_owned(owner, handle)?;
         let (vertex_buffers, index_buffer) = build_buffers(device, queue, desc)?;
-        let slot = handle.fields().slot as usize;
-        let mesh = self.slots[slot].as_mut().expect("validated live mesh slot");
+        let fields = handle.fields();
+        let mesh = self
+            .meshes
+            .get_mut(owner, fields.generation, fields.slot)
+            .map_err(MeshError::Handle)?;
         mesh.vertex_buffers = vertex_buffers;
         mesh.index_buffer = index_buffer;
         Ok(())
     }
 
-    /// Immediately free `handle`'s GPU buffers and retire it (`MeshError::Stale` thereafter).
+    /// Immediately free `handle`'s GPU buffers and retire it (`HandleError::Stale` thereafter).
     pub fn release(
         &mut self,
         owner: Option<&'static str>,
         handle: MeshRef,
     ) -> Result<(), MeshError> {
-        self.get_owned(owner, handle)?;
-        let slot = handle.fields().slot as usize;
-        self.slots[slot] = None;
+        let fields = handle.fields();
+        self.meshes
+            .remove(owner, fields.generation, fields.slot)
+            .map_err(MeshError::Handle)?;
         Ok(())
     }
 
     /// Retire all live meshes (called on world close and resource reload).
     pub fn clear(&mut self) {
-        self.slots.clear();
+        self.meshes.clear();
     }
 
     /// Retire every mesh owned by a mod in `disabled`.
     pub fn retire_disabled(&mut self, disabled: &BTreeSet<String>) {
-        for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .is_some_and(|mesh| mesh.owner.is_some_and(|id| disabled.contains(id)))
-            {
-                *slot = None;
-            }
-        }
+        self.meshes.retire_owned_by(disabled);
     }
 
     /// Validate `handle` against `bindings`, `topology`, and `draw`, returning `Arc`-cloned GPU
@@ -293,16 +275,9 @@ impl ModMeshes {
         handle: MeshRef,
     ) -> Result<&ModMesh, MeshError> {
         let fields = handle.fields();
-        let mesh = self
-            .slots
-            .get(fields.slot as usize)
-            .and_then(Option::as_ref)
-            .filter(|m| m.generation == fields.generation)
-            .ok_or(MeshError::Stale)?;
-        if mesh.owner.is_some() && mesh.owner != owner {
-            return Err(MeshError::NotOwned);
-        }
-        Ok(mesh)
+        self.meshes
+            .get(owner, fields.generation, fields.slot)
+            .map_err(MeshError::Handle)
     }
 }
 
@@ -521,5 +496,35 @@ impl super::mod_gpu::ModGpuResources {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve_draw(owner, mesh, bindings, topology, draw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::{HandleError, MeshBufferInit};
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_stale_or_foreign_mesh_handle_gives_the_nested_handle_error() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let init = [MeshBufferInit::empty(8, 32)];
+        let desc = MeshDescriptor::new(&init);
+        let mut meshes = ModMeshes::default();
+        let mesh = meshes
+            .create_mesh(&device, &queue, Some("owner"), &desc)
+            .unwrap();
+        assert_eq!(
+            meshes.write_vertices(&queue, Some("other"), mesh, 0, 0, &[0; 8]),
+            Err(MeshError::Handle(HandleError::NotOwned))
+        );
+        meshes.release(Some("owner"), mesh).unwrap();
+        assert_eq!(
+            meshes.release(Some("owner"), mesh),
+            Err(MeshError::Handle(HandleError::Stale))
+        );
     }
 }

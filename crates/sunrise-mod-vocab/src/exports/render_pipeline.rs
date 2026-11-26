@@ -3,7 +3,7 @@ pub use client::render_pipeline::Sampler;
 pub use client::render_pipeline::{
     BUILTIN_RENDER_TYPE_IDS, BindEntry, BindGroupLayout, BindGroupLayoutBuilder,
     BindGroupLayoutError, BindingKind, BindingValue, BlendEquation, BlendFactor, BlendFunction,
-    BlendOp, BufferError,
+    BlendOp, BufferError, HandleError,
 };
 pub use client::render_pipeline::{
     ColorTargetState, ColorWrite, DepthCompare, DepthState, DrawBindings, DrawRange, IndexFormat,

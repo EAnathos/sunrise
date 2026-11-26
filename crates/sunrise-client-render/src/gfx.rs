@@ -241,6 +241,7 @@ mod linear_blend;
 #[cfg(test)]
 use frame_policy::frame_format;
 use frame_policy::{frame_configuration, overlay_format, sunrise_tone_curve};
+mod handle_table;
 mod lod;
 pub mod mod_compute;
 pub mod mod_frame_graph;

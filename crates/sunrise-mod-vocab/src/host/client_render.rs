@@ -371,7 +371,7 @@ pub trait ClientRenderClientBackend {
     /// [`StorageBufferRef::size`].
     #[manual_handle]
     fn storage_buffer_size(&self, buffer: StorageBufferRef) -> Result<u64, BufferError>;
-    /// Free a retained storage buffer and retire the handle ([`BufferError::Stale`] thereafter);
+    /// Free a retained storage buffer and retire the handle ([`HandleError::Stale`] thereafter);
     /// called through [`StorageBufferRef::release`].
     /// Writes queued for it and not yet applied are dropped.
     #[manual_handle]

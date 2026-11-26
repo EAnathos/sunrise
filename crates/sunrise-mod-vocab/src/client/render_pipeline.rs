@@ -1980,6 +1980,31 @@ impl<'a> MeshDescriptor<'a> {
     }
 }
 
+/// Why a retained GPU handle ([`MeshRef`], [`UniformBufferRef`] or
+/// [`StorageBufferRef`](crate::StorageBufferRef)) did not resolve to a live resource of the
+/// calling mod. Carried by [`MeshError::Handle`] and [`BufferError::Handle`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client retained GPU handle lookup.
+pub enum HandleError {
+    /// The handle was released, its owner mod was disabled, the world closed, or resources
+    /// reloaded. Retired handles never become valid again.
+    Stale,
+    /// The calling mod does not own this handle.
+    NotOwned,
+}
+
+impl std::fmt::Display for HandleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stale => "handle is stale or released",
+            Self::NotOwned => "handle is owned by another mod",
+        })
+    }
+}
+
+impl std::error::Error for HandleError {}
+
 /// Why a retained GPU [`MeshRef`] operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1987,11 +2012,8 @@ impl<'a> MeshDescriptor<'a> {
 pub enum MeshError {
     /// No GPU renderer is available in this context.
     Unavailable,
-    /// The handle was released, its owner mod was disabled, the world closed, or resources
-    /// reloaded. Retired handles never become valid again.
-    Stale,
-    /// The calling mod does not own this mesh.
-    NotOwned,
+    /// The handle is stale or belongs to another mod.
+    Handle(HandleError),
     /// Empty vertex buffer list, `> MAX_VERTEX_BINDINGS`, or binding index out of range.
     InvalidBinding,
     /// `write_indices` was called on a mesh that has no index buffer.
@@ -2010,8 +2032,7 @@ impl std::fmt::Display for MeshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unavailable => "GPU renderer is unavailable",
-            Self::Stale => "mesh handle is stale or released",
-            Self::NotOwned => "mesh handle is owned by another mod",
+            Self::Handle(error) => return std::fmt::Display::fmt(error, f),
             Self::InvalidBinding => "invalid vertex buffer binding",
             Self::NoIndexBuffer => "mesh has no index buffer",
             Self::InvalidStride => "vertex buffer stride must be non-zero and a multiple of 4",
@@ -2114,7 +2135,7 @@ impl MeshRef {
             .mesh_replace(self, desc)
     }
 
-    /// Immediately free this mesh's GPU buffers and retire the handle ([`MeshError::Stale`]
+    /// Immediately free this mesh's GPU buffers and retire the handle ([`HandleError::Stale`]
     /// thereafter).
     pub fn release(self, host: &(impl MeshContext + ?Sized)) -> Result<(), MeshError> {
         host.mesh_backend()
@@ -2631,11 +2652,8 @@ impl BindGroupLayoutBuilder {
 pub enum BufferError {
     /// No GPU renderer is available in this context.
     Unavailable,
-    /// The handle was released, its owner mod was disabled, the world closed, or resources
-    /// reloaded. Retired handles never become valid again.
-    Stale,
-    /// The calling mod does not own this buffer.
-    NotOwned,
+    /// The handle is stale or belongs to another mod.
+    Handle(HandleError),
     /// Buffer byte length was zero.
     Empty,
     /// Byte offset or byte length is not 4-byte aligned (`wgpu::COPY_BUFFER_ALIGNMENT`), or a
@@ -2657,8 +2675,7 @@ impl std::fmt::Display for BufferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unavailable => "GPU renderer is unavailable",
-            Self::Stale => "buffer handle is stale or released",
-            Self::NotOwned => "buffer handle is owned by another mod",
+            Self::Handle(error) => return std::fmt::Display::fmt(error, f),
             Self::Empty => "buffer size must be non-zero",
             Self::InvalidAlignment => "buffer offset and byte length must be 4-byte aligned",
             Self::OutOfRange => "buffer write exceeds buffer capacity",
@@ -2733,7 +2750,7 @@ impl UniformBufferRef {
             .uniform_buffer_write(self, byte_offset, bytes)
     }
 
-    /// Immediately free this uniform buffer and retire the handle ([`BufferError::Stale`]
+    /// Immediately free this uniform buffer and retire the handle ([`HandleError::Stale`]
     /// thereafter).
     pub fn release(self, host: &(impl UniformBufferContext + ?Sized)) -> Result<(), BufferError> {
         host.uniform_buffer_backend()
@@ -5519,7 +5536,7 @@ mod tests {
             }
             fn uniform_buffer_release(&self, _: UniformBufferRef) -> Result<(), BufferError> {
                 self.calls.borrow_mut().push("destroy");
-                Err(BufferError::Stale)
+                Err(BufferError::Handle(HandleError::Stale))
             }
         }
 
@@ -5529,7 +5546,10 @@ mod tests {
         };
         buf.write(&host, 8, &[1, 2, 3, 4]).unwrap();
         // The backend's own answer reaches the caller unchanged.
-        assert_eq!(buf.release(&host), Err(BufferError::Stale));
+        assert_eq!(
+            buf.release(&host),
+            Err(BufferError::Handle(HandleError::Stale))
+        );
         assert_eq!(*host.calls.borrow(), vec!["write", "destroy"]);
         assert_eq!(*host.written.borrow(), Some((8, vec![1, 2, 3, 4])));
     }
