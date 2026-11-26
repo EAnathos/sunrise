@@ -1,4 +1,7 @@
 //! Retained mod GPU resources across the real staged pack apply and a new device's adoption.
+// wgpu's `vulkan` feature does not enable the Vulkan HAL on macOS.
+#![cfg(not(target_os = "macos"))]
+
 use super::clouds_reload_tests::{INNER, write_pack};
 use crate::game::model_baking_completed_tests::reload;
 use crate::game::native_entity_refs::tests::{
@@ -136,6 +139,18 @@ fn assert_pixel(game: &Game<'_>, target: RenderTargetRef, expected: [u8; 4]) {
     assert_eq!(&slice.get_mapped_range().unwrap()[..], &expected);
 }
 
+fn same_vulkan_device(left: &wgpu::Device, right: &wgpu::Device) -> bool {
+    // wgpu's DeviceId is local to its instance; two live VkDevices have distinct handles.
+    let handle = |device: &wgpu::Device| {
+        // SAFETY: Read-only observation of the VkDevice value; no native calls or destruction.
+        // Both wgpu devices stay alive through the comparison, so each guard can drop here.
+        #[allow(unsafe_code)]
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.expect("Vulkan device");
+        hal.raw_device().handle()
+    };
+    handle(left) == handle(right)
+}
+
 #[test]
 #[ignore = "daily"]
 fn retained_mod_gpu_handles_follow_the_device_lifetime() {
@@ -187,7 +202,10 @@ fn retained_mod_gpu_handles_follow_the_device_lifetime() {
             assert_eq!(game.settings.resource_packs, ["file/retained_gpu"]);
             assert_eq!((game.pack.clouds.0, game.pack.clouds.1), (4, 6));
             assert!(game.pack.render.generation > generation);
-            assert_eq!(game.renderer.as_ref().unwrap().device, device);
+            assert!(
+                same_vulkan_device(&game.renderer.as_ref().unwrap().device, &device),
+                "pack reload should reuse the Vulkan device"
+            );
 
             let bytes = submit_frame(game, buffer, 8, None);
             assert_eq!(read_ticket(game, old_ticket), FIRST);
@@ -229,7 +247,10 @@ fn retained_mod_gpu_handles_follow_the_device_lifetime() {
                 .unwrap();
             assert_eq!(replacement.info.backend, wgpu::Backend::Vulkan);
             game.adopt_renderer(replacement);
-            assert_ne!(game.renderer.as_ref().unwrap().device, device);
+            assert!(
+                !same_vulkan_device(&game.renderer.as_ref().unwrap().device, &device),
+                "replacement should adopt a different Vulkan device"
+            );
 
             // Repopulate the first slots with the same owner and issue the replacement device's
             // first ticket *before* probing old handles; an empty store cannot catch aliasing.

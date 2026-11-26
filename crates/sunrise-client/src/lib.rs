@@ -1,7 +1,8 @@
 //! Gameplay and startup, above the reusable client library.
 // No `#![recursion_limit]` or other inner attribute horizon-mixins doesn't know here: the
 // launcher's horizon-mixins then rejects every native mod targeting this crate (#8169).
-#![forbid(unsafe_code)]
+// Unsafe code is denied; the retained GPU test opts in only for its Vulkan handle observation.
+#![deny(unsafe_code)]
 extern crate self as sunrise_client;
 pub use sunrise_client_lib::carrier_store;
 pub use sunrise_client_lib::*;
