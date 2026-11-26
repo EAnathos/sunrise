@@ -116,54 +116,6 @@ pub trait PlayersClientBackend {
 #[sunrise_mod_api_macros::host_area]
 pub trait PlayersClientBackendMut {
     /// Side: client.
-    /// `Entity.push(double, double, double)` on the local player: `delta` is added to its velocity
-    /// in blocks a tick, whatever its game mode and with no clamp, as an explosion's knockback is
-    /// (the window's player moves itself, as vanilla's client does). Nothing is sent. `false`, with
-    /// the velocity unchanged, for a value that is not finite, a stale or non-local handle, or
-    /// outside a client world.
-    fn player_push(&mut self, player: PlayerRef, delta: [f64; 3]) -> bool;
-    /// Side: client.
-    /// `Entity.setDeltaMovement` on the local player, in blocks per tick. Write it from
-    /// `player_tick_pre`: the tick's own move then integrates it, and the position report the
-    /// move produces is checked by the server as any report is, so a velocity the server's speed
-    /// test or collision check refuses is corrected there. The write replaces the velocity
-    /// outright, as the client's handling of a motion packet does, and nothing is sent. `false`,
-    /// and nothing changes, for a value that is not finite, a stale or non-local handle, or
-    /// outside a client world.
-    fn player_set_velocity(&mut self, player: PlayerRef, velocity: [f64; 3]) -> bool;
-    /// Side: client.
-    /// Sets the local player's on-ground flag. Write it from `player_tick_pre`: this tick's jump
-    /// decision reads it, and the move that follows sets it again from the collision, so the
-    /// report to the server carries the flag the move left. `false`, and nothing changes, for a
-    /// stale or non-local handle or outside a client world.
-    fn player_set_on_ground(&mut self, player: PlayerRef, on_ground: bool) -> bool;
-    /// Side: client.
-    /// Moves the local player by `delta` in blocks, as `Entity.move(MoverType.SELF, delta)`: its
-    /// usual collisions and step height, updating its ground and fall state, with the usual
-    /// effects of collisions and blocks on velocity. For per-tick movement call it from the
-    /// local player's client-side `player_tick_pre`, before its own movement. This sends no
-    /// packet and fires no `entity_move` hook (that hook is server-only). A section change is
-    /// reported through `entity_entering_section` at the position write, before the move updates
-    /// collision flags, ground, fall distance and velocity. The normal position report carries
-    /// the movement and ground flag, and the server checks the report as usual. Returns the
-    /// displacement actually made, or `Ok(None)` without moving for a stale or non-local handle,
-    /// a player that is dead, sleeping or riding, or a component that is not finite.
-    /// `Err(LevelWriteError::Unavailable)` means the call is outside a world phase or the engine
-    /// could not finish the move.
-    fn player_move_by(
-        &mut self,
-        player: PlayerRef,
-        delta: [f64; 3],
-    ) -> Result<Option<[f64; 3]>, LevelWriteError>;
-    /// Side: client.
-    /// Clears the local player's accumulated fall distance (`Entity.resetFallDistance`).
-    /// This is client prediction only and sends no packet. Returns `Ok(false)` for a
-    /// stale or non-local player or if no local player is in the world, and
-    /// `Err(LevelWriteError::Unavailable)` without writable client-world access,
-    /// such as in pack discovery or while a section crossing borrows the world.
-
-    fn player_reset_fall_distance(&mut self, player: PlayerRef) -> Result<bool, LevelWriteError>;
-    /// Side: client.
     /// Request a new pair for the local player's negotiated book. True means
     /// queued, not accepted; only an authoritative reply changes saved state.
     fn player_request_recipe_book_settings(

@@ -145,6 +145,87 @@ pub struct EntityRef {
     pub(crate) id: u32,
 }
 
+/// The movement-state writes, the same on a server and a client: they act on the copy of the body
+/// this side simulates (vanilla `Entity.setPos`, `setDeltaMovement`, `push`, `setOnGround`,
+/// `resetFallDistance` and `move(MoverType.SELF, …)`). `host` is the hook's host of either
+/// side: `host.local_player()?.entity().set_velocity(host, v)` on a client is the call a server mod
+/// makes for a body it simulates. A client write sends nothing; its player's next position
+/// report carries it, and the server checks it as any report.
+impl EntityRef {
+    fn movement_write<T>(
+        self,
+        host: &mut dyn Host,
+        write: impl FnOnce(&mut dyn BackendMut, EntityRef) -> Result<T, MoveWriteError>,
+    ) -> Result<T, MoveWriteError> {
+        let Some(backend) = host.movement_backend_mut() else {
+            return Err(MoveWriteError::Unavailable);
+        };
+        write(backend.open(), self)
+    }
+
+    /// `Entity.setPos`: the position becomes `pos`, the box and section tracking follow, and
+    /// velocity, look, riding and the ground flag stay. No collision and no packet of its own.
+    /// Any finite `pos` is held, as vanilla's `setPos` has no bound of its own. A server player's
+    /// position is not written here (`NotSimulatedHere`); a client writes only its own player and
+    /// the vehicle it drives, and its next position report carries the write.
+    pub fn set_pos(self, host: &mut dyn Host, pos: [f64; 3]) -> Result<(), MoveWriteError> {
+        self.movement_write(host, |backend, entity| backend.entity_set_pos(entity, pos))
+    }
+
+    /// `Entity.setDeltaMovement`, in blocks a tick: any finite vector, no clamp. A server player's
+    /// own client is sent a motion packet. A client writes only its own player and the vehicle it
+    /// drives and sends nothing.
+    pub fn set_velocity(
+        self,
+        host: &mut dyn Host,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        self.movement_write(host, |backend, entity| {
+            backend.entity_set_velocity(entity, velocity)
+        })
+    }
+
+    /// `Entity.push`: `delta` is added to the velocity, in blocks a tick, with no clamp and
+    /// whatever the game mode. The bodies and refusals of [`Self::set_velocity`].
+    pub fn push(self, host: &mut dyn Host, delta: [f64; 3]) -> Result<(), MoveWriteError> {
+        self.movement_write(host, |backend, entity| backend.entity_push(entity, delta))
+    }
+
+    /// `Entity.setOnGround`: sets the ground flag and checks the supporting block under the
+    /// body's footprint without moving it (`false` clears retained support; `true` retains the
+    /// previous block on the first miss and clears it on a second). Velocity, fall distance and
+    /// collision flags are unchanged. `NotSimulatedHere` for a body that keeps no ground state;
+    /// `Unavailable` if the support scan failed, the flag then still written.
+    pub fn set_on_ground(self, host: &mut dyn Host, on_ground: bool) -> Result<(), MoveWriteError> {
+        self.movement_write(host, |backend, entity| {
+            backend.entity_set_on_ground(entity, on_ground)
+        })
+    }
+
+    /// `Entity.resetFallDistance`: the distance the body has fallen is forgotten, so its next
+    /// landing hurts as a step does. Sends nothing.
+    pub fn reset_fall_distance(self, host: &mut dyn Host) -> Result<(), MoveWriteError> {
+        self.movement_write(host, |backend, entity| {
+            backend.entity_reset_fall_distance(entity)
+        })
+    }
+
+    /// `Entity.move(MoverType.SELF, delta)`: collision, step-up, ground, fall and block effects as
+    /// the body's own move makes them on this side, through `entity_move` with
+    /// `MoveCause::SelfMovement`. Any finite `delta` is swept (vanilla bounds none). Returns the
+    /// displacement made. The bodies of [`Self::set_pos`]; the local player is refused while it
+    /// rides (`Riding`) or sleeps (`Sleeping`). Use [`Self::move_by`] for another cause.
+    pub fn move_self(
+        self,
+        host: &mut dyn Host,
+        delta: [f64; 3],
+    ) -> Result<[f64; 3], MoveWriteError> {
+        self.movement_write(host, |backend, entity| {
+            backend.entity_move_self(entity, delta)
+        })
+    }
+}
+
 impl EntityRef {
     /// Create a handle for the game.
     // hidden: a game-side helper, not part of the mod surface
@@ -1020,6 +1101,31 @@ impl NoBackend for PierceLevelError {
     fn no_backend() -> Self {
         Self::Stale
     }
+}
+
+/// Why a movement write ([`EntityRef::set_pos`], [`EntityRef::set_velocity`], [`EntityRef::push`],
+/// [`EntityRef::set_on_ground`], [`EntityRef::reset_fall_distance`], [`EntityRef::move_self`])
+/// changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum MoveWriteError {
+    /// The handle names an entity that is gone, or one from an earlier world.
+    Stale,
+    /// This side does not simulate the body: a client simulates only its own player and the
+    /// vehicle it drives (`Entity.isLocalInstanceAuthoritative`), a server every body it keeps
+    /// except that a server player's position is not written here (`set_pos`, `move_self`), and
+    /// neither simulates a display or a painting.
+    NotSimulatedHere,
+    /// The local player rides a vehicle, which holds it in place (`move_self`).
+    Riding,
+    /// The local player sleeps in a bed (`move_self`).
+    Sleeping,
+    /// A component of the position, vector or delta is NaN or infinite.
+    NotFinite,
+    /// The call is outside a phase that can write (a movement hook takes no host), the host has
+    /// no game behind it, or the engine could not finish the write.
+    Unavailable,
 }
 
 /// Why a player's collision exclusions were not set (`EntityRef::set_collision_exclusions`,

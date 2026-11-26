@@ -13,10 +13,11 @@ pub trait EntityPhysicsBackend {
     /// zero. On a client, another entity's is the motion the server last
     /// sent it (`Entity.lerpMotion`). API 379.
     fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]>;
-    /// Side: server.
-    /// The server's accumulated `Entity.fallDistance`, in blocks. For a player this is
-    /// the distance tracked from accepted moves. Zero for a kind that does not keep a fall
-    /// distance; None when the handle is stale or its body is unavailable.
+    /// Side: both.
+    /// The accumulated `Entity.fallDistance`, in blocks. For a server player this is
+    /// the distance tracked from accepted moves. On a client the local player and the vehicle it
+    /// drives give their predicted value, another entity its client copy's. Zero for a kind
+    /// that does not keep a fall distance; None when the handle is stale or its body is unavailable.
     fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64>;
     /// Side: both.
     /// How the entity reacts to a piston (`Entity.getPistonPushReaction`), including
@@ -66,23 +67,31 @@ pub trait EntityPhysicsBackend {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait EntityPhysicsBackendMut {
-    /// Side: server.
+    /// Side: both.
     /// `Entity.resetFallDistance`: how far the entity has fallen is forgotten, so its next
     /// landing hurts it as a step does (a fan's or a launcher's push, a mod's soft block).
-    /// Players too, the acting one and guests. False for a stale handle or an entity not in
-    /// the level in place; true for a kind that keeps no fall distance, which has none to forget.
-    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> bool;
-    /// Side: server.
-    /// Replaces the entity's velocity in blocks per tick (`Entity.setDeltaMovement`).
-    /// A player's own client receives a motion packet and replaces its velocity too.
-    /// False without changing motion for an unavailable body (including a player whose turn
-    /// is suspended), a stale handle, an entity Sunrise doesn't simulate, or a non-finite value.
-    fn entity_set_velocity(&mut self, entity: EntityRef, velocity: [f64; 3]) -> bool;
-    /// Side: server.
-    /// Adds `delta` to the entity's velocity (`Entity.push`,
-    /// `addDeltaMovement`). False for an unavailable player, an entity
-    /// Sunrise doesn't simulate, or a value that isn't finite.
-    fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool;
+    /// The bodies of `entity_set_pos`, and a server player too (the acting one and guests).
+    /// Succeeds for a kind that keeps no fall distance, which has none to forget; sends nothing.
+    #[manual_handle]
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError>;
+    /// Side: both.
+    /// Replaces the entity's velocity in blocks per tick (`Entity.setDeltaMovement`): any finite
+    /// vector, no clamp. The bodies of `entity_set_pos`, and a server player too; a server
+    /// player's own client receives a motion packet and replaces its velocity as well, a client's
+    /// write sends nothing. `Unavailable` for a player whose turn is suspended,
+    /// `NotSimulatedHere` for an entity Sunrise doesn't simulate.
+    #[manual_handle]
+    fn entity_set_velocity(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError>;
+    /// Side: both.
+    /// Adds `delta` to the entity's velocity (`Entity.push`, `addDeltaMovement`): any finite
+    /// vector, no clamp, whatever the game mode. The same bodies and refusals as
+    /// `entity_set_velocity`.
+    #[manual_handle]
+    fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> Result<(), MoveWriteError>;
     /// Side: server.
     /// Sets the player's collision exclusions, boxes of its own level
     /// (`[min_x, min_y, min_z, max_x, max_y, max_z]`) in which that level's blocks don't stop it:

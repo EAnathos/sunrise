@@ -66,19 +66,47 @@ pub trait EntityPositionBackendMut {
     /// when the host cannot write living state.
     fn entity_set_body_yaw(&mut self, entity: EntityRef, yaw: f32)
     -> Result<bool, LevelWriteError>;
-    /// Side: server.
+    /// Side: both.
+    /// `Entity.setPos`: the body's position becomes `pos`, its box and section tracking follow, and
+    /// nothing else changes: not its velocity, look, riding or ground flag. No collision, no
+    /// step-up, no fall or block effect, and no packet of its own. Any finite `pos` is held (vanilla
+    /// `Entity.setPos` has no bound of its own). Writes the body this side simulates: on a server
+    /// every body it simulates except a player (a player's position is a teleport, or the
+    /// client's own report), on a client the local player and the vehicle it drives
+    /// (`Entity.isLocalInstanceAuthoritative`); the next position report carries a client's
+    /// write. `Err` names why not: `Stale`, `NotSimulatedHere`, `NotFinite`, or `Unavailable`
+    /// outside a world phase or on a host without a game. Refused inside a movement-phase
+    /// hook, which takes no host.
+    #[manual_handle]
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError>;
+    /// Side: both.
+    /// `Entity.move(MoverType.SELF, delta)`: collision, step-up, ground, fall and block effects
+    /// as that body's own move makes them on this side, through the `entity_move` hook with
+    /// `MoveCause::SelfMovement`. Any finite `delta` is swept (vanilla has no bound). Returns the
+    /// displacement made. The same bodies as `entity_set_pos`; a local player that
+    /// rides or sleeps is refused with `Riding` or `Sleeping` (its vehicle or bed holds it), a
+    /// dead one with `Unavailable`. A client's move sends nothing: the next position report
+    /// carries it, and the server checks it as any report.
+    #[manual_handle]
+    fn entity_move_self(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+    ) -> Result<[f64; 3], MoveWriteError>;
+    /// Side: both.
     /// `Entity.setOnGround`: set the live body's ground flag and check supporting
     /// blocks under its current footprint without moving it. False clears retained
     /// support; true retains the previous block on the first miss and clears it on
     /// a second miss. Does not change velocity, fall distance, or collision flags.
-    /// `Ok(false)` for stale handles and bodies that don't keep ground state.
-    /// If the support scan fails, returns `Err(LevelWriteError::Unavailable)`;
-    /// the flag is still written, and the previous supporting block is retained.
+    /// The bodies of `entity_set_pos`, and a server player too. `NotSimulatedHere`
+    /// for a body that keeps no ground state. If the support scan fails the flag is still
+    /// written, the previous supporting block is retained and the answer is `Unavailable`.
+    #[manual_handle]
     fn entity_set_on_ground(
         &mut self,
         entity: EntityRef,
         on_ground: bool,
-    ) -> Result<bool, LevelWriteError>;
+    ) -> Result<(), MoveWriteError>;
     /// Side: server.
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off, and a
