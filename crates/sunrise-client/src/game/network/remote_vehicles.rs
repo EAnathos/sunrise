@@ -420,10 +420,13 @@ impl Game<'_> {
         Some(position)
     }
 
-    /// AbstractBoat.getControllingPassenger: only the first player steers a boat.
-    /// A non-remote world retains its existing local movement ownership.
+    /// AbstractBoat.getControllingPassenger: only the first player steers a boat,
+    /// and only a boat has that rule: a ridden minecart or any other vehicle is
+    /// not one. A non-remote world retains its existing local movement ownership.
     pub(super) fn controls_boat(&self, id: u32) -> bool {
-        self.riding == Some(id) && self.remote.as_ref().is_none_or(|r| r.first_passenger)
+        self.riding == Some(id)
+            && self.remote.as_ref().is_none_or(|r| r.first_passenger)
+            && self.boats.iter().any(|b| b.id == id)
     }
 
     /// Tick the local player's vehicle before the player tick:
@@ -1064,6 +1067,35 @@ pub(in crate::game) mod tests {
                 }
             }
             assert_eq!(answers, [[1.5, 64.0, 1.5]]);
+        });
+    }
+
+    /// `AbstractBoat.getControllingPassenger` is a boat's: the first passenger of a ridden minecart
+    /// steers nothing, so this client does not report it as a boat it drives.
+    #[test]
+    #[ignore = "daily"]
+    fn a_ridden_minecart_is_not_a_controlled_boat() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let (_peer, _writer) = crate::game::remote::tests::connect_menu_test(game);
+            game.remote.as_mut().unwrap().first_passenger = true;
+            game.carts.push(crate::game::minecarts::Minecart::new(
+                9,
+                crate::game::minecarts::CartKind::Rideable,
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+            game.boats.push(crate::game::boats::Boat::new(
+                8,
+                std::sync::Arc::from("oak"),
+                Vec3::new(4.5, 64.0, 0.5),
+                0.0,
+            ));
+            game.riding = Some(9);
+            assert!(!game.controls_boat(9), "a minecart is not a boat");
+            assert!(game.driven_boat().is_none());
+            game.riding = Some(8);
+            assert!(game.controls_boat(8), "the first passenger steers a boat");
+            game.remote.as_mut().unwrap().first_passenger = false;
+            assert!(!game.controls_boat(8), "a second passenger does not");
         });
     }
 

@@ -1,0 +1,1 @@
+sunrise-client game::remote_vehicles::tests::a_ridden_minecart_is_not_a_controlled_boat lib daily resources
