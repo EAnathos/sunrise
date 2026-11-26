@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn the_extremes_a_record_claims_come_back() {
         let max_coordinate = i32::from(i16::MAX) * 16;
-        let extent = 2047;
+        let extent = MAX_EXTENT as u32;
         let quad = Face {
             du: extent,
             dv: extent,
