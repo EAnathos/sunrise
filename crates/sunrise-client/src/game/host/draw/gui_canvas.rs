@@ -216,6 +216,22 @@ fn rect_end([x, y, w, h]: [f32; 4]) -> Result<[f32; 2], GuiDrawError> {
     }
 }
 
+/// The checks `blit` and `texture` share, in their order: a finite destination, a finite source
+/// offset and nonzero texture-axis divisors.
+fn check_blit_geometry(
+    dst: [f32; 4],
+    GuiBlitRegion { uv, tex, .. }: GuiBlitRegion,
+) -> Result<(), GuiDrawError> {
+    rect_end(dst)?;
+    if !uv.into_iter().all(f32::is_finite) {
+        return Err(GuiDrawError::NotFinite);
+    }
+    if tex.contains(&0) {
+        return Err(GuiDrawError::BadBlitRegion);
+    }
+    Ok(())
+}
+
 /// The API count is nonzero, but vanilla also treats air as an empty stack.
 fn drawable_stack(stack: &ItemStack) -> Result<Option<EngineStack>, GuiDrawError> {
     let stack = stack_value(stack).map_err(GuiDrawError::Stack)?;
@@ -470,17 +486,12 @@ impl GuiCanvas for GameGuiCanvas<'_, '_> {
         &mut self,
         texture: &str,
         dst: [f32; 4],
-        GuiBlitRegion { uv, src, tex }: GuiBlitRegion,
+        region: GuiBlitRegion,
         argb: u32,
         blend: Blend,
     ) -> Result<(), GuiDrawError> {
-        rect_end(dst)?;
-        if !uv.into_iter().all(f32::is_finite) {
-            return Err(GuiDrawError::NotFinite);
-        }
-        if tex.contains(&0) {
-            return Err(GuiDrawError::BadBlitRegion);
-        }
+        check_blit_geometry(dst, region)?;
+        let GuiBlitRegion { uv, src, tex } = region;
         let rect = *self
             .atlas
             .blit_rect(texture)
@@ -499,16 +510,11 @@ impl GuiCanvas for GameGuiCanvas<'_, '_> {
         &mut self,
         id: &mod_api::Identifier,
         dst: [f32; 4],
-        GuiBlitRegion { uv, src, tex }: GuiBlitRegion,
+        region: GuiBlitRegion,
         argb: u32,
     ) -> Result<(), GuiDrawError> {
-        rect_end(dst)?;
-        if !uv.into_iter().all(f32::is_finite) {
-            return Err(GuiDrawError::NotFinite);
-        }
-        if tex.contains(&0) {
-            return Err(GuiDrawError::BadBlitRegion);
-        }
+        check_blit_geometry(dst, region)?;
+        let GuiBlitRegion { uv, src, tex } = region;
         // A live dynamic texture first, then the resource stack, as one id space; an id in
         // neither is refused here, and only one released after this call draws the missing texture.
         let dynamic = self.game.and_then(|game| game.dynamic_textures.get(id));
