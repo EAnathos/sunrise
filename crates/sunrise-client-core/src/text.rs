@@ -676,8 +676,6 @@ impl Text {
         }
         self
     }
-    /// The `Component` as vanilla's JSON (ComponentSerialization): the one
-    /// built through the constructors, else the spans as literal siblings.
     /// The key of a `Component.translatable` built through [`Text::translate`].
     pub fn translation_key(&self) -> Option<&str> {
         self.source.as_deref()?.get("translate")?.as_str()
@@ -694,6 +692,8 @@ impl Text {
             None => std::borrow::Cow::Owned(self.component()),
         }
     }
+    /// The `Component` as vanilla's JSON (ComponentSerialization): the one
+    /// built through the constructors, else the spans as literal siblings.
     pub fn component(&self) -> Value {
         let mut pending = vec![(self, false)];
         let mut done = Vec::new();
