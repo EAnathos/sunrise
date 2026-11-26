@@ -2810,7 +2810,7 @@ impl Game<'_> {
         if needs_entity
             && self.res.facts().get(landed).name == new
             && !self.sculk_place_entity(landed)
-            && let Some(entity) = self.new_block_entity_for_state(landed)
+            && let Some(entity) = self.new_block_entity_for_state(landed, pos)
         {
             self.world.block_entities.insert(key, entity);
         }

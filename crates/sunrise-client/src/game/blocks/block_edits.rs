@@ -86,7 +86,7 @@ impl Game<'_> {
         let resources = Arc::clone(&self.res);
         let facts = resources.facts();
         let name = |s: u32| facts.get(BlockStateId(s)).name.clone();
-        let wanted: Vec<BlockStateId> = out
+        let wanted: Vec<([i32; 3], BlockStateId)> = out
             .tracked
             .iter()
             .filter(|&&((x, y, z), old, new)| {
@@ -99,11 +99,12 @@ impl Game<'_> {
                             .get(&(x, y, z))
                             .is_some_and(|e| e.fits(&now)))
             })
-            .map(|&(_, _, new)| BlockStateId(new))
+            .map(|&((x, y, z), _, new)| ([x, y, z], BlockStateId(new)))
             .collect();
-        let mut made =
-            make_block_entities(&wanted, |state| self.new_block_entity_for_state(*state))
-                .into_iter();
+        let mut made = make_block_entities(&wanted, |pos, state| {
+            self.new_block_entity_for_state(*state, pos)
+        })
+        .into_iter();
         let mut replaced_placements = Vec::new();
         if publication.is_some() {
             // Keep the original row, including absence, before the strict writer creates or
@@ -330,17 +331,17 @@ fn resolve_runs(
 /// `EntityBlock.newBlockEntity` for each (a mod's may number its instances). A block that makes none (stone) is
 /// asked once.
 fn make_block_entities<S: Eq + std::hash::Hash>(
-    states: &[S],
-    mut make: impl FnMut(&S) -> Option<BlockEntity>,
+    places: &[([i32; 3], S)],
+    mut make: impl FnMut([i32; 3], &S) -> Option<BlockEntity>,
 ) -> Vec<Option<BlockEntity>> {
     let mut none: FxHashSet<&S> = FxHashSet::default();
-    states
+    places
         .iter()
-        .map(|n| {
+        .map(|(pos, n)| {
             if none.contains(n) {
                 return None;
             }
-            let entity = make(n);
+            let entity = make(*pos, n);
             if entity.is_none() {
                 none.insert(n);
             }
@@ -1135,8 +1136,8 @@ mod tests {
                 "machines:press",
                 "minecraft:stone",
             ]
-            .map(Arc::<str>::from),
-            |n| {
+            .map(|n| ([0; 3], Arc::<str>::from(n))),
+            |_, n| {
                 calls.push(n.to_string());
                 (n.as_ref() == "machines:press").then(|| {
                     BlockEntity::Mod(Box::new(sunrise_client::containers::ModBlockEntity::new(
@@ -1172,15 +1173,18 @@ mod tests {
         // One block can create no BE in one state and a BE in another.
         // A cached null for the first state must not suppress the second.
         let mut calls = Vec::new();
-        let made = make_block_entities(&[7_u32, 8, 7, 8], |state| {
-            calls.push(*state);
-            (*state == 8).then(|| {
-                BlockEntity::Mod(Box::new(sunrise_client::containers::ModBlockEntity::new(
-                    "machines:heater".into(),
-                    Default::default(),
-                )))
-            })
-        });
+        let made = make_block_entities(
+            &[7_u32, 8, 7, 8].map(|state| ([0; 3], state)),
+            |_, state| {
+                calls.push(*state);
+                (*state == 8).then(|| {
+                    BlockEntity::Mod(Box::new(sunrise_client::containers::ModBlockEntity::new(
+                        "machines:heater".into(),
+                        Default::default(),
+                    )))
+                })
+            },
+        );
         assert_eq!(calls, [7, 8, 8]);
         assert!(made[0].is_none() && made[2].is_none());
         assert!(made[1].is_some() && made[3].is_some());

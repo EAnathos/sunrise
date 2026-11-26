@@ -74,7 +74,7 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
             self.game.ensure_stateful_entity_table();
             if !self.game.world.block_entities.stateful_entity(state.0)
                 && self.game.res.facts().get(old).name != self.game.res.facts().get(state).name
-                && let Some(entity) = self.game.new_block_entity_for_state(state)
+                && let Some(entity) = self.game.new_block_entity_for_state(state, pos)
             {
                 self.game.journal_block_entity(key);
                 self.game.world.block_entities.insert(key, entity);
@@ -85,7 +85,7 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
         {
             self.game.ensure_stateful_entity_table();
             let entity = self.game.with_placement_preview_level(|_, level, _| {
-                level.new_block_entity_for_state(state)
+                level.new_block_entity_for_state(state, pos)
             });
             self.game.journal_stage_placement_entity((x, y, z), entity);
         }

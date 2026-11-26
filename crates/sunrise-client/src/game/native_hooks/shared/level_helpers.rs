@@ -85,10 +85,14 @@ impl GameLevel<'_> {
     /// `EntityBlock.newBlockEntity` of block `name`: a declared mod type
     /// starts with the data `native_block_entity` gives, a mod's sign, else
     /// Sunrise's own. The one place both whole-block write paths make it.
-    pub(in crate::game) fn new_block_entity(&self, name: &str) -> Option<BlockEntity> {
+    pub(in crate::game) fn new_block_entity(
+        &self,
+        name: &str,
+        pos: [i32; 3],
+    ) -> Option<BlockEntity> {
         let mut nbt = None;
         if sunrise_client::block_entity_types::type_for(name).is_some() {
-            self.native_block_entity(name, self.registry.default_state(name)?, &mut nbt);
+            self.native_block_entity(name, pos, self.registry.default_state(name)?, &mut nbt);
         }
         block_entity_for_block(self.registry, self.facts, name, nbt.unwrap_or_default())
     }
@@ -97,15 +101,16 @@ impl GameLevel<'_> {
     pub(in crate::game) fn new_block_entity_for_state(
         &self,
         state: BlockStateId,
+        pos: [i32; 3],
     ) -> Option<BlockEntity> {
         let placed = self.registry.state(state)?;
         let name = &placed.name;
         if self.world.block_entities.stateful_entity(state.0) {
             let mut nbt = None;
-            self.native_block_entity(name, state, &mut nbt);
+            self.native_block_entity(name, pos, state, &mut nbt);
             return block_entity_for_block(self.registry, self.facts, name, nbt?);
         }
-        let mut entity = self.new_block_entity(name)?;
+        let mut entity = self.new_block_entity(name, pos)?;
         // `TestBlockEntity` takes its mode from the state at construction,
         // before any block entity data supplied by the item is loaded.
         if let BlockEntity::TestBlock(test) = &mut entity
@@ -157,7 +162,7 @@ impl GameLevel<'_> {
         let landed = self.world.block(pos[0], pos[1], pos[2]);
         if !self.world.block_entities.stateful_entity(landed.0)
             && block_entity_to_create(self.facts, changed, previous, state, landed).is_some()
-            && let Some(entity) = self.new_block_entity_for_state(landed)
+            && let Some(entity) = self.new_block_entity_for_state(landed, pos)
         {
             put_block_entity(self.world, pos, entity);
         }

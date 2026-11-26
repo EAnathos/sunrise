@@ -423,7 +423,9 @@ fn right_click_block_controls_cauldron_use() {
             game.level_set_block(level, hit.pos, campfire, BlockUpdateFlags::NEIGHBORS),
             Ok(true)
         );
-        let entity = game.new_block_entity("minecraft:campfire").unwrap();
+        let entity = game
+            .new_block_entity_of_block("minecraft:campfire", [0; 3])
+            .unwrap();
         game.world.block_entities.insert((0, 64, 0), entity);
         game.inventory[game.selected] = Some(ItemStack::new("minecraft:beef", 2));
         allowed.store(false, Ordering::SeqCst);

@@ -192,7 +192,7 @@ impl Game<'_> {
             // the falling entity has no supplied data.
             let key = (pos[0], pos[1], pos[2]);
             if !self.world.block_entities.stateful_entity(state.0)
-                && let Some(entity) = self.new_block_entity_for_state(state)
+                && let Some(entity) = self.new_block_entity_for_state(state, pos)
             {
                 self.world.block_entities.insert(key, entity);
             }

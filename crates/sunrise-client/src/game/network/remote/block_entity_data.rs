@@ -125,7 +125,7 @@ impl Game<'_> {
             return;
         }
         // A mod block's is the mod's own, as on the server.
-        let removed = match self.new_block_entity_for_state(state) {
+        let removed = match self.new_block_entity_for_state(state, [pos.0, pos.1, pos.2]) {
             Some(mut entity) => {
                 // PotentSulfurBlockEntity.setLevel: the eruption clock starts as it joins the
                 // level, not at its first tick.

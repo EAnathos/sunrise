@@ -54,7 +54,7 @@ impl Game<'_> {
         self.world.block_entities.remove(&(pos[0], pos[1], pos[2]));
         self.level_set(pos, state)?;
         if !self.world.block_entities.stateful_entity(state.0)
-            && let Some(entity) = self.new_block_entity_for_state(state)
+            && let Some(entity) = self.new_block_entity_for_state(state, pos)
         {
             self.world
                 .block_entities

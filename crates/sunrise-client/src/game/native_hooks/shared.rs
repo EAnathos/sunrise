@@ -3367,10 +3367,14 @@ impl Game<'_> {
     }
     /// `EntityBlock.newBlockEntity` of block `name`: Sunrise's own, else a
     /// native mod's, made as a write of the level creates it
-    /// (`GameLevel::new_block_entity`). Only a declared mod type builds the
+    /// (`GameLevel::new_block_entity`) at `pos`. Only a declared mod type builds the
     /// level.
     #[cfg(test)]
-    pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
+    pub(super) fn new_block_entity_of_block(
+        &mut self,
+        name: &str,
+        pos: [i32; 3],
+    ) -> Option<BlockEntity> {
         if sunrise_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
                 self.pack.assets.registry,
@@ -3379,7 +3383,7 @@ impl Game<'_> {
                 Compound::default(),
             );
         }
-        self.with_level(|_, level, _| level.new_block_entity(name))
+        self.with_level(|_, level, _| level.new_block_entity(name, pos))
     }
     /// Compile static state-factory ownership once per level, including on clients.
     pub(super) fn ensure_stateful_entity_table(&mut self) {
@@ -3409,8 +3413,9 @@ impl Game<'_> {
     pub(super) fn new_block_entity_for_state(
         &mut self,
         state: BlockStateId,
+        pos: [i32; 3],
     ) -> Option<BlockEntity> {
-        self.with_level(|_, level, _| level.new_block_entity_for_state(state))
+        self.with_level(|_, level, _| level.new_block_entity_for_state(state, pos))
     }
     /// The containers of the mod blocks' block entities, by block state
     /// (`native_block_entity_container`).
@@ -4495,7 +4500,7 @@ mod tests {
                 ("minecraft:oak_hanging_sign", true),
             ])
         {
-            match game.new_block_entity(name) {
+            match game.new_block_entity_of_block(name, [0; 3]) {
                 Some(super::BlockEntity::Sign(sign)) => {
                     assert_eq!(sign.hanging, hanging, "{name}")
                 }
@@ -4504,7 +4509,7 @@ mod tests {
         }
         // `createDefaultSignText`: a declared colour and glow on both sides of a new sign, black
         // and unlit on one that declares none.
-        let mut text = |name| match game.new_block_entity(name) {
+        let mut text = |name| match game.new_block_entity_of_block(name, [0; 3]) {
             Some(super::BlockEntity::Sign(sign)) => {
                 assert_eq!(sign.front.color, sign.back.color);
                 assert_eq!(sign.front.glowing, sign.back.glowing);
@@ -4515,9 +4520,12 @@ mod tests {
         assert_eq!(text("ruby:notice_banner"), (3, true));
         assert_eq!(text("ruby:board_shelf"), (15, false));
         assert_eq!(text("minecraft:oak_sign"), (15, false));
-        assert!(game.new_block_entity("ruby:road_sign").is_none());
+        assert!(
+            game.new_block_entity_of_block("ruby:road_sign", [0; 3])
+                .is_none()
+        );
         assert!(matches!(
-            game.new_block_entity("minecraft:white_banner"),
+            game.new_block_entity_of_block("minecraft:white_banner", [0; 3]),
             Some(super::BlockEntity::Banner(_))
         ));
         let _ = std::fs::remove_dir_all(&root);

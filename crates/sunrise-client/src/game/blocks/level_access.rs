@@ -72,7 +72,7 @@ impl LevelAccess for GameLevel<'_> {
         {
             return;
         }
-        if let Some(entity) = self.new_block_entity_for_state(state) {
+        if let Some(entity) = self.new_block_entity_for_state(state, [pos.x, pos.y, pos.z]) {
             self.world.block_entities.insert(key, entity);
         }
     }

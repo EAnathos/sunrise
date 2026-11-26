@@ -3,17 +3,18 @@ use mod_api::{BlockEntityDataView, ModBlockEntity};
 impl GameLevel<'_> {
     /// Initial saved data for a declared block entity (`EntityBlock.newBlockEntity`),
     /// fired inside the write that creates it (`LevelChunk.setBlockState`), on
-    /// a server and on a client of one. The declaration owns the type id; no
-    /// answer starts with an empty compound. The level is read-only, as
+    /// a server and on a client of one, with `pos` as `newBlockEntity(pos, state)` gets it.
+    /// The declaration owns the type id; no answer starts with an empty compound. The level is read-only, as
     /// `newBlockEntity` gets no level.
     #[inline(always)]
     pub(in crate::game) fn native_block_entity(
         &self,
         block: &str,
+        pos: [i32; 3],
         state: BlockStateId,
         entity: &mut Option<Compound>,
     ) {
-        self.fire_block_entity(block, state, entity);
+        self.fire_block_entity(block, pos, state, entity);
     }
     /// A hopper at `pos` is about to pick up `count` of `item`. Set `cancel` to leave the dropped stack in the world. Server-side.
     #[inline(always)]
