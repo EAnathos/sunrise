@@ -599,7 +599,7 @@ fn the_jump_riding_scale_follows_the_charge_on_a_jumpable_mount() {
                     passengers: Vec::new(),
                 }))
                 .unwrap();
-                game.tick_local_player(Vec::new(), 7, None).unwrap();
+                game.tick_remote_own_player().unwrap();
                 assert_eq!(scale(game), 0.0, "the tick off the horse resets the charge");
             });
         },
@@ -756,6 +756,18 @@ fn client_entity_tick_hears_items_orbs_tnt_falling_and_tracked_entities() {
     const CART: u32 = 35;
     const STAND: u32 = 36;
     const INTERACTION: u32 = 37;
+    // Each family the client ticks through its own list, one row apiece.
+    const KINDS: [(u32, &str); 9] = [
+        (38, "minecraft:firework_rocket"),
+        (39, "minecraft:eye_of_ender"),
+        (40, "minecraft:evoker_fangs"),
+        (41, "minecraft:fishing_bobber"),
+        (42, "minecraft:area_effect_cloud"),
+        (43, "minecraft:lingering_potion"),
+        (44, "minecraft:ominous_item_spawner"),
+        (45, "minecraft:lightning_bolt"),
+        (46, "minecraft:end_crystal"),
+    ];
     crate::game::in_own_process(
         "game::remote::tests::client_vanilla_reads_tests::client_entity_tick_hears_items_orbs_tnt_falling_and_tracked_entities",
         || {
@@ -832,6 +844,9 @@ fn client_entity_tick_hears_items_orbs_tnt_falling_and_tracked_entities() {
                     add(game, CART, "minecraft:minecart");
                     add(game, STAND, "minecraft:armor_stand");
                     add(game, INTERACTION, "minecraft:interaction");
+                    for (id, kind) in KINDS {
+                        add(game, id, kind);
+                    }
 
                     game.tick_remote().unwrap();
 
@@ -855,7 +870,10 @@ fn client_entity_tick_hears_items_orbs_tnt_falling_and_tracked_entities() {
                         (STAND, "minecraft:armor_stand"),
                         (INTERACTION, "minecraft:interaction"),
                         (PLAYER, "minecraft:player"),
-                    ] {
+                    ]
+                    .into_iter()
+                    .chain(KINDS)
+                    {
                         let pre_idx = events
                             .iter()
                             .position(|(phase, eid, k)| *phase == "pre" && *eid == id && k == kind)
@@ -880,6 +898,111 @@ fn client_entity_tick_hears_items_orbs_tnt_falling_and_tracked_entities() {
             });
         },
     );
+}
+
+/// A general entity row a mod declares (`general_ids` in `tick_remaining_client_entities`) is
+/// told like every other client entity: its `entity_tick_pre` is followed at once by its
+/// `entity_tick_post`, with the type's key as the kind.
+#[test]
+#[ignore = "daily"]
+fn client_entity_tick_hears_a_general_entity_row() {
+    use mod_api::{EntityTickPostEvent, EntityTickPreEvent, HostSide};
+    use std::sync::{Arc, Mutex};
+    const ROW: u32 = 50;
+    type Log = Arc<Mutex<Vec<(&'static str, u32, String)>>>;
+    struct Mod(Log);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Mod {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.declare_general_entity(
+                "ticker",
+                mod_api::GeneralEntityCategory::Misc,
+                0.5,
+                0.5,
+                None,
+                mod_api::GeneralSavePolicy::Save,
+                true,
+                false,
+                None,
+                8,
+                1,
+                1,
+                &[],
+            )
+            .unwrap();
+        }
+        fn entity_tick_pre(
+            &self,
+            host: HostSide<'_>,
+            event: &mut EntityTickPreEvent<'_>,
+        ) -> mod_api::Flow {
+            if matches!(host, HostSide::Client(_)) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(("pre", event.entity, event.kind.to_owned()));
+            }
+            mod_api::Flow::Continue
+        }
+        fn entity_tick_post(&self, host: HostSide<'_>, event: &mut EntityTickPostEvent<'_>) {
+            if matches!(host, HostSide::Client(_)) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(("post", event.entity, event.kind.to_owned()));
+            }
+        }
+    }
+    // A general type is declared once per process: a child runs only this test.
+    if crate::game::native_entity_refs::tests::run_fresh_cases(
+        "game::remote::tests::client_vanilla_reads_tests::client_entity_tick_hears_a_general_entity_row",
+        "SUNRISE_GENERAL_TICK_CHILD",
+        &["native"],
+    ) {
+        return;
+    }
+    let log: Log = Arc::default();
+    let mods = {
+        let log = log.clone();
+        move || vec![mod_api::ModEntry::new("test", Box::new(Mod(log.clone())))]
+    };
+    mod_platform::__private::initialize().unwrap();
+    // A general type is declared only while the registration phase is current.
+    let registration = mod_platform::__private::RegistrationGuard::open();
+    mod_platform::testing::with_mods(mods().into(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(&mods()).unwrap();
+        drop(registration);
+        with_client_game(|game| {
+            let _connection = join(game);
+            game.handle_packet(C::CustomPayload(
+                sunrise_protocol::packets::configuration::CustomPayload {
+                    channel: sunrise_protocol::general_entity::CHANNEL.into(),
+                    data: sunrise_protocol::general_entity::encode(
+                        &sunrise_protocol::general_entity::Message::Spawn {
+                            id: ROW as i32,
+                            uuid: 0x100 + u128::from(ROW),
+                            type_key: "test:ticker".into(),
+                            position: [2.5, 64.0, 2.5],
+                            rotation: [0.0, 0.0],
+                            velocity: [0.0; 3],
+                        },
+                    )
+                    .unwrap(),
+                },
+            ))
+            .unwrap();
+            game.tick_remote().unwrap();
+            let events = log.lock().unwrap();
+            let pre = events
+                .iter()
+                .position(|(p, e, k)| *p == "pre" && *e == ROW && k == "test:ticker")
+                .expect("the general row hears its Pre");
+            assert_eq!(
+                events.get(pre + 1).map(|(p, e, k)| (*p, *e, k.as_str())),
+                Some(("post", ROW, "test:ticker")),
+            );
+        });
+    });
 }
 
 /// A driven boat finishes its own `entity_tick_pre` / `entity_tick_post` before its local
