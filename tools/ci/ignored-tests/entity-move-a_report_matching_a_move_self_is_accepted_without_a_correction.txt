@@ -1,0 +1,1 @@
+sunrise-client game::native_entity_move_self_player_tests::a_report_matching_a_move_self_is_accepted_without_a_correction lib daily resources

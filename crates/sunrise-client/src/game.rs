@@ -1228,6 +1228,9 @@ mod native_entity_move_correction_tests;
 #[path = "game/modding/native_entity_move_player_tests.rs"]
 mod native_entity_move_player_tests;
 #[cfg(test)]
+#[path = "game/modding/native_entity_move_self_player_tests.rs"]
+mod native_entity_move_self_player_tests;
+#[cfg(test)]
 #[path = "game/modding/native_entity_move_sweep_tests.rs"]
 mod native_entity_move_sweep_tests;
 #[cfg(test)]

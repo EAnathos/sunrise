@@ -1,0 +1,1 @@
+sunrise-client game::native_entity_move_self_player_tests::a_report_that_missed_a_move_self_is_corrected_by_the_normal_path lib daily resources
