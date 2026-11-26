@@ -1120,6 +1120,7 @@ impl Game<'_> {
             .slot(pipeline)
             .map_err(PipelineDrawError::Pipeline)
     }
+
     /// Submit quads drawn by a mod pipeline: shorthand over [`Self::native_world_draw_vertices`]
     /// for pipelines using the default `PositionTexColor` vertex format and
     /// [`mod_api::PrimitiveTopology::Quads`]. Non-finite quads are skipped individually without
