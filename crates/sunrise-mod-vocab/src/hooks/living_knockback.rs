@@ -33,12 +33,13 @@ pub trait Hooks {
     /// a remembered player takes precedence over its last hurting mob, even when that player
     /// cannot resolve (then 0, without falling back). `kill_credit_main` lazily borrows that
     /// entity's current main-hand stack as [`ItemStackView`], or none when unknown, empty or
-    /// unrepresentable. Call [`ItemStackView::project`] only when components or an owned stack
-    /// are needed; unrelated component projection failure never suppresses the event. This is
-    /// not the immediate damage-source attacker. Accepted-hit memories, including a tame wolf's
-    /// owner, are committed before this read. Both are additions: NeoForge's
-    /// `LivingKnockBackEvent` doesn't carry them, and mods there read the pushed entity's kill
-    /// credit and its holder's main hand themselves.
+    /// unrepresentable. This is not the immediate damage-source attacker. Accepted-hit
+    /// memories, including a tame wolf's owner, are committed before this read. Both fields are
+    /// additions: NeoForge's `LivingKnockBackEvent` doesn't carry them, and mods there read
+    /// the pushed entity's kill credit and its holder's main hand themselves.
+    /// For any of the three stack views, use [`ItemStackView::get`] to read one stored override
+    /// even when an unrelated component cannot be projected. Use [`ItemStackView::project`]
+    /// for the whole patch or an owned stack. A failed projection never suppresses the event.
     #[notes = "Version 3 removes `entry` (`KnockbackEntry`) to fire one knockback moment matching NeoForge's `CommonHooks.onLivingKnockBack`, and lends `attacker_main`, `attacker_off`, and `kill_credit_main` lazily as `Option<ItemStackView<'_>>` so stack component projection failures never skip the event."]
     #[hook(
         dispatch = "api_carrier",

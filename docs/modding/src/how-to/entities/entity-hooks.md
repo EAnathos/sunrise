@@ -301,13 +301,11 @@ candidates also use vanilla dimensions.
 
 ## Living knockback entry
 
-`living_knockback` fires once per full-entry call, before resistance and motion changes.
-The read-only `entry` is `KnockbackEntry::Short` when the short overload delegated the push,
-otherwise `KnockbackEntry::Full`. To model doubling strength at both entries, double it
-once, then double it again only on `Short`: an input of 0.4 becomes 1.6 for `Short`
-and 0.8 for `Full`. There is no second hook dispatch. Two non-commuting listeners run
-in dispatch order, each completing its rewrites before the next; this does not simulate
-two separate passes over the listener list. Cancellation still leaves motion unchanged.
+`living_knockback` fires once per knockback operation that reaches the living push,
+before resistance and motion changes. The short overload delegates to the full one;
+it does not dispatch a second event. The engine casts strength to `f32` for the event
+and widens it back to `f64` after dispatch; `x` and `z` remain `f64`. Change those
+values to adjust the push, or cancel it to leave the entity's motion unchanged.
 
 On the server, `living.knockback(host, strength, [x, z])` enters the short overload. The
 entity moves away from `[x, z]`, and a player's own client gets the resulting velocity.
@@ -323,6 +321,11 @@ including a tame wolf's owner. An unresolved remembered player yields 0 and no s
 to the mob. After the remembered player expires, the recent mob may receive credit. This context is
 distinct from `attacker` and its captured source weapon, and the credited entity can differ from both
 the victim and the immediate attacker. NeoForge's `LivingKnockBackEvent` doesn't carry either field.
+
+`attacker_main`, `attacker_off`, and `kill_credit_main` lend `ItemStackView`s when available.
+Use `ItemStackView::get` for one stored override: it can read that override even if an
+unrelated component prevents a full projection. Use `ItemStackView::project` to read
+the whole patch or keep an owned stack after the callback.
 
 ## Living death
 
