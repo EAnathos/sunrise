@@ -322,8 +322,13 @@ impl Game<'_> {
         let Some(key) = self.container else {
             return Vec::new();
         };
-        let Some(entity) = self.world.block_entities.get(&key) else {
-            return Vec::new();
+        let entity = match self.world.block_entities.get(&key) {
+            // A server window's backing already holds every slot the packet opened.
+            Some(entity) if self.remote_menu_type().is_some() => {
+                return vec![(key, entity.slots().len())];
+            }
+            Some(entity) => entity,
+            None => return Vec::new(),
         };
         let own = (key, entity.slots().len());
         match self.chest_partner(key) {
