@@ -414,14 +414,11 @@ pub trait RenderAssets {
     /// Published asset/data read: available in Setup, Reloading and World.
     /// Resolve the handle of a registered compute pipeline ([`ComputePipeline`]) by ID once in
     /// `client_setup` and again in `client_resources_reloaded`, not each frame. Returns
-    /// [`ComputePipelineError::Unknown`] for an unregistered ID,
-    /// [`ComputePipelineError::Invalid`] when the shader did not build in the current resource
-    /// load or the device refuses it, and [`ComputePipelineError::UnsupportedFeature`] when it
+    /// [`RenderAssetError::Unknown`] for an unregistered ID,
+    /// [`RenderAssetError::Invalid`] when the shader did not build in the current resource
+    /// load or the device refuses it, and [`RenderAssetError::UnsupportedFeature`] when it
     /// needs subgroup operations the adapter lacks.
-    fn compute_pipeline(
-        &self,
-        id: &Identifier,
-    ) -> Result<ComputePipelineRef, ComputePipelineError> {
+    fn compute_pipeline(&self, id: &Identifier) -> Result<ComputePipelineRef, RenderAssetError> {
         let _ = id;
         unimplemented!("RenderAssets::compute_pipeline")
     }

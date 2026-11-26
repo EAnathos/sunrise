@@ -217,10 +217,7 @@ impl RenderAssets for Game<'_> {
                 .textured_render_type(BuiltinRenderType::EntityTranslucent, texture)
         })
     }
-    fn compute_pipeline(
-        &self,
-        id: &Identifier,
-    ) -> Result<ComputePipelineRef, ComputePipelineError> {
+    fn compute_pipeline(&self, id: &Identifier) -> Result<ComputePipelineRef, RenderAssetError> {
         CallbackOwner::call_host(|| self.pack.render.compute_pipeline(id))
     }
     fn pipeline_modifier(&self, id: &Identifier) -> Result<PipelineModifierRef, RenderAssetError> {

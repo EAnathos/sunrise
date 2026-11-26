@@ -364,6 +364,69 @@ struct TargetState<'a> {
     write_mask: wgpu::ColorWrites,
 }
 
+/// Why a render pipeline was not built for a target.
+#[derive(Debug)]
+enum PipelineBuildError {
+    /// `PolygonMode::Line` on a device without `POLYGON_MODE_LINE`.
+    PolygonLineUnsupported,
+    /// The device refused the pipeline.
+    Gpu(wgpu::Error),
+}
+
+impl std::fmt::Display for PipelineBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PolygonLineUnsupported => {
+                f.write_str("PolygonMode::Line requires the POLYGON_MODE_LINE device feature")
+            }
+            Self::Gpu(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// The depth-stencil state of a pipeline of `state` drawn into `target`.
+fn depth_stencil_state(
+    target: TargetState<'_>,
+    state: PipelineState,
+) -> Result<Option<wgpu::DepthStencilState>, PipelineBuildError> {
+    Ok(match (target.depth_format, state.depth_stencil) {
+        (Some(format), Some(ds)) => {
+            let compare = if target.standard_z {
+                ds.compare.flip_for_standard_z()
+            } else {
+                ds.compare
+            };
+            let (constant, slope_scale) = if target.standard_z {
+                (
+                    ds.depth_bias_constant.saturating_neg(),
+                    -ds.depth_bias_slope_scale,
+                )
+            } else {
+                (ds.depth_bias_constant, ds.depth_bias_slope_scale)
+            };
+            Some(wgpu::DepthStencilState {
+                format,
+                depth_write_enabled: Some(ds.write),
+                depth_compare: Some(wgpu_compare(compare)),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant,
+                    slope_scale,
+                    clamp: 0.0,
+                },
+            })
+        }
+        (Some(format), None) if target.force_depth_attachment => Some(wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        _ => None,
+    })
+}
+
 fn wgpu_compare(compare: DepthCompare) -> wgpu::CompareFunction {
     match compare {
         DepthCompare::Always => wgpu::CompareFunction::Always,
@@ -1321,7 +1384,9 @@ impl ModPipelines {
         }
     }
 
-    fn build_render_pipeline(
+    /// The device call both pipeline builders share: `depth_stencil` and `targets` are decided by
+    /// the caller, the primitive state and the error scopes are the same.
+    fn create_render_pipeline(
         device: &wgpu::Device,
         label: &str,
         pipeline_layout: &wgpu::PipelineLayout,
@@ -1329,68 +1394,16 @@ impl ModPipelines {
         fragment_shader: &wgpu::ShaderModule,
         vertex_layouts: &[OwnedVertexBufferLayout],
         state: PipelineState,
-        color_targets: &[Option<ColorTargetState>],
-        target: TargetState<'_>,
-    ) -> Result<wgpu::RenderPipeline, String> {
+        depth_stencil: Option<wgpu::DepthStencilState>,
+        targets: &[Option<wgpu::ColorTargetState>],
+    ) -> Result<wgpu::RenderPipeline, PipelineBuildError> {
         if state.polygon == PolygonMode::Line
             && !device
                 .features()
                 .contains(wgpu::Features::POLYGON_MODE_LINE)
         {
-            return Err("PolygonMode::Line requires the POLYGON_MODE_LINE device feature".into());
+            return Err(PipelineBuildError::PolygonLineUnsupported);
         }
-        let targets: Vec<Option<wgpu::ColorTargetState>> = target
-            .color_formats
-            .iter()
-            .enumerate()
-            .map(|(idx, &format)| {
-                let ct = color_targets.get(idx).copied().flatten()?;
-                Some(wgpu::ColorTargetState {
-                    format,
-                    blend: wgpu_blend_state(ct.blend),
-                    write_mask: wgpu_color_writes(ct.write) & target.write_mask,
-                })
-            })
-            .collect();
-        let depth_stencil = match (target.depth_format, state.depth_stencil) {
-            (Some(format), Some(ds)) => {
-                let compare = if target.standard_z {
-                    ds.compare.flip_for_standard_z()
-                } else {
-                    ds.compare
-                };
-                let (constant, slope_scale) = if target.standard_z {
-                    (
-                        ds.depth_bias_constant.saturating_neg(),
-                        -ds.depth_bias_slope_scale,
-                    )
-                } else {
-                    (ds.depth_bias_constant, ds.depth_bias_slope_scale)
-                };
-                Some(wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(ds.write),
-                    depth_compare: Some(wgpu_compare(compare)),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant,
-                        slope_scale,
-                        clamp: 0.0,
-                    },
-                })
-            }
-            (Some(format), None) if target.force_depth_attachment => {
-                Some(wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                })
-            }
-            _ => None,
-        };
-
         let buffers = wgpu_buffer_layouts(vertex_layouts);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -1418,7 +1431,7 @@ impl ModPipelines {
                 module: fragment_shader,
                 entry_point: Some(ENTRY),
                 compilation_options: Default::default(),
-                targets: &targets,
+                targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -1427,8 +1440,46 @@ impl ModPipelines {
         let validation = pollster::block_on(validation.pop());
         match internal.or(validation) {
             None => Ok(pipeline),
-            Some(error) => Err(error.to_string()),
+            Some(error) => Err(PipelineBuildError::Gpu(error)),
         }
+    }
+
+    fn build_render_pipeline(
+        device: &wgpu::Device,
+        label: &str,
+        pipeline_layout: &wgpu::PipelineLayout,
+        vertex_shader: &wgpu::ShaderModule,
+        fragment_shader: &wgpu::ShaderModule,
+        vertex_layouts: &[OwnedVertexBufferLayout],
+        state: PipelineState,
+        color_targets: &[Option<ColorTargetState>],
+        target: TargetState<'_>,
+    ) -> Result<wgpu::RenderPipeline, PipelineBuildError> {
+        let targets: Vec<Option<wgpu::ColorTargetState>> = target
+            .color_formats
+            .iter()
+            .enumerate()
+            .map(|(idx, &format)| {
+                let ct = color_targets.get(idx).copied().flatten()?;
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: wgpu_blend_state(ct.blend),
+                    write_mask: wgpu_color_writes(ct.write) & target.write_mask,
+                })
+            })
+            .collect();
+        let depth_stencil = depth_stencil_state(target, state)?;
+        Self::create_render_pipeline(
+            device,
+            label,
+            pipeline_layout,
+            vertex_shader,
+            fragment_shader,
+            vertex_layouts,
+            state,
+            depth_stencil,
+            &targets,
+        )
     }
 
     fn build_oit_render_pipeline(
@@ -1440,15 +1491,7 @@ impl ModPipelines {
         vertex_layouts: &[OwnedVertexBufferLayout],
         state: PipelineState,
         stage: super::oit::Stage,
-    ) -> Result<wgpu::RenderPipeline, String> {
-        if state.polygon == PolygonMode::Line
-            && !device
-                .features()
-                .contains(wgpu::Features::POLYGON_MODE_LINE)
-        {
-            return Err("PolygonMode::Line requires the POLYGON_MODE_LINE device feature".into());
-        }
-        let targets = super::oit::stage_targets(stage);
+    ) -> Result<wgpu::RenderPipeline, PipelineBuildError> {
         let (depth_compare, bias) = match state.depth_stencil {
             Some(ds) => (
                 wgpu_compare(ds.compare),
@@ -1460,51 +1503,25 @@ impl ModPipelines {
             ),
             None => (wgpu::CompareFunction::GreaterEqual, Default::default()),
         };
-        let buffers = wgpu_buffer_layouts(vertex_layouts);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: vertex_shader,
-                entry_point: Some(ENTRY),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu_topology(state.topology),
-                cull_mode: state.cull.then_some(wgpu::Face::Back),
-                polygon_mode: match state.polygon {
-                    PolygonMode::Line => wgpu::PolygonMode::Line,
-                    _ => wgpu::PolygonMode::Fill,
-                },
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                // OIT passes attach depth read-only (`depth_ops: None`).
-                depth_write_enabled: Some(false),
-                depth_compare: Some(depth_compare),
-                stencil: Default::default(),
-                bias,
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: fragment_shader,
-                entry_point: Some(ENTRY),
-                compilation_options: Default::default(),
-                targets: &targets,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let internal = pollster::block_on(internal.pop());
-        let validation = pollster::block_on(validation.pop());
-        match internal.or(validation) {
-            None => Ok(pipeline),
-            Some(error) => Err(error.to_string()),
-        }
+        // OIT passes attach depth read-only (`depth_ops: None`).
+        let depth_stencil = wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(depth_compare),
+            stencil: Default::default(),
+            bias,
+        };
+        Self::create_render_pipeline(
+            device,
+            label,
+            pipeline_layout,
+            vertex_shader,
+            fragment_shader,
+            vertex_layouts,
+            state,
+            Some(depth_stencil),
+            &super::oit::stage_targets(stage),
+        )
     }
 
     fn build_oit_stages(
@@ -1862,7 +1879,8 @@ impl ModPipelines {
                 standard_z: false,
                 write_mask: wgpu::ColorWrites::ALL,
             },
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         let oit = if let Some(variants) = &built.oit
             && super::oit::supported(device)
         {

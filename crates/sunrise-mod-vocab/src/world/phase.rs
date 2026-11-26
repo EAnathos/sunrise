@@ -241,8 +241,8 @@ impl crate::RenderAssets for EmptyClientReloadServices {
     fn compute_pipeline(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::ComputePipelineRef, crate::ComputePipelineError> {
-        Err(crate::ComputePipelineError::Unknown)
+    ) -> Result<crate::ComputePipelineRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn pipeline_modifier(
         &self,

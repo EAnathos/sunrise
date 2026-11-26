@@ -7,11 +7,12 @@
 //! to the renderer (`gfx::mod_pipelines`). A required pipeline the load cannot build fails the
 //! load; an optional one is logged and left out. A frame reads none of this by name.
 use mod_api::{
-    BUILTIN_RENDER_TYPE_IDS, BlendFactor, ColorTargetState, DepthCompare, Identifier,
-    LayeringTransform, PackGlslInput, PackPassSlot, PackUniformType, PackUniformValue,
-    PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
+    BUILTIN_RENDER_TYPE_IDS, BindGroupLayoutError, BlendFactor, ColorTargetState,
+    ComputePipelineValidationError, DepthCompare, Identifier, LayeringTransform, PackGlslInput,
+    PackPassSlot, PackUniformType, PackUniformValue, PipelineBlend, PipelineModifier,
+    PipelineModifierError, PipelineModifierRef, PipelineState, PipelineStateError, PipelineTexture,
     PipelineTextureError, PrimitiveTopology, RenderAssetError, RenderPipeline, RenderPipelineRef,
-    RenderTypeRef,
+    RenderTypeRef, ShaderDefineError, VertexBindingsError,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -51,11 +52,31 @@ pub enum RegistrationError {
         id: Identifier,
     },
     InvalidPackBinding(PackBindingRegistrationError),
-    InvalidShaderDefine(String),
-    InvalidPipelineState(String),
-    InvalidVertexFormat(String),
-    InvalidBindGroupLayout(String),
-    InvalidComputePipeline(String),
+    InvalidShaderDefine {
+        owner: String,
+        id: Identifier,
+        error: ShaderDefineError,
+    },
+    InvalidPipelineState {
+        owner: String,
+        id: Identifier,
+        error: PipelineStateError,
+    },
+    InvalidVertexFormat {
+        owner: String,
+        id: Identifier,
+        error: VertexBindingsError,
+    },
+    InvalidBindGroupLayout {
+        owner: String,
+        id: Identifier,
+        error: BindGroupLayoutError,
+    },
+    InvalidComputePipeline {
+        owner: String,
+        id: Identifier,
+        error: ComputePipelineValidationError,
+    },
     AlreadyPublished,
 }
 
@@ -94,11 +115,21 @@ impl std::fmt::Display for RegistrationError {
                 "mod {owner}: pipeline {id} collides with earlier registration from mod {earlier}"
             ),
             Self::InvalidPackBinding(error) => write!(f, "{error}"),
-            Self::InvalidShaderDefine(reason) => f.write_str(reason),
-            Self::InvalidPipelineState(reason) => f.write_str(reason),
-            Self::InvalidVertexFormat(reason) => f.write_str(reason),
-            Self::InvalidBindGroupLayout(reason) => f.write_str(reason),
-            Self::InvalidComputePipeline(reason) => f.write_str(reason),
+            Self::InvalidShaderDefine { owner, id, error } => {
+                write!(f, "mod {owner}: pipeline {id}: {error}")
+            }
+            Self::InvalidPipelineState { owner, id, error } => {
+                write!(f, "mod {owner}: pipeline {id}: {error}")
+            }
+            Self::InvalidVertexFormat { owner, id, error } => {
+                write!(f, "mod {owner}: pipeline {id}: {error}")
+            }
+            Self::InvalidBindGroupLayout { owner, id, error } => {
+                write!(f, "mod {owner}: pipeline {id}: {error}")
+            }
+            Self::InvalidComputePipeline { owner, id, error } => {
+                write!(f, "mod {owner}: compute pipeline {id}: {error}")
+            }
             Self::AlreadyPublished => f.write_str("pipeline registrations were already published"),
         }
     }
@@ -109,6 +140,11 @@ impl std::error::Error for RegistrationError {
         match self {
             Self::Read { error, .. } => Some(error),
             Self::Parse { error, .. } => Some(error),
+            Self::InvalidShaderDefine { error, .. } => Some(error),
+            Self::InvalidPipelineState { error, .. } => Some(error),
+            Self::InvalidVertexFormat { error, .. } => Some(error),
+            Self::InvalidBindGroupLayout { error, .. } => Some(error),
+            Self::InvalidComputePipeline { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -166,34 +202,31 @@ pub fn register(
                 id: pipeline.id.clone(),
             });
         }
-        if let Err(reason) = pipeline.validate_defines() {
-            return Err(RegistrationError::InvalidShaderDefine(format!(
-                "mod {}: pipeline {}: {reason}",
-                pipeline.owner(),
-                pipeline.id
-            )));
-        }
-        if let Err(reason) = pipeline.validate_state() {
-            return Err(RegistrationError::InvalidPipelineState(format!(
-                "mod {}: pipeline {}: {reason}",
-                pipeline.owner(),
-                pipeline.id
-            )));
-        }
-        if let Err(reason) = pipeline.validate_vertex_bindings() {
-            return Err(RegistrationError::InvalidVertexFormat(format!(
-                "mod {}: pipeline {}: {reason}",
-                pipeline.owner(),
-                pipeline.id
-            )));
-        }
-        if let Err(reason) = pipeline.validate_bind_group_layout() {
-            return Err(RegistrationError::InvalidBindGroupLayout(format!(
-                "mod {}: pipeline {}: {reason}",
-                pipeline.owner(),
-                pipeline.id
-            )));
-        }
+        let (owner, id) = (pipeline.owner().to_owned(), pipeline.id.clone());
+        pipeline
+            .validate_defines()
+            .map_err(|error| RegistrationError::InvalidShaderDefine {
+                owner: owner.clone(),
+                id: id.clone(),
+                error,
+            })?;
+        pipeline
+            .validate_state()
+            .map_err(|error| RegistrationError::InvalidPipelineState {
+                owner: owner.clone(),
+                id: id.clone(),
+                error,
+            })?;
+        pipeline.validate_vertex_bindings().map_err(|error| {
+            RegistrationError::InvalidVertexFormat {
+                owner: owner.clone(),
+                id: id.clone(),
+                error,
+            }
+        })?;
+        pipeline
+            .validate_bind_group_layout()
+            .map_err(|error| RegistrationError::InvalidBindGroupLayout { owner, id, error })?;
     }
     validate_pack_bindings(&pipelines).map_err(RegistrationError::InvalidPackBinding)?;
     REGISTERED
@@ -665,7 +698,7 @@ pub enum ModifierRegistrationError {
     InvalidState {
         owner: String,
         id: Identifier,
-        reason: String,
+        error: PipelineModifierError,
     },
     AlreadyPublished,
 }
@@ -678,8 +711,8 @@ impl std::fmt::Display for ModifierRegistrationError {
                 f,
                 "mod {owner}: pipeline modifier {id} collides with earlier registration from mod {earlier}"
             ),
-            Self::InvalidState { owner, id, reason } => {
-                write!(f, "mod {owner}: pipeline modifier {id}: {reason}")
+            Self::InvalidState { owner, id, error } => {
+                write!(f, "mod {owner}: pipeline modifier {id}: {error}")
             }
             Self::AlreadyPublished => {
                 f.write_str("pipeline modifier registrations were already published")
@@ -688,7 +721,14 @@ impl std::fmt::Display for ModifierRegistrationError {
     }
 }
 
-impl std::error::Error for ModifierRegistrationError {}
+impl std::error::Error for ModifierRegistrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidState { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Validate a modifier registration list without touching process-global state.
 pub fn validate_modifiers(modifiers: &[PipelineModifier]) -> Result<(), ModifierRegistrationError> {
@@ -701,13 +741,13 @@ pub fn validate_modifiers(modifiers: &[PipelineModifier]) -> Result<(), Modifier
                 id: modifier.id.clone(),
             });
         }
-        if let Err(reason) = modifier.validate() {
-            return Err(ModifierRegistrationError::InvalidState {
+        modifier
+            .validate()
+            .map_err(|error| ModifierRegistrationError::InvalidState {
                 owner: modifier.owner().to_owned(),
                 id: modifier.id.clone(),
-                reason: reason.to_string(),
-            });
-        }
+                error,
+            })?;
     }
     Ok(())
 }
@@ -1089,6 +1129,84 @@ struct TexturedRenderTypes {
     made: Vec<(BuiltinRenderType, Identifier)>,
 }
 
+/// Why one registered pipeline did not build.
+#[derive(Debug)]
+pub enum PipelineRefusal {
+    Define(ShaderDefineError),
+    State(PipelineStateError),
+    VertexBindings(VertexBindingsError),
+    BindGroupLayout(BindGroupLayoutError),
+    /// A shader or include file could not be read.
+    Unreadable {
+        file: String,
+        cause: String,
+    },
+    /// A shader file is missing from the resources.
+    NotFound {
+        file: String,
+    },
+    /// Checking the shader panicked (contained); `what` names what was checked.
+    Panicked {
+        file: String,
+        what: &'static str,
+        panic: String,
+    },
+    /// The shader did not translate: every problem found, joined.
+    Translation(String),
+    Texture(PipelineTextureError),
+}
+
+impl std::fmt::Display for PipelineRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Define(error) => write!(f, "{error}"),
+            Self::State(error) => write!(f, "{error}"),
+            Self::VertexBindings(error) => write!(f, "{error}"),
+            Self::BindGroupLayout(error) => write!(f, "{error}"),
+            Self::Unreadable { file, cause } => write!(f, "{file}: {cause}"),
+            Self::NotFound { file } => write!(f, "{file}: not found"),
+            Self::Panicked { file, what, panic } => {
+                write!(f, "{file}: checking {what} panicked: {panic}")
+            }
+            Self::Translation(problems) => f.write_str(problems),
+            Self::Texture(cause) => write!(f, "its texture: {}", texture_refusal(*cause)),
+        }
+    }
+}
+
+/// One required pipeline a load could not build.
+#[derive(Debug)]
+pub struct RefusedPipeline {
+    pub id: Identifier,
+    pub owner: String,
+    pub reason: PipelineRefusal,
+}
+
+/// A load that failed because required pipelines did not build: every one of them, in
+/// registration order.
+#[derive(Debug)]
+pub struct PipelineLoadError {
+    pub refused: Vec<RefusedPipeline>,
+}
+
+impl std::fmt::Display for PipelineLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, refused) in self.refused.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(
+                f,
+                "required render pipeline {} from mod {} refused: {}",
+                refused.id, refused.owner, refused.reason
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for PipelineLoadError {}
+
 impl Pipelines {
     /// Build every registered pipeline from `source`, for the load of `generation`. An optional
     /// pipeline whose file is missing or refused is logged with its reason and the others build;
@@ -1096,7 +1214,7 @@ impl Pipelines {
     pub fn load(
         source: &crate::resource_source::ResourceSource,
         generation: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PipelineLoadError> {
         let read = |file: &str| match source.read_to_string(file) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1118,12 +1236,17 @@ impl Pipelines {
         registered: &[RenderPipeline],
         generation: u64,
         read: impl Fn(&str) -> Result<Option<String>, String> + Sync,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PipelineLoadError> {
         let mut required = Vec::new();
-        let read_stage = |file: &str| -> Result<String, String> {
+        let read_stage = |file: &str| -> Result<String, PipelineRefusal> {
             read(file)
-                .map_err(|cause| format!("{file}: {cause}"))?
-                .ok_or_else(|| format!("{file}: not found"))
+                .map_err(|cause| PipelineRefusal::Unreadable {
+                    file: file.to_owned(),
+                    cause,
+                })?
+                .ok_or_else(|| PipelineRefusal::NotFound {
+                    file: file.to_owned(),
+                })
         };
         let include = |id: &str| -> Result<Option<String>, String> {
             let Some((ns, rest)) = id.split_once(':') else {
@@ -1168,17 +1291,17 @@ impl Pipelines {
                 let mod_bindings = mod_bindings_from_layout(&pipeline.bind_group_layout);
                 let loaded = pipeline
                     .validate_defines()
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| pipeline.validate_state().map_err(|e| e.to_string()))
+                    .map_err(PipelineRefusal::Define)
+                    .and_then(|()| pipeline.validate_state().map_err(PipelineRefusal::State))
                     .and_then(|()| {
                         pipeline
                             .validate_vertex_bindings()
-                            .map_err(|e| e.to_string())
+                            .map_err(PipelineRefusal::VertexBindings)
                     })
                     .and_then(|()| {
                         pipeline
                             .validate_bind_group_layout()
-                            .map_err(|e| e.to_string())
+                            .map_err(PipelineRefusal::BindGroupLayout)
                     })
                     .and_then(|()| {
                         let vertex = read_stage(&vertex_file)?;
@@ -1204,13 +1327,19 @@ impl Pipelines {
                         let built_program = crate::crash::contain(|| {
                             sunrise_mod_pipeline::translate(&sources, &options, &include)
                         })
-                        .map_err(|panic| format!("{fragment_file}: checking it panicked: {panic}"))?
+                        .map_err(|panic| PipelineRefusal::Panicked {
+                            file: fragment_file.clone(),
+                            what: "it",
+                            panic,
+                        })?
                         .map_err(|problems| {
-                            problems
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join("; ")
+                            PipelineRefusal::Translation(
+                                problems
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join("; "),
+                            )
                         })?;
                         let blend = target_zero_blend(&pipeline.color_targets);
                         let oit = if pipeline.order_independent && blend != PipelineBlend::Opaque {
@@ -1220,15 +1349,19 @@ impl Pipelines {
                                     &sources, &options, additive, &include,
                                 )
                             })
-                            .map_err(|panic| {
-                                format!("{fragment_file}: checking OIT variants panicked: {panic}")
+                            .map_err(|panic| PipelineRefusal::Panicked {
+                                file: fragment_file.clone(),
+                                what: "OIT variants",
+                                panic,
                             })?
                             .map_err(|problems| {
-                                problems
-                                    .iter()
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
+                                PipelineRefusal::Translation(
+                                    problems
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join("; "),
+                                )
                             })?;
                             let [d, t, a] = variants;
                             Some(Arc::new([d.translated, t.translated, a.translated]))
@@ -1240,9 +1373,9 @@ impl Pipelines {
                     .and_then(|(built_program, oit)| {
                         let texture = match &pipeline.texture {
                             None => None,
-                            Some(texture) => Some(load_texture(texture).map_err(|cause| {
-                                format!("its texture: {}", texture_refusal(cause))
-                            })?),
+                            Some(texture) => {
+                                Some(load_texture(texture).map_err(PipelineRefusal::Texture)?)
+                            }
                         };
                         Ok((built_program, oit, texture))
                     });
@@ -1266,15 +1399,20 @@ impl Pipelines {
                         push_constant_size: pipeline.push_constant_size,
                     }),
                     Err(reason) => {
-                        let refusal = format!(
-                            "render pipeline {} from mod {} refused: {reason}",
-                            pipeline.id,
-                            pipeline.owner()
-                        );
+                        let refused = RefusedPipeline {
+                            id: pipeline.id.clone(),
+                            owner: pipeline.owner().to_owned(),
+                            reason,
+                        };
                         if pipeline.optional {
-                            log::warn!("Sunrise: {refusal}");
+                            log::warn!(
+                                "Sunrise: render pipeline {} from mod {} refused: {}",
+                                refused.id,
+                                refused.owner,
+                                refused.reason
+                            );
                         } else {
-                            required.push(format!("required {refusal}"));
+                            required.push(refused);
                         }
                         None
                     }
@@ -1282,7 +1420,7 @@ impl Pipelines {
             })
             .collect();
         if !required.is_empty() {
-            return Err(required.join("; "));
+            return Err(PipelineLoadError { refused: required });
         }
         Ok(Self {
             keys: registered.iter().map(|p| p.id.clone()).collect(),
@@ -2093,7 +2231,8 @@ void main() {
             }
             other => Ok(stub_asset(other)),
         })
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(
             error.starts_with(
                 "required render pipeline example:beam from mod  refused: assets/example/shaders/core/beam.fsh:"
@@ -2147,7 +2286,7 @@ void main() {
         let registered = [pipeline("example:glow", "example:core/glow")];
         let error = Pipelines::build(&registered, 7, |_| Ok(None)).unwrap_err();
         assert_eq!(
-            error,
+            error.to_string(),
             "required render pipeline example:glow from mod  refused: assets/example/shaders/core/glow.vsh: not found"
         );
     }
@@ -2259,6 +2398,7 @@ void main() {
         let built = |id| {
             Pipelines::build(&[pipeline(id)], 1, shader)
                 .map(|set| set.built()[0].as_ref().unwrap().texture.clone().unwrap())
+                .map_err(|error| error.to_string())
         };
         assert_eq!(
             built("minecraft:block/stone"),

@@ -2892,7 +2892,7 @@ pub struct RenderCapabilities {
     pub read_write_storage: Vec<RenderTargetFormat>,
     /// Whether the adapter runs compute shaders that use subgroup operations
     /// (`GL_KHR_shader_subgroup_*`). A [`crate::ComputePipeline`] that uses them is refused with
-    /// [`crate::ComputePipelineError::UnsupportedFeature`] without it.
+    /// [`RenderAssetError::UnsupportedFeature`] without it.
     pub subgroup: bool,
     /// Whether an indirect draw's `first_instance` may be non-zero on this adapter
     /// (`INDIRECT_FIRST_INSTANCE`).
@@ -4217,7 +4217,8 @@ impl RenderPipelineRef {
     }
 }
 
-/// Why a render asset (a pipeline or a render type) could not be resolved or drawn with.
+/// Why a render asset (a render pipeline, a compute pipeline or a render type) could not be
+/// resolved or drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 // no wire: refusal of a local client render-asset lookup or draw.
@@ -4225,9 +4226,13 @@ pub enum RenderAssetError {
     /// No pipeline or built-in render type has this id.
     Unknown,
     /// The asset exists, but cannot be used: a pipeline's shader is missing or was refused in the
-    /// current resources (the log names the pipeline and the reason), or a render type takes no
-    /// texture and a draw asked for one.
+    /// current resources, or for a compute pipeline the device refuses it (workgroup size,
+    /// workgroup storage or binding counts over the device's limits); the log names the pipeline
+    /// and the reason. Or a render type takes no texture and a draw asked for one.
     Invalid,
+    /// A compute pipeline's shader uses a device feature the adapter lacks (subgroup operations,
+    /// [`crate::RenderCapabilities::subgroup`]): never a silent wrong result.
+    UnsupportedFeature,
     /// A successful resource reload superseded the handle's generation.
     Stale,
 }

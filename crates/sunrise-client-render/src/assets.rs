@@ -280,7 +280,7 @@ impl RenderAssets {
     pub fn compute_pipeline(
         &self,
         id: &mod_api::Identifier,
-    ) -> std::result::Result<mod_api::ComputePipelineRef, mod_api::ComputePipelineError> {
+    ) -> std::result::Result<mod_api::ComputePipelineRef, mod_api::RenderAssetError> {
         self.mod_pipelines.compute().resolve(id)
     }
 

@@ -1354,7 +1354,7 @@ impl Game<'_> {
         let slot = compute.slot(pipeline).map_err(Refused::Pipeline)?;
         let built = compute.built()[slot as usize]
             .as_ref()
-            .ok_or(Refused::Pipeline(mod_api::ComputePipelineError::Invalid))?;
+            .ok_or(Refused::Pipeline(mod_api::RenderAssetError::Invalid))?;
         let kind = match workgroups {
             Ok(counts) => {
                 let max = gpu.max_compute_workgroups_per_dimension();

@@ -5,10 +5,10 @@
 //! translates it through [`sunrise_mod_pipeline::translate_compute`] and hands validated naga
 //! modules to the renderer (`gfx::mod_compute`), which checks them against its device's limits
 //! and features. A compute pipeline the load cannot build is logged and resolves to
-//! [`ComputePipelineError::Invalid`]; it never fails the load, as no frame depends on it.
+//! [`RenderAssetError::Invalid`]; it never fails the load, as no frame depends on it.
 
 use crate::mod_pipelines::RegistrationError;
-use mod_api::{ComputePipeline, ComputePipelineError, ComputePipelineRef, Identifier};
+use mod_api::{ComputePipeline, ComputePipelineRef, Identifier, RenderAssetError};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use sunrise_mod_pipeline::{
@@ -30,13 +30,13 @@ pub fn register(pipelines: Vec<ComputePipeline>) -> Result<(), RegistrationError
                 id: pipeline.id.clone(),
             });
         }
-        if let Err(reason) = pipeline.validate() {
-            return Err(RegistrationError::InvalidComputePipeline(format!(
-                "mod {}: compute pipeline {}: {reason}",
-                pipeline.owner(),
-                pipeline.id
-            )));
-        }
+        pipeline
+            .validate()
+            .map_err(|error| RegistrationError::InvalidComputePipeline {
+                owner: pipeline.owner().to_owned(),
+                id: pipeline.id.clone(),
+                error,
+            })?;
     }
     REGISTERED
         .set(pipelines)
@@ -200,23 +200,23 @@ impl ComputeSet {
             .find_map(|(s, reason)| (*s == slot).then_some(*reason))
     }
 
-    fn error_of(&self, slot: usize) -> Option<ComputePipelineError> {
+    fn error_of(&self, slot: usize) -> Option<RenderAssetError> {
         match self.refusal(slot) {
-            Some(Refusal::UnsupportedFeature) => Some(ComputePipelineError::UnsupportedFeature),
-            Some(Refusal::Invalid) => Some(ComputePipelineError::Invalid),
+            Some(Refusal::UnsupportedFeature) => Some(RenderAssetError::UnsupportedFeature),
+            Some(Refusal::Invalid) => Some(RenderAssetError::Invalid),
             None => None,
         }
     }
 
     /// The handle of the registered compute pipeline `id` in this load.
-    pub fn resolve(&self, id: &Identifier) -> Result<ComputePipelineRef, ComputePipelineError> {
+    pub fn resolve(&self, id: &Identifier) -> Result<ComputePipelineRef, RenderAssetError> {
         let slot = self
             .keys
             .iter()
             .position(|registered| registered == id)
-            .ok_or(ComputePipelineError::Unknown)?;
+            .ok_or(RenderAssetError::Unknown)?;
         if self.built[slot].is_none() {
-            return Err(ComputePipelineError::Invalid);
+            return Err(RenderAssetError::Invalid);
         }
         if let Some(error) = self.error_of(slot) {
             return Err(error);
@@ -228,19 +228,19 @@ impl ComputeSet {
     }
 
     /// The slot a handle dispatches with, checked once when a dispatch is recorded.
-    pub fn slot(&self, pipeline: ComputePipelineRef) -> Result<u32, ComputePipelineError> {
+    pub fn slot(&self, pipeline: ComputePipelineRef) -> Result<u32, RenderAssetError> {
         use mod_api::__private::game::Fields;
         let fields = pipeline.fields();
         if fields.generation != self.generation {
-            return Err(ComputePipelineError::Stale);
+            return Err(RenderAssetError::Stale);
         }
         if let Some(error) = self.error_of(fields.slot as usize) {
             return Err(error);
         }
         match self.built.get(fields.slot as usize) {
             Some(Some(_)) => Ok(fields.slot),
-            Some(None) => Err(ComputePipelineError::Invalid),
-            None => Err(ComputePipelineError::Unknown),
+            Some(None) => Err(RenderAssetError::Invalid),
+            None => Err(RenderAssetError::Unknown),
         }
     }
 }
@@ -285,11 +285,11 @@ mod tests {
         assert_eq!(set.slot(handle), Ok(0));
         assert_eq!(
             set.resolve(&id("mine:gone")),
-            Err(ComputePipelineError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
         assert_eq!(
             set.resolve(&id("mine:other")),
-            Err(ComputePipelineError::Unknown)
+            Err(RenderAssetError::Unknown)
         );
     }
 
@@ -298,12 +298,12 @@ mod tests {
         let first = ComputeSet::build(&[pipeline("mine:count")], 1, read);
         let handle = first.resolve(&id("mine:count")).unwrap();
         let second = ComputeSet::build(&[pipeline("mine:count")], 2, read);
-        assert_eq!(second.slot(handle), Err(ComputePipelineError::Stale));
+        assert_eq!(second.slot(handle), Err(RenderAssetError::Stale));
         assert!(second.refuse(0, Refusal::UnsupportedFeature));
         assert!(!second.refuse(0, Refusal::Invalid));
         assert_eq!(
             second.resolve(&id("mine:count")),
-            Err(ComputePipelineError::UnsupportedFeature)
+            Err(RenderAssetError::UnsupportedFeature)
         );
     }
 

@@ -7,10 +7,10 @@
 //! registered on the same registrar NeoForge's `RegisterRenderPipelinesEvent` gives render
 //! pipelines.
 
-use crate::client::render_pipeline::{is_valid_glsl_define_value, is_valid_glsl_identifier};
 use crate::{
     BindGroupLayout, BindGroupLayoutError, BufferError, DrawBindings, FramePassId, FramePassRef,
-    FrameTarget, Identifier, RenderLevelStage, StorageBufferRef,
+    FrameTarget, Identifier, RenderAssetError, RenderLevelStage, ShaderDefineError, ShaderDefines,
+    StorageBufferRef,
 };
 
 /// A compute pipeline registered with `event.compute_pipeline(..)` in
@@ -34,10 +34,8 @@ pub struct ComputePipeline {
     /// supply it. `.csh` is the one extension (Iris/OptiFine's compute suffix, beside
     /// `core/<path>.vsh` and `.fsh`).
     pub shader: Identifier,
-    /// Preprocessor defines `(name, value)`: each `name` a valid non-`GL_` GLSL identifier, each
-    /// `value` (when present) a non-empty single-line token without comments, backslashes or
-    /// `#`.
-    pub defines: Vec<(String, Option<String>)>,
+    /// Preprocessor defines, checked by the rule of [`ShaderDefines`].
+    pub defines: ShaderDefines,
     /// The entries the shader binds, in one bind group.
     pub bind_group_layout: BindGroupLayout,
 }
@@ -50,7 +48,7 @@ impl ComputePipeline {
                 owner: String::new(),
                 id,
                 shader,
-                defines: Vec::new(),
+                defines: ShaderDefines::default(),
                 bind_group_layout: BindGroupLayout::default(),
             },
         }
@@ -66,26 +64,37 @@ impl ComputePipeline {
     }
 
     /// Check the declared defines and layout, as the engine does when it freezes registrations.
-    pub fn validate(&self) -> Result<(), String> {
-        for (name, value) in &self.defines {
-            if !is_valid_glsl_identifier(name) || name.starts_with("GL_") {
-                return Err(format!(
-                    "invalid shader define name {name:?}: expected a valid non-GL_ GLSL identifier"
-                ));
-            }
-            if let Some(value) = value
-                && !is_valid_glsl_define_value(value)
-            {
-                return Err(format!(
-                    "invalid shader define value for {name}: {value:?} must be a non-empty single-line token without comments, backslashes, or '#'"
-                ));
-            }
-        }
+    pub fn validate(&self) -> Result<(), ComputePipelineValidationError> {
+        self.defines
+            .validate()
+            .map_err(ComputePipelineValidationError::Define)?;
         self.bind_group_layout
             .validate(false)
-            .map_err(|e: BindGroupLayoutError| format!("bind group layout: {e:?}"))
+            .map_err(ComputePipelineValidationError::BindGroupLayout)
     }
 }
+
+/// Why a [`ComputePipeline`] was refused ([`ComputePipeline::validate`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client compute-pipeline registration.
+pub enum ComputePipelineValidationError {
+    /// A declared define breaks the [`ShaderDefines`] rule.
+    Define(ShaderDefineError),
+    /// The declared bind group layout is invalid.
+    BindGroupLayout(BindGroupLayoutError),
+}
+
+impl std::fmt::Display for ComputePipelineValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Define(error) => write!(f, "{error}"),
+            Self::BindGroupLayout(error) => write!(f, "bind group layout: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ComputePipelineValidationError {}
 
 /// Builds a [`ComputePipeline`] ([`ComputePipeline::builder`]).
 #[derive(Clone, Debug)]
@@ -104,16 +113,14 @@ impl ComputePipelineBuilder {
 
     /// Define a preprocessor flag `#define NAME` (vanilla's `withShaderDefine(key)`).
     pub fn define(mut self, name: impl Into<String>) -> Self {
-        self.pipeline.defines.push((name.into(), None));
+        self.pipeline.defines.push(name.into(), None);
         self
     }
 
     /// Define a preprocessor macro `#define NAME VALUE` (vanilla's
     /// `withShaderDefine(key, value)`).
     pub fn define_value(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.pipeline
-            .defines
-            .push((name.into(), Some(value.into())));
+        self.pipeline.defines.push(name.into(), Some(value.into()));
         self
     }
 
@@ -210,24 +217,6 @@ impl ComputePipelineRef {
     }
 }
 
-/// Why a compute pipeline could not be resolved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-// no wire: refusal of a local client compute-pipeline lookup.
-pub enum ComputePipelineError {
-    /// No mod registered a compute pipeline of this id.
-    Unknown,
-    /// The pipeline is registered, but the current resources give it no usable shader, or the
-    /// device refuses it (workgroup size, workgroup storage or binding counts over the device's
-    /// limits). The log names the pipeline and the reason.
-    Invalid,
-    /// The shader uses subgroup operations and the adapter lacks them
-    /// ([`crate::RenderCapabilities::subgroup`]): never a silent wrong result.
-    UnsupportedFeature,
-    /// A successful resource reload superseded the handle's generation.
-    Stale,
-}
-
 /// Why a compute dispatch was refused; nothing was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -236,7 +225,7 @@ pub enum ComputeDispatchError {
     /// No dispatch can be recorded in this context.
     Unavailable,
     /// The pipeline handle is from before a resource reload, or its pipeline did not build.
-    Pipeline(ComputePipelineError),
+    Pipeline(RenderAssetError),
     /// A binding is missing, of the wrong kind, stale, or not allowed for this dispatch.
     InvalidBinding,
     /// A bound buffer range or an indirect argument buffer was refused.
@@ -321,7 +310,7 @@ mod tests {
             .build();
         assert_eq!(pipeline.bind_group_layout, layout);
         assert_eq!(
-            pipeline.defines,
+            pipeline.defines.iter().cloned().collect::<Vec<_>>(),
             [
                 ("TILE".to_owned(), None),
                 ("LEVELS".to_owned(), Some("4".to_owned()))

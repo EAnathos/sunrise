@@ -127,7 +127,7 @@ counts (each at most the device's `max_compute_workgroups_per_dimension`; a zero
 The workgroup size (`max_compute_workgroup_size_*`, `max_compute_invocations_per_workgroup`), the
 workgroup storage (`max_compute_workgroup_storage_size`) and the binding counts are checked
 against the device's limits when the pipeline builds; a shader needing subgroup operations is
-refused with [`ComputePipelineError::UnsupportedFeature`] on an adapter without them
+refused with [`RenderAssetError::UnsupportedFeature`] on an adapter without them
 ([`RenderCapabilities::subgroup`]). A required-limit violation or a bad binding is an `Err`, never
 a panic or a lost device. A compute pipeline whose shader is missing or does not build is logged once
 and resolves to `Invalid`; it never fails the load. Compute pipelines and the GPU objects they
