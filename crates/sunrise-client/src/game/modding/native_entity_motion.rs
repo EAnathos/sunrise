@@ -6,7 +6,7 @@
 //! entities the server shows the window, and nothing moves one.
 use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{Game, commands::Target};
-use mod_api::{ClipBlock, ClipFluid, ClipHit, EntityRef, LevelWriteError};
+use mod_api::{ClipBlock, ClipFluid, ClipHit, EntityRef, LevelWriteError, MoveWriteError};
 use std::ops::ControlFlow;
 use sunrise_client::{collisions::SceneCollisions, motion::player_context};
 use sunrise_core::geometry::{Aabb, Axis, Vec3};
@@ -154,31 +154,74 @@ impl Game<'_> {
         );
         (steered && player).then_some(first)
     }
-    /// Replaces `Entity.deltaMovement`; a player also gets a motion packet.
-    pub(super) fn entity_set_velocity(&mut self, entity: EntityRef, velocity: [f64; 3]) -> bool {
-        if !velocity.iter().all(|v| v.is_finite()) {
-            return false;
+    /// The body a movement write (`EntityRef::set_pos`, `set_velocity`, `push`, `set_on_ground`,
+    /// `reset_fall_distance`, `move_self`) acts on: on a server any body it keeps; on a client only
+    /// the bodies it simulates, its own player and the vehicle it drives (`Entity.isLocalInstanceAuthoritative`:
+    /// the controlling passenger is the local player), and any other entity is `NotSimulatedHere`.
+    /// A movement hook takes no host, so a write cannot arrive from inside one.
+    pub(super) fn movement_write_target(
+        &self,
+        entity: EntityRef,
+    ) -> Result<Target, MoveWriteError> {
+        if self.is_logical_server() {
+            return self
+                .native_entity_target(entity)
+                .ok_or(MoveWriteError::Stale);
         }
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
+        self.native_client_level()
+            .ok_or(MoveWriteError::Unavailable)?;
+        let target = self
+            .native_client_entity_target(entity)
+            .ok_or(MoveWriteError::Stale)?;
+        let simulated = match target {
+            Target::Player => true,
+            Target::Mob(id) => self.driven_mount().is_some_and(|m| m.id == id),
+            Target::Boat(id) => self.controls_boat(id),
+            _ => false,
         };
+        if simulated {
+            Ok(target)
+        } else {
+            Err(MoveWriteError::NotSimulatedHere)
+        }
+    }
+    /// Replaces `Entity.deltaMovement` (`Entity.setDeltaMovement`); a server player also gets a
+    /// motion packet.
+    pub(super) fn entity_set_velocity(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        if !velocity.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
+        }
+        let target = self.movement_write_target(entity)?;
         let [x, y, z] = velocity;
         let velocity = Vec3::new(x, y, z);
         if matches!(target, Target::Player | Target::Guest(_)) {
-            return self.write_player_velocity(target, |_| Some(velocity));
+            if !self.is_logical_server() {
+                let body = self.player.as_mut().ok_or(MoveWriteError::Unavailable)?;
+                body.velocity = velocity;
+                return Ok(());
+            }
+            return self
+                .write_player_velocity(target, |_| Some(velocity))
+                .then_some(())
+                .ok_or(MoveWriteError::Unavailable);
         }
         let Some(h) = self.native_walk_entity(entity.id()) else {
-            return false;
+            return Err(MoveWriteError::NotSimulatedHere);
         };
         with_entity_mut!(self, h, e => *e.velocity_mut() = velocity);
         if let EntityHandle::Mob(i) = h {
             self.mobs[i].needs_sync = true;
         }
-        true
+        Ok(())
     }
-    /// `Entity.fallDistance` on the server body, including the player's accepted moves.
+    /// `Entity.fallDistance`: the server body's, including a player's accepted moves; on a client
+    /// the local player's predicted value, else the entity's client copy.
     pub(super) fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64> {
-        match self.native_entity_target(entity)? {
+        match self.native_entity_read_target(entity)? {
             Target::Player => Some(self.player.as_ref()?.fall_distance),
             Target::Guest(conn) => Some(self.command_guest(conn)?.motion.as_ref()?.fall_distance),
             _ => Some(self.native_walk_entity(entity.id()).map_or(
@@ -189,12 +232,13 @@ impl Game<'_> {
     }
     /// `Entity.resetFallDistance`: how far the entity has fallen is forgotten, so its next
     /// landing hurts it as a step does (a fan's or a launcher's push, a mod's soft block).
-    /// Players too, the acting one and guests. False for a stale handle or an entity not in
-    /// the level in place; true for a kind that keeps no fall distance, which has none to forget.
-    pub(super) fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> bool {
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
-        };
+    /// Players too, the acting one and guests; on a client the local player and the vehicle it
+    /// drives. Done for a kind that keeps no fall distance, which has none to forget.
+    pub(super) fn entity_reset_fall_distance(
+        &mut self,
+        entity: EntityRef,
+    ) -> Result<(), MoveWriteError> {
+        let target = self.movement_write_target(entity)?;
         if matches!(target, Target::Player | Target::Guest(_)) {
             let motion = match target {
                 Target::Player => self.player.as_mut(),
@@ -205,16 +249,16 @@ impl Game<'_> {
                 _ => None,
             };
             let Some(motion) = motion else {
-                return false;
+                return Err(MoveWriteError::Unavailable);
             };
             motion.fall_distance = 0.0;
-            return true;
+            return Ok(());
         }
         let Some(h) = self.native_walk_entity(entity.id()) else {
-            return false;
+            return Err(MoveWriteError::NotSimulatedHere);
         };
         with_entity_mut!(self, h, e => e.reset_fall_distance());
-        true
+        Ok(())
     }
     /// Whether the entity stands on a block (`Entity.onGround`). API 379.
     pub(super) fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
@@ -237,32 +281,32 @@ impl Game<'_> {
                 .is_some_and(|h| with_entity!(self, h, e => e.on_ground())),
         )
     }
-    /// `Entity.setOnGround` on its live server body, with no movement or fall processing.
+    /// `Entity.setOnGround` on its live body, with no movement or fall processing.
     pub(super) fn entity_set_on_ground(
         &mut self,
         entity: EntityRef,
         on_ground: bool,
-    ) -> Result<bool, LevelWriteError> {
-        if !self.is_logical_server() {
-            return Err(LevelWriteError::Unavailable);
-        }
-        let Some(target) = self.native_entity_target(entity) else {
-            return Ok(false);
-        };
-        match target {
+    ) -> Result<(), MoveWriteError> {
+        let target = self.movement_write_target(entity)?;
+        let written = match target {
             Target::Player | Target::Guest(_) => {
                 self.set_server_player_ground(target, entity.id(), on_ground)
             }
             Target::Hook(id) => self.set_fishing_hook_ground(id, on_ground),
             _ => {
                 let Some(handle) = self.native_walk_entity(entity.id()) else {
-                    return Ok(false);
+                    return Err(MoveWriteError::NotSimulatedHere);
                 };
                 with_entity_mut!(self, handle, e => {
                     e.update_retained_ground(&self.world, self.collision, &world_items!(self).entity_type_tags, on_ground, None)
                         .map_err(|_| LevelWriteError::Unavailable)
                 })
             }
+        };
+        match written {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(MoveWriteError::NotSimulatedHere),
+            Err(_) => Err(MoveWriteError::Unavailable),
         }
     }
 
@@ -731,23 +775,23 @@ mod tests {
             stand.ground.horizontal_collision = true;
             game.armor_stands.push(stand);
             let entity = game.entity(40).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_ground(game), Some(true));
             assert_eq!(entity.on_block(game), Some(under_feet));
-            assert_eq!(entity.set_on_ground(game, false), Ok(true));
+            assert_eq!(entity.set_on_ground(game, false), Ok(()));
             game.armor_stands[0].equipment[2] = Some(ItemStack::new("minecraft:leather_boots", 1));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
             game.world.set(1, 64, 0, air).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(under_feet));
             assert_eq!(entity.on_ground(game), Some(true));
             game.world.set(1, 64, 0, snow).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
-            assert_eq!(entity.set_on_ground(game, false), Ok(true));
+            assert_eq!(entity.set_on_ground(game, false), Ok(()));
             assert_eq!(entity.on_block(game), Some(under_feet));
             let stand = &game.armor_stands[0];
             assert_eq!(stand.ground.supporting_block, None::<BlockPos>);
@@ -759,14 +803,14 @@ mod tests {
                 (position, velocity, 25.0)
             );
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
-            assert_eq!(stale.set_on_ground(game, true), Ok(false));
+            assert_eq!(stale.set_on_ground(game, true), Err(MoveWriteError::Stale));
             assert_eq!(entity.on_ground(game), Some(false));
 
             // A scan with invalid bounds fails, but vanilla sets the flag before the query.
             game.armor_stands[0].position.y = f64::INFINITY;
             assert_eq!(
                 entity.set_on_ground(game, true),
-                Err(mod_api::LevelWriteError::Unavailable)
+                Err(MoveWriteError::Unavailable)
             );
             assert_eq!(entity.on_ground(game), Some(true));
 
@@ -787,10 +831,10 @@ mod tests {
             game.creatures.projectiles.push(shot);
             let projectile = game.entity(41).unwrap();
             assert_eq!(projectile.on_ground(game), Some(false));
-            assert_eq!(projectile.set_on_ground(game, true), Ok(true));
+            assert_eq!(projectile.set_on_ground(game, true), Ok(()));
             assert_eq!(projectile.on_ground(game), Some(true));
             assert_eq!(projectile.on_block(game), Some(supported));
-            assert_eq!(projectile.set_on_ground(game, false), Ok(true));
+            assert_eq!(projectile.set_on_ground(game, false), Ok(()));
             assert_eq!(projectile.on_ground(game), Some(false));
             assert_eq!(projectile.on_block(game), Some(under_feet));
 
@@ -804,7 +848,7 @@ mod tests {
             drop.fall_distance = 3.0;
             game.dropped.push(drop);
             let item = game.entity(42).unwrap();
-            assert_eq!(item.set_on_ground(game, true), Ok(true));
+            assert_eq!(item.set_on_ground(game, true), Ok(()));
             assert_eq!(item.on_block(game), Some(supported));
         });
     }
@@ -833,7 +877,11 @@ mod tests {
             let stone = registry.default_state("minecraft:stone").unwrap();
             let scaffolding = registry.default_state("minecraft:scaffolding").unwrap();
             let entity = game.entity(12).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(false), "no body yet");
+            assert_eq!(
+                entity.set_on_ground(game, true),
+                Err(MoveWriteError::NotSimulatedHere),
+                "no body yet"
+            );
             game.as_guest(12, |_| {}).unwrap();
             // The hub has the latest position; the parked motion still sits elsewhere.
             game.lan
@@ -849,7 +897,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_ground(game), Some(true));
             assert_eq!(entity.on_block(game), Some([1, 64, 0]));
             game.enter_level(Dim::Overworld).unwrap();
@@ -857,7 +905,7 @@ mod tests {
                 .as_guest(12, |game| {
                     assert_eq!(entity.on_ground(game), Some(true));
                     assert_eq!(entity.on_block(game), Some([1, 64, 0]));
-                    assert_eq!(entity.set_on_ground(game, false), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, false), Ok(()));
                     assert_eq!(entity.on_ground(game), Some(false));
                     // The sneak callback runs after assigning the hub flag, before the body tick.
                     game.world.set(1, 64, 0, scaffolding).unwrap();
@@ -868,7 +916,7 @@ mod tests {
                         .hub
                         .update_guest(12, |guest| guest.sneaking = true)
                         .unwrap();
-                    assert_eq!(entity.set_on_ground(game, true), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, true), Ok(()));
                     assert_eq!(entity.on_block(game), Some([0, 64, 0]));
                     game.lan
                         .as_mut()
@@ -876,9 +924,9 @@ mod tests {
                         .hub
                         .update_guest(12, |guest| guest.sneaking = false)
                         .unwrap();
-                    assert_eq!(entity.set_on_ground(game, true), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, true), Ok(()));
                     assert_eq!(entity.on_block(game), Some([1, 64, 0]));
-                    assert_eq!(entity.set_on_ground(game, false), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, false), Ok(()));
                     game.world.set(1, 64, 0, stone).unwrap();
 
                     // The caster's live hook moves between the acting slot and the hub.
@@ -888,14 +936,14 @@ mod tests {
                         [101, 102, 103, 104],
                     ));
                     let hook = game.entity(900).unwrap();
-                    assert_eq!(hook.set_on_ground(game, true), Ok(true));
+                    assert_eq!(hook.set_on_ground(game, true), Ok(()));
                     assert_eq!(hook.on_block(game), Some([1, 64, 0]));
                     hook
                 })
                 .unwrap();
             assert_eq!(hook.on_ground(game), Some(true));
             assert_eq!(hook.on_block(game), Some([1, 64, 0]));
-            assert_eq!(hook.set_on_ground(game, false), Ok(true));
+            assert_eq!(hook.set_on_ground(game, false), Ok(()));
             assert_eq!(hook.on_block(game), Some([0, 64, 0]));
             assert_eq!(entity.on_ground(game), Some(false));
             assert_eq!(entity.on_block(game), Some([0, 64, 0]));
@@ -937,19 +985,22 @@ mod tests {
             cart.fall_distance = 7.0;
             game.carts.push(cart);
             let (zombie, cart) = (game.entity(40).unwrap(), game.entity(41).unwrap());
-            assert!(game.entity_reset_fall_distance(zombie));
-            assert!(game.entity_reset_fall_distance(cart));
+            assert_eq!(game.entity_reset_fall_distance(zombie), Ok(()));
+            assert_eq!(game.entity_reset_fall_distance(cart), Ok(()));
             assert_eq!(game.mobs[0].fall_distance, 0.0);
             assert_eq!(game.carts[0].fall_distance, 0.0);
             // A player: the fake guest's own motion.
             let level = game.level(game.dim.id()).unwrap();
             let fake = game.fake_player(level, 2, "fake").unwrap().entity();
             *fake_fall(game) = 9.0;
-            assert!(game.entity_reset_fall_distance(fake));
+            assert_eq!(game.entity_reset_fall_distance(fake), Ok(()));
             assert_eq!(*fake_fall(game), 0.0);
             // An entity that is gone: nothing.
             game.mobs.clear();
-            assert!(!game.entity_reset_fall_distance(zombie));
+            assert_eq!(
+                game.entity_reset_fall_distance(zombie),
+                Err(MoveWriteError::Stale)
+            );
         });
     }
 

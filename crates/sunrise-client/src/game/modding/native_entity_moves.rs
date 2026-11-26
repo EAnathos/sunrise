@@ -3,14 +3,14 @@
 //! teleport, collided moves, rotation, head and body yaw, facing, size and pushes. Writes move the
 //! entity as `/tp` and `/rotate` do, so clients see it as they see those.
 //! Reads return `None`, writes false, for a stale handle or on a client.
-use super::entity::{Entity as _, EntityHandle, with_entity_mut};
+use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{
     Dim, Game,
     commands::{Target, entity_pitch},
     vehicle_teleport::TeleportMotion,
 };
 use crate::game::{collision_source::Mover, move_gate::MoveWho};
-use mod_api::{EntityRef, MoveCause};
+use mod_api::{EntityRef, MoveCause, MoveWriteError};
 use sunrise_core::geometry::Vec3;
 use sunrise_world::entity_move::MoverType;
 
@@ -328,27 +328,39 @@ impl Game<'_> {
         let [min, max] = self.entity_bounding_box(entity)?;
         Some([max[0] - min[0], max[1] - min[1]])
     }
-    /// Adds `delta` to the entity's velocity (`Entity.push`,
-    /// `addDeltaMovement`). False for an unavailable player, an entity
-    /// Sunrise doesn't simulate, or a value that isn't finite.
-    pub(super) fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool {
+    /// Adds `delta` to the entity's velocity (`Entity.push`, `addDeltaMovement`): any finite
+    /// delta, in any game mode.
+    pub(super) fn entity_push(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
         if !delta.iter().all(|v| v.is_finite()) {
-            return false;
+            return Err(MoveWriteError::NotFinite);
         }
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
-        };
+        let target = self.movement_write_target(entity)?;
+        let [x, y, z] = delta;
         if matches!(target, Target::Player | Target::Guest(_)) {
-            let [x, y, z] = delta;
-            return self.write_player_velocity(target, |before| {
-                let velocity = before.add_vector(Vec3::new(x, y, z));
-                velocity.is_finite().then_some(velocity)
-            });
+            if !self.is_logical_server() {
+                let body = self.player.as_mut().ok_or(MoveWriteError::Unavailable)?;
+                let velocity = body.velocity.add_vector(Vec3::new(x, y, z));
+                if !velocity.is_finite() {
+                    return Err(MoveWriteError::NotFinite);
+                }
+                body.velocity = velocity;
+                return Ok(());
+            }
+            return self
+                .write_player_velocity(target, |before| {
+                    let velocity = before.add_vector(Vec3::new(x, y, z));
+                    velocity.is_finite().then_some(velocity)
+                })
+                .then_some(())
+                .ok_or(MoveWriteError::Unavailable);
         }
         let Some(h) = self.native_walk_entity(entity.id()) else {
-            return false;
+            return Err(MoveWriteError::NotSimulatedHere);
         };
-        let [x, y, z] = delta;
         with_entity_mut!(self, h, e => {
             let v = e.velocity_mut();
             *v = Vec3::new(v.x + x, v.y + y, v.z + z);
@@ -356,7 +368,81 @@ impl Game<'_> {
         if let EntityHandle::Mob(i) = h {
             self.mobs[i].needs_sync = true;
         }
-        true
+        Ok(())
+    }
+    /// `Entity.setPos`: the body's position becomes `pos`, its box and section tracking follow
+    /// (the move is told to `entity_entering_section` listeners as any position write is), and
+    /// nothing else changes. No collision, no packet. A server player is refused (a player's
+    /// position is a teleport or its client's report).
+    pub(super) fn entity_set_pos(
+        &mut self,
+        entity: EntityRef,
+        pos: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
+        }
+        let target = self.movement_write_target(entity)?;
+        let [x, y, z] = pos;
+        let to = Vec3::new(x, y, z);
+        let from = if matches!(target, Target::Player | Target::Guest(_)) {
+            if self.is_logical_server() {
+                return Err(MoveWriteError::NotSimulatedHere);
+            }
+            let body = self.player.as_mut().ok_or(MoveWriteError::Unavailable)?;
+            let from = body.position.components();
+            body.position = to;
+            from
+        } else {
+            let Some(h) = self.native_walk_entity(entity.id()) else {
+                return Err(MoveWriteError::NotSimulatedHere);
+            };
+            let from = with_entity!(self, h, e => e.position()).components();
+            with_entity_mut!(self, h, e => *e.position_mut() = to);
+            from
+        };
+        self.entity_section_step(entity.id(), from, pos);
+        Ok(())
+    }
+    /// `Entity.move(MoverType.SELF, delta)` on a body this side simulates, through the
+    /// `entity_move` hook with `MoveCause::SelfMovement`. The displacement made.
+    pub(super) fn entity_move_self(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+    ) -> Result<[f64; 3], MoveWriteError> {
+        if !delta.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
+        }
+        let target = self.movement_write_target(entity)?;
+        let [x, y, z] = delta;
+        if matches!(target, Target::Player | Target::Guest(_)) {
+            if self.is_logical_server() {
+                return Err(MoveWriteError::NotSimulatedHere);
+            }
+            if self.sleeping.is_some() {
+                return Err(MoveWriteError::Sleeping);
+            }
+            if self.riding.is_some() {
+                return Err(MoveWriteError::Riding);
+            }
+            if self.player.is_none() || !self.can_move_local_player() {
+                return Err(MoveWriteError::Unavailable);
+            }
+            return self
+                .in_this_levels_colliders(|game| {
+                    game.move_local_player(MoverType::SelfMovement, Vec3::new(x, y, z), false)
+                })
+                .ok()
+                .flatten()
+                .map(Vec3::components)
+                .ok_or(MoveWriteError::Unavailable);
+        }
+        let Some(handle) = self.native_walk_entity(entity.id()) else {
+            return Err(MoveWriteError::NotSimulatedHere);
+        };
+        let moved = self.move_listed_entity(handle, MoverType::SelfMovement, Vec3::new(x, y, z));
+        Ok(moved.components())
     }
     /// Update the resolved player's body, in place for its own turn or in its guest record.
     /// The resolver already excludes displaced outer players. Send to the owning client only.
@@ -530,13 +616,16 @@ pub(in crate::game) mod tests {
             assert_eq!(entity.velocity(game), Some(before));
             assert!(entity.teleport_to(game, [5.0, 70.0, -3.0], Some([0.0, 450.0])));
             assert_eq!(entity.rotation(game), Some([0.0, 90.0]));
-            assert!(entity.push(game, [1.0, 2.0, -1.0]));
+            assert_eq!(entity.push(game, [1.0, 2.0, -1.0]), Ok(()));
             assert_eq!(
                 entity.velocity(game),
                 Some([before[0] + 1.0, before[1] + 2.0, before[2] - 1.0])
             );
             assert!(!entity.teleport_to(game, [f64::NAN, 0.0, 0.0], None));
-            assert!(!entity.push(game, [0.0, f64::INFINITY, 0.0]));
+            assert_eq!(
+                entity.push(game, [0.0, f64::INFINITY, 0.0]),
+                Err(MoveWriteError::NotFinite)
+            );
             game.armor_stands
                 .push(sunrise_client::entities::ArmorStand::new(
                     13,

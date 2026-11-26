@@ -18,6 +18,10 @@ impl Host for Game<'_> {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
     }
+
+    fn movement_backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+        Some(BackendMutRef::of(self))
+    }
 }
 
 impl ServerHost for Game<'_> {
