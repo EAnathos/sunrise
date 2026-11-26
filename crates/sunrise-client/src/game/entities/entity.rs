@@ -1715,7 +1715,7 @@ impl Game<'_> {
         self.finish_restitution(entity, feet, response, None).0
     }
 
-    /// Finish a body's restitution: the bounce, then `Block.updateEntityMovementAfterFallOn`
+    /// Finish a body's restitution: the bounce, then Sunrise's `after_fall_on`
     /// for a downward landing. A dropped item lends its stack to the server's parts; the answer
     /// is the velocity and whether a part consumed the item.
     pub(super) fn finish_restitution(

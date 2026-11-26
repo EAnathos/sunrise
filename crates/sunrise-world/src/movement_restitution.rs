@@ -36,9 +36,9 @@ pub trait RestitutionWorld {
         fall_distance: f64,
         movement: Vec3,
     ) -> Result<Vec3, Self::Error>;
-    /// `Block.updateEntityMovementAfterFallOn`: the move ended with a downward vertical collision,
-    /// bounce or not. `velocity_before` is the velocity before restitution and `movement` what
-    /// restitution and `bounce_on` left it; the answer is what the entity keeps.
+    /// Sunrise's `after_fall_on` seam in `Entity.move`: a downward vertical collision,
+    /// whether or not it bounced. `velocity_before` is the velocity before restitution;
+    /// `movement` is the result after restitution and any `bounce_on`.
     fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3)
     -> Result<Vec3, Self::Error>;
     fn bounce_event(&mut self) -> Result<(), Self::Error>;

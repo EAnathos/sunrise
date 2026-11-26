@@ -23,10 +23,10 @@ impl HitLevel<'_> {
 pub(super) struct AfterFallOnView<'a>(pub(super) mod_api::LevelRandomSide<'a>);
 
 impl AfterFallOnView<'_> {
-    /// `Block.updateEntityMovementAfterFallOn`: the body of `fall` ended its move with a downward
-    /// collision. `movement` is the velocity the move leaves; a part's non-finite answer is
-    /// dropped and the next part sees the last accepted one. A dropped item on the server lends
-    /// its stack and `discard`.
+    /// `after_fall_on` extends `Entity.move` after restitution for a downward collision.
+    /// `movement` is the velocity the move leaves; a part's non-finite answer is dropped
+    /// and the next part sees the last accepted one. A dropped item on the server can
+    /// lend its stack and `discard`.
     pub(super) fn native_after_fall_on(
         &mut self,
         fall: sunrise_client::block_contact::AfterFall<'_>,

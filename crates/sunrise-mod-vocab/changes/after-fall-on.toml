@@ -5,11 +5,11 @@ ids = [
     "type:ContactSide.Server",
     "type:ContactSide.Predicting",
 ]
-why = "Vanilla 26.3's Entity.move ends a fall with Block.updateEntityMovementAfterFallOn on the block at getOnPos, after restitution and Block.bounceOn, on every simulating side. Sunrise had only a server-and-client callback for dropped items, at the legacy cell and on any vertical collision. after_fall_on replaces it for every body: it runs after each downward vertical collision, bounce or not, on the server and on a client moving its own player or the vehicle it drives, and a part may replace the resulting velocity. A dropped item still lends its stack and a discard flag on the server."
+why = "Create's landing-driven blocks and Farmer's Delight's safety net need to react to landings whether or not vanilla bounced. Sunrise defines after_fall_on at the post-restitution point of Entity.move, on the block at getOnPos, so a Part can replace the velocity after a downward collision. It replaces the dropped-item-only item_after_vertical_collision hook, which used the legacy cell on any vertical collision. A dropped item can still lend its stack and a discard flag on the server."
 migrate = '''
 - Delete `item_after_vertical_collision`. Move the part's code to `BlockPart::after_fall_on`, which takes a `LevelRandomSide` and an `AfterFallOnEvent`.
-- Read the stack as `event.item` (`&mut Option<ItemStack>`) and consume it with `*event.discard = true` or by setting it to `None`, as before. The stack is `None` for every body but a dropped item on the server.
+- Read the stack as `event.item` (`&mut Option<ItemStack>`). When a server-side dropped item lends its stack, consume it with `event.discard = true` or `*event.item = None`.
 - Check `event.side` (`ContactSide::Server` or `ContactSide::Predicting`) where you checked `client`.
-- The part is now told about the block at `getOnPos` (the cell `PlayerRef::on_block` reads), not the legacy cell, and only after a downward collision. An upward or sideways collision no longer notifies.
+- The part now receives the block at `getOnPos` (the cell `PlayerRef::on_block` reads), not the legacy cell. Upward collisions no longer notify.
 - A `side = "server"` mod's part is not called for a body a client controls (a player, or a vehicle a player is driving).
 '''

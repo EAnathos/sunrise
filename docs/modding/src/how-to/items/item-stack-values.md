@@ -93,9 +93,8 @@ outputs independently when that listener returns, leaving the last accepted valu
 any refusal. A `HookList` validates each edit that supplies a stack; a refused edit leaves other
 edits intact. The same durability rules govern writable hook outputs: a valid damage value above
 that stack's maximum reaches later listeners and the game.
-Consuming mutable events such as `bonemeal` and
-`after_fall_on` lend `Option<ItemStack>` so a listener can consume the value by
-setting `None`.
+Consuming mutable events lend `Option<ItemStack>` so a listener can consume the value by
+setting `None`. For `after_fall_on`, only a dropped item on the server can lend its stack.
 
 The global `Hooks::item_stacked_on_other` hook runs on the authoritative server side only
 (`StackedOnOtherDirection::Event`). `ItemPart::item_stacked_on_other` runs on both sides: server

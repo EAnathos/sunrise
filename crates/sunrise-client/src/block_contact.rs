@@ -605,7 +605,7 @@ pub enum StepLevel<'a, 'world> {
     Client(crate::motion::FrictionLevel<'a>),
 }
 
-/// A downward landing at the end of a move, for `Block.updateEntityMovementAfterFallOn`.
+/// A downward landing for Sunrise's post-restitution `after_fall_on` Part.
 #[derive(Clone, Copy)]
 pub struct AfterFall<'a> {
     /// The body and the block at `getOnPos`.
@@ -641,8 +641,8 @@ pub struct Hooks {
     /// Whether any part answers `after_fall_on`.
     pub any_after_fall: fn() -> bool,
     pub after_fall_listens: fn(BlockStateId) -> bool,
-    /// `Block.updateEntityMovementAfterFallOn`: change `movement`, the velocity the move leaves
-    /// the body, and for a dropped item on the server, its stack and `discard` flag.
+    /// `after_fall_on`: edit the post-restitution movement and, for a dropped item on the
+    /// server, its stack and `discard` flag.
     pub after_fall_on: fn(
         StepLevel<'_, '_>,
         AfterFall<'_>,
@@ -878,9 +878,9 @@ pub fn after_fall_listens(state: BlockStateId) -> bool {
         .is_some_and(|hooks| (hooks.after_fall_listens)(state))
 }
 
-/// `Block.updateEntityMovementAfterFallOn`: the velocity a landing leaves after any part of the
-/// block at `getOnPos` changed it. A non-finite answer is ignored. `stack` and `discard` are
-/// lent for a dropped item on the server and left alone for every other body.
+/// Run Sunrise's post-restitution `after_fall_on` on the block at `getOnPos` and return
+/// the resulting velocity. A non-finite answer is ignored. `stack` and `discard` can be
+/// lent for a dropped item on the server.
 pub fn after_fall(
     level: StepLevel<'_, '_>,
     fall: AfterFall<'_>,

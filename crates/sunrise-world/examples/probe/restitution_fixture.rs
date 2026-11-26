@@ -90,7 +90,7 @@ impl<W: Write> RestitutionWorld for World<'_, W> {
         self.query("support-position")?;
         Ok(BlockPos::new(17, -64, -33))
     }
-    /// Vanilla's `Block.updateEntityMovementAfterFallOn` is a no-op here: nothing to log.
+    /// Keep the Sunrise-only landing Part out of the vanilla parity trace.
     fn after_fall_on(&mut self, _: Vec3, movement: Vec3) -> io::Result<Vec3> {
         Ok(movement)
     }

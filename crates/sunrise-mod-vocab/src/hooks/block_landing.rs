@@ -44,13 +44,24 @@ pub trait Hooks {
         fall_distance: f64,
         movement: &mut [f64; 3],
     );
-    /// An entity ended a move with a downward vertical collision on the block state this part is attached to (`Block.updateEntityMovementAfterFallOn`, the moment vanilla's `Entity.move` reaches after `restituteMovementAfterCollisions`). It runs on both sides: on the server for every body it simulates, and on a client (`event.side` is `ContactSide::Predicting`) for the body that client moves itself, the window's player and a vehicle it drives, replayed ticks included. A client interpolating packets runs no contact.
+    /// A Sunrise-defined block Part at the post-restitution point of `Entity.move` for a
+    /// downward vertical collision, whether or not the entity bounced. It gives Create's
+    /// landing-driven blocks and Farmer's Delight's safety net the same point to react to
+    /// a landing. Unlike `bounce_on`, it does not require a bounce.
     ///
-    /// It runs after every move with a downward vertical collision, whether the entity bounced or not, and for a body that suppresses bounce. `state` is the block at `getOnPos`, the cell `PlayerRef::on_block` reads, and `pos` is that cell. `event.velocity_before` is the velocity before restitution. `event.movement` is the result after restitution and `bounce_on`; set it to replace that result. With no part attached, the result is vanilla's, bit for bit. A non-finite `movement` discards only that part's output: the next part sees the last accepted movement.
+    /// `state` and `pos` describe the block at `getOnPos`, the cell `PlayerRef::on_block`
+    /// reads. `event.velocity_before` is the velocity before restitution. `event.movement`
+    /// is the result after restitution and any `bounce_on`; set it to replace that result.
+    /// A non-finite movement answer is refused: the next part sees the last accepted movement.
     ///
-    /// It runs inside the entity's move on the level random host (`LevelRandomSide`), as `step_on` does: it reads blocks and draws the level's random in vanilla's order, so keep the movement answer a pure function of the event and the level, the same on both sides and on replay. For a dropped item the server also lends the stack as `event.item` and a `event.discard` flag: set `discard`, or set the stack to `None`, to consume the item without loot or pickup; both are `None` and `false` for every other body and on a client. The stack is lent after restitution and before block effects, merging and pickup. A movement skipped by the item's normal tick sends no notification.
+    /// The Part gets a `LevelRandomSide`; `event.side` identifies the server or the predicting
+    /// client. Keep the movement answer a pure function of the event and level so it agrees
+    /// during prediction and replay. A `side = "server"` mod's part is skipped for a body a
+    /// client controls, including a vehicle the player drives.
     ///
-    /// A `side = "server"` mod's part is not called for a body a client controls (a player, or a vehicle a player is driving) and runs normally for every other body.
+    /// Only a dropped item on the server can lend a stack. When `event.item` contains a lent
+    /// stack, set `event.discard` to `true` or set the stack to `None` to consume the item
+    /// without loot or pickup. This happens before block effects, merging and pickup.
     ///
     /// This replaces `item_after_vertical_collision`: move the part to `after_fall_on`, read `event.item`, and check `event.side` instead of `client`.
     #[hook(
@@ -62,7 +73,7 @@ pub trait Hooks {
         host = "level_random_side",
         dispatch = "direct",
         target = "sunrise_client::game::native_hooks::block_landing::AfterFallOnView<'_>::native_after_fall_on",
-        neoforge = "none (vanilla Block.updateEntityMovementAfterFallOn)",
+        neoforge = "none (Sunrise-defined, after collision restitution in Entity.move)",
         version = 1
     )]
     fn after_fall_on(

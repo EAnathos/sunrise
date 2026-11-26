@@ -2424,9 +2424,8 @@ impl ArmorStand {
         )
     }
     /// LivingEntity.travel (armor stands have no other movement): clamp tiny
-    /// velocity components (`LivingEntity.aiStep`), move by the velocity (a
-    /// landing stops the fall, `Block.updateEntityMovementAfterFallOn`, and a
-    /// wall collision zeros that horizontal axis), let the blocks it is inside
+    /// velocity components (`LivingEntity.aiStep`), move by the velocity and
+    /// resolve motion on the collided axes, let the blocks it is inside
     /// push it (`push`: a bubble column), then in water the 0.8 slowdown and
     /// `getFluidFallingAdjustedMovement`, in air gravity 0.08, ground/air
     /// horizontal drag (`friction * 0.91`), and the 0.98 vertical drag, so a

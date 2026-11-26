@@ -41,9 +41,7 @@ impl MotionWorld<'_, '_, '_> {
         ))
     }
 
-    /// `Block.updateEntityMovementAfterFallOn` for the block at `getOnPos`, after restitution
-    /// and `bounce_on`. The server's player takes the level's writes; a predicting client's
-    /// takes movement edits only.
+    /// The player's post-restitution `after_fall_on` for the block at `getOnPos`.
     pub(super) fn part_after_fall_on(
         &mut self,
         velocity_before: Vec3,

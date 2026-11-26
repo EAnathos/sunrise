@@ -70,7 +70,7 @@ pub struct BodyRestitution {
     pub fall: Option<BodyFall>,
 }
 
-/// `Block.updateEntityMovementAfterFallOn`'s inputs, held for the owning level.
+/// The captured `after_fall_on` contact, held for the owning level.
 pub struct BodyFall {
     pub state: BlockStateId,
     pub position: BlockPos,

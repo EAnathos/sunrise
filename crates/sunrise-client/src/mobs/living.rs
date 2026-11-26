@@ -2905,9 +2905,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
             movement,
         ))
     }
-    /// `Block.updateEntityMovementAfterFallOn` for the block at `getOnPos`: the server's mob
-    /// takes the level's writes, a mob a client predicts under its own player takes movement
-    /// edits only.
+    /// The mob's post-restitution `after_fall_on` for the block at `getOnPos`.
     fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3) -> Result<Vec3, ()> {
         use crate::block_contact::{AfterFall, StepLevel};
         if !crate::block_contact::any_after_fall() {
