@@ -4,6 +4,7 @@
 use crate::{
     bounded::{self, Symlinks},
     check::require_release_signer,
+    sdk_fetch,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,6 +23,9 @@ use sunrise_mod_package::index::{
 const KEY: &str = "RWTNJaFJ4AekHG/RgVrgmJpvy9B2EaeqbdSNuseKUx2XPxaOZkChLV0q";
 /// The highest serial this computer accepted, in the tool's cache: an older index is refused.
 const SERIAL: &str = "registry/v2-serial";
+/// The floor is a `u64` in decimal (at most 20 digits); the rest of the bound is room for
+/// whitespace around a hand-edited value.
+const SERIAL_LIMIT: u64 = 32;
 
 type Fetch = dyn Fn(&str, u64) -> Result<Vec<u8>, String>;
 type Attest = dyn Fn(&[u8], [u8; 32], &Project, &Release) -> Result<(), String>;
@@ -116,15 +120,24 @@ fn read_index(cache: &Path, url: &str, fetch: &Fetch, key: &str) -> Result<Index
     let signed = fetch(url, index::MAX_INDEX + MAX_SIGNATURE as u64)?;
     let index = Index::verify(&signed, key).map_err(|e| format!("{url}: {e}"))?;
     let path = cache.join(SERIAL);
-    let last = match fs::read_to_string(&path) {
-        Ok(text) => Some(text.trim().parse::<u64>().map_err(|e| {
-            format!(
-                "{}: {e}; delete it to accept the live index",
-                path.display()
-            )
-        })?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+    // The download and the signature are checked above, outside the lock. Another invocation may
+    // have verified a higher serial meanwhile, so the floor is read, compared and replaced under
+    // one lock: a lower index never overwrites a higher floor.
+    let _lock = sdk_fetch::cache_lock(cache, &["registry-serial"])?;
+    let last = match bounded::read_bytes(&path, SERIAL_LIMIT, Symlinks::Refuse) {
+        Ok(bytes) => Some(
+            String::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| text.trim().parse::<u64>().map_err(|e| e.to_string()))
+                .map_err(|e| {
+                    format!(
+                        "{}: {e}; delete it to accept the live index",
+                        path.display()
+                    )
+                })?,
+        ),
+        Err(e) if e.is_not_found() => None,
+        Err(e) => return Err(format!("{e}; delete it to accept the live index")),
     };
     if let Some(last) = last
         && index.serial < last

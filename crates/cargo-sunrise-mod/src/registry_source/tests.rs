@@ -54,6 +54,92 @@ fn the_index_needs_the_registry_signature_and_a_serial_no_older_than_the_last_ac
     assert!(error.contains(&serial.display().to_string()), "{error}");
 }
 
+/// A floor that is a link, a directory, too long for a `u64` or not a number is an error that
+/// leaves the floor as it was: none of them lets an older index in.
+#[test]
+fn a_linked_oversized_or_malformed_floor_is_refused_and_left_alone() {
+    let cache = tempfile::tempdir().unwrap();
+    let serial = cache.path().join(SERIAL);
+    fs::create_dir_all(serial.parent().unwrap()).unwrap();
+    let refused = |why: &str| {
+        let error = read_index(cache.path(), URL, &serve(FIRST), KEY).unwrap_err();
+        assert!(
+            error.contains(&serial.display().to_string()),
+            "{why}: {error}"
+        );
+    };
+
+    fs::create_dir(&serial).unwrap();
+    refused("directory");
+    fs::remove_dir(&serial).unwrap();
+
+    let oversized = "9".repeat(SERIAL_LIMIT as usize + 1);
+    fs::write(&serial, &oversized).unwrap();
+    refused("oversized");
+    fs::write(&serial, "-1").unwrap();
+    refused("malformed");
+    fs::write(&serial, [0xff]).unwrap();
+    refused("not UTF-8");
+    assert_eq!(fs::read(&serial).unwrap(), [0xff]);
+
+    // A floor kept as `u64::MAX` text, with a final newline, is read whole.
+    fs::write(&serial, format!("{}\n", u64::MAX)).unwrap();
+    let error = read_index(cache.path(), URL, &serve(FIRST), KEY).unwrap_err();
+    assert!(
+        error.contains("is older than 18446744073709551615"),
+        "{error}"
+    );
+
+    #[cfg(unix)]
+    {
+        // Even a link to a valid, lower floor (which would accept the index) is refused, and a
+        // dangling link is a link, not a missing floor.
+        let target = cache.path().join("target");
+        fs::write(&target, (FIRST_SERIAL - 1).to_string()).unwrap();
+        fs::remove_file(&serial).unwrap();
+        std::os::unix::fs::symlink(&target, &serial).unwrap();
+        refused("link");
+        fs::remove_file(&target).unwrap();
+        refused("dangling link");
+        assert!(!target.exists());
+    }
+}
+
+/// A serial verified earlier must not be overwritten by a lower one that read the floor first:
+/// the other invocation holds the floor's lock while this one has already fetched and verified.
+#[test]
+fn a_lower_verified_index_cannot_overwrite_a_higher_floor_taken_while_it_waited() {
+    let cache = tempfile::tempdir().unwrap();
+    let serial = cache.path().join(SERIAL);
+    fs::create_dir_all(serial.parent().unwrap()).unwrap();
+    fs::write(&serial, (FIRST_SERIAL - 1).to_string()).unwrap();
+
+    let held = sdk_fetch::cache_lock(cache.path(), &["registry-serial"]).unwrap();
+    let (verified, fetched) = std::sync::mpsc::channel();
+    let root = cache.path().to_owned();
+    let lower = std::thread::spawn(move || {
+        let fetch = |url: &str, limit: u64| {
+            verified.send(()).unwrap();
+            serve(FIRST)(url, limit)
+        };
+        read_index(&root, URL, &fetch, KEY).map(|index| index.serial)
+    });
+    // The download completed while the lock was held elsewhere: it is outside the lock.
+    fetched
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the fetch runs without the floor's lock");
+    // The higher serial is accepted and persisted first, then its lock is released.
+    fs::write(&serial, (FIRST_SERIAL + 1).to_string()).unwrap();
+    drop(held);
+
+    let error = lower.join().unwrap().unwrap_err();
+    assert!(error.contains("is older than"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&serial).unwrap(),
+        (FIRST_SERIAL + 1).to_string()
+    );
+}
+
 fn library(bytes: &[u8]) -> Index {
     serde_json::from_value(serde_json::json!({
         "schema": 2, "serial": 1, "revoked": [],
