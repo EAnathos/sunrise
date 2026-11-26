@@ -281,10 +281,12 @@ pub struct ModPackPass {
 pub enum ModDrawKind {
     /// Non-indexed draw over `vertices`.
     Vertices { vertices: std::ops::Range<u32> },
-    /// Indexed draw using `buffer` (`Uint16` or `Uint32`), `indices`, and `base_vertex`.
+    /// Indexed draw using a byte slice of `buffer` (`Uint16` or `Uint32`).
+    /// `indices` is local to the slice.
     Indexed {
         buffer: wgpu::Buffer,
         format: wgpu::IndexFormat,
+        byte_range: std::ops::Range<u64>,
         indices: std::ops::Range<u32>,
         base_vertex: i32,
     },
@@ -331,6 +333,7 @@ impl ModDrawChunk {
             slot,
             vertex_buffers: vec![(0, vertices, 0..byte_len)],
             kind: ModDrawKind::Indexed {
+                byte_range: 0..indices.size(),
                 buffer: indices,
                 format: wgpu::IndexFormat::Uint32,
                 indices: quads.start * 6..quads.end * 6,

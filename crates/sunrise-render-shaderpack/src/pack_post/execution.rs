@@ -1602,10 +1602,11 @@ impl PackPost {
                         ModDrawKind::Indexed {
                             buffer,
                             format,
+                            byte_range,
                             indices,
                             base_vertex,
                         } => {
-                            rp.set_index_buffer(buffer.slice(..), *format);
+                            rp.set_index_buffer(buffer.slice(byte_range.clone()), *format);
                             rp.draw_indexed(indices.clone(), *base_vertex, chunk.instances.clone());
                         }
                         ModDrawKind::Indirect {
