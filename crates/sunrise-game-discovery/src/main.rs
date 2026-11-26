@@ -6,6 +6,7 @@ use std::{
     io::{self, BufRead},
     path::{Component, Path, PathBuf},
 };
+use sunrise_game_discovery::exports::{PREFIX, out_dir_include};
 use syn::{Attribute, Expr, Item, Lit, Meta, parse::Parser};
 
 fn literal(attribute: &Attribute) -> Option<String> {
@@ -47,14 +48,14 @@ fn expand_items(
         if let Item::Macro(included) = &mut item
             && included.mac.path.is_ident("include")
         {
-            let tokens = included.mac.tokens.to_string();
-            if tokens.contains(sunrise_game_discovery::exports::PREFIX) {
+            if let Some(name) = out_dir_include(&included.mac)
+                && name.starts_with(PREFIX)
+            {
                 let sources =
                     exports.ok_or("vocabulary exports include without its source fragments")?;
-                let (_, source) = sources
-                    .iter()
-                    .find(|(name, _)| tokens.contains(name.as_str()))
-                    .ok_or_else(|| format!("unknown vocabulary export include: {tokens}"))?;
+                let source = sources
+                    .get(&name)
+                    .ok_or_else(|| format!("unknown vocabulary export include: {name}"))?;
                 items.extend(syn::parse_file(source).map_err(|e| e.to_string())?.items);
                 continue;
             }
@@ -198,12 +199,7 @@ fn run() -> Result<(), String> {
         Some(
             scopes
                 .into_iter()
-                .map(|(scope, source)| {
-                    (
-                        format!("{}{scope}.rs", sunrise_game_discovery::exports::PREFIX),
-                        source,
-                    )
-                })
+                .map(|(scope, source)| (format!("{PREFIX}{scope}.rs"), source))
                 .collect::<BTreeMap<_, _>>(),
         )
     } else {
@@ -263,6 +259,24 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+#[test]
+fn unknown_generated_vocabulary_basename_is_not_a_substring_match() {
+    let exports = BTreeMap::from([("mod_api_exports_root.rs".into(), "mod generated;".into())]);
+    let path = Path::new("lib.rs");
+    let error = parse(
+        Path::new("crate"),
+        Some(&exports),
+        path,
+        r#"include!(concat!(env!("OUT_DIR"), "/mod_api_exports_root.rs.bak"));"#,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error,
+        "unknown vocabulary export include: mod_api_exports_root.rs.bak"
+    );
 }
 
 #[cfg(all(test, windows))]

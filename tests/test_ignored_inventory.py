@@ -56,6 +56,42 @@ class IgnoredInventory(unittest.TestCase):
                      for function in functions]
             self.assertEqual(len(ignored_inventory.problems([daily], empty, allowed)), 1)
 
+    @unittest.skipUnless(shutil.which("cargo") or os.environ.get("SUNRISE_GAME_DISCOVERY"),
+                         "needs cargo, or SUNRISE_GAME_DISCOVERY, to run sunrise-game-discovery")
+    def test_generated_exports_and_ordinary_lookalike_includes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source = "crates/sunrise-mod-vocab/src"
+            literal = f"{source}/fixtures/mod_api_exports_root.rs"
+            manifest = f"{source}/mod_api_exports_private.rs"
+            generated = f"{source}/generated.rs"
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sunrise-mod-vocab"]\n',
+                "launcher/Cargo.toml": '[workspace]\nmembers = []\n',
+                "crates/sunrise-mod-vocab/Cargo.toml": '[package]\nname = "sunrise-mod-vocab"\n',
+                f"{source}/lib.rs": (
+                    'mod literal { include!("fixtures/mod_api_exports_root.rs"); }\n'
+                    'mod manifest { include!(concat!(env!("CARGO_MANIFEST_DIR"), '
+                    '"/src/mod_api_exports_private.rs")); }\n'
+                    'include!(concat!(env!("OUT_DIR"), "/mod_api_exports_root.rs"));\n'
+                ),
+                f"{source}/exports/sample.rs": "mod generated;\n",
+                literal: '// The line number belongs to this file.\n#[test] #[ignore = "daily"]\nfn literal_test() {}\n',
+                manifest: '#[test] fn manifest_test() {}\n',
+                generated: '#[test] fn generated_test() {}\n',
+            }
+            for relative, text in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            self.assertCountEqual(
+                [(Path(test.path).as_posix(), test.line, test.name, test.reason)
+                 for test in ignored_inventory.tests(root)],
+                [(literal, 3, "literal::literal_test", "daily"),
+                 (manifest, 1, "manifest::manifest_test", None),
+                 (generated, 1, "generated::generated_test", None)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

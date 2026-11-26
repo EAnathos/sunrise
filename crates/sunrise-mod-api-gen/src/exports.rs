@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path};
 use syn::Item;
 
 pub(crate) const DIRECTORY: &str = "crates/sunrise-mod-vocab/src/exports";
-use sunrise_game_discovery::exports::PREFIX;
+use sunrise_game_discovery::exports::{PREFIX, out_dir_include};
 
 pub(crate) fn sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let (mut out, has_parts, has_host) = sunrise_game_discovery::exports::fragments(
@@ -41,38 +41,63 @@ pub(crate) fn sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
 
 /// Expand the same generated surfaces for source consumers such as Host validation.
 pub(crate) fn expand(root: &Path, source: &str) -> Result<String, String> {
-    fn items(input: Vec<Item>, sources: &BTreeMap<String, String>) -> Result<Vec<Item>, String> {
+    fn items(
+        input: Vec<Item>,
+        source: &mut impl FnMut(&str) -> Result<Option<Vec<Item>>, String>,
+    ) -> Result<Vec<Item>, String> {
         let mut out = Vec::new();
         for mut item in input {
             if let Item::Macro(mac) = &item
-                && mac.mac.path.is_ident("include")
-                && let Some((_, code)) = sources
-                    .iter()
-                    .find(|(name, _)| mac.mac.tokens.to_string().contains(name.as_str()))
+                && let Some(name) = out_dir_include(&mac.mac)
+                && let Some(expanded) = source(&name)?
             {
-                out.extend(syn::parse_file(code).map_err(|e| e.to_string())?.items);
+                out.extend(expanded);
                 continue;
             }
             if let Item::Mod(module) = &mut item
                 && let Some((_, content)) = &mut module.content
             {
-                *content = items(std::mem::take(content), sources)?;
+                *content = items(std::mem::take(content), source)?;
             }
             out.push(item);
         }
         Ok(out)
     }
-    let parts = source.contains(super::parts::OUTPUT);
-    if !source.contains(PREFIX) && !parts {
+    if !source.contains("include") {
         return Ok(source.to_owned());
     }
     let mut file = syn::parse_file(source).map_err(|e| e.to_string())?;
-    let mut generated = sources(root)?;
-    if parts {
-        generated.insert(super::parts::OUTPUT.to_owned(), super::parts::source(root)?);
-    }
-    file.items = items(file.items, &generated)?;
-    Ok(file.to_token_stream().to_string())
+    let mut generated = None;
+    let mut parts = None;
+    let mut expanded = false;
+    file.items = items(file.items, &mut |name| {
+        let code = if name == super::parts::OUTPUT {
+            Some(
+                parts
+                    .get_or_insert_with(|| super::parts::source(root))
+                    .as_ref()
+                    .map_err(Clone::clone)?,
+            )
+        } else if name.starts_with(PREFIX) {
+            generated
+                .get_or_insert_with(|| sources(root))
+                .as_ref()
+                .map_err(Clone::clone)?
+                .get(name)
+        } else {
+            None
+        };
+        let Some(code) = code else { return Ok(None) };
+        expanded = true;
+        Ok(Some(
+            syn::parse_file(code).map_err(|e| e.to_string())?.items,
+        ))
+    })?;
+    Ok(if expanded {
+        file.to_token_stream().to_string()
+    } else {
+        source.to_owned()
+    })
 }
 
 #[cfg(test)]
@@ -146,6 +171,53 @@ mod tests {
         fs::write(dir.join("invalid.rs"), "pub struct Leaked;").unwrap();
         assert!(sources(&root).unwrap_err().contains("only uses"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn expands_only_exact_generated_includes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let exports = root.join(DIRECTORY);
+        let parts = root.join(super::super::parts::DIRECTORY);
+        fs::create_dir_all(&exports).unwrap();
+        fs::create_dir_all(&parts).unwrap();
+        fs::write(exports.join("sample.rs"), "pub use crate::Sample;").unwrap();
+        fs::write(parts.join("example.rs"), "pub struct Example;").unwrap();
+        fs::write(
+            parts.join("unions.rs.in"),
+            "pub trait Registrar {} pub trait CapabilityProviders {}",
+        )
+        .unwrap();
+
+        let ordinary = r#"
+            include!("fixtures/mod_api_exports_root.rs");
+            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/parts_modules.rs"));
+            include!(concat!(env!("OUT_DIR"), "/mod_api_exports_root.rs.bak"));
+            include!(concat!(env!("OUT_DIR"), "/nested/parts_modules.rs"));
+        "#;
+        let input = format!(
+            r#"{ordinary}
+            include!(concat!(env!("OUT_DIR"), "/mod_api_exports_root.rs"));
+            include!(concat!(env!("OUT_DIR"), "/parts_modules.rs"));
+        "#
+        );
+        let file = syn::parse_file(&expand(root, &input).unwrap()).unwrap();
+        let expected = syn::parse_file(ordinary).unwrap();
+        assert_eq!(
+            file.items[..4]
+                .iter()
+                .map(ToTokens::to_token_stream)
+                .map(|tokens| tokens.to_string())
+                .collect::<Vec<_>>(),
+            expected
+                .items
+                .iter()
+                .map(ToTokens::to_token_stream)
+                .map(|tokens| tokens.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(matches!(&file.items[4], Item::Use(_)));
+        assert!(matches!(&file.items[5], Item::Mod(module) if module.ident == "example"));
     }
 
     /// Every `parts/<family>.rs` that declares a public name beyond its area traits is exported by

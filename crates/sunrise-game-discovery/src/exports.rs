@@ -1,10 +1,49 @@
 //! The source-only module fragments of the API vocabulary, shared with its generator.
 use quote::ToTokens;
 use std::{collections::BTreeMap, fs, path::Path};
-use syn::Item;
+use syn::{Expr, Item, Lit, LitStr, Macro, Token, parse::Parser, punctuated::Punctuated};
 
 /// Generated export fragment filenames share this prefix.
 pub const PREFIX: &str = "mod_api_exports_";
+
+/// Return the basename of a literal `include!(concat!(env!("OUT_DIR"), "/file.rs"))`.
+/// Callers decide which generated fragments they own.
+pub fn out_dir_include(mac: &Macro) -> Option<String> {
+    if !mac.path.is_ident("include") {
+        return None;
+    }
+    let Expr::Macro(concat) = mac
+        .parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            let expr = input.parse::<Expr>()?;
+            input.parse::<Option<Token![,]>>()?;
+            Ok(expr)
+        })
+        .ok()?
+    else {
+        return None;
+    };
+    if !concat.mac.path.is_ident("concat") {
+        return None;
+    }
+    let args = Punctuated::<Expr, Token![,]>::parse_terminated
+        .parse2(concat.mac.tokens)
+        .ok()?;
+    let mut args = args.into_iter();
+    let (Some(Expr::Macro(env)), Some(Expr::Lit(path)), None) =
+        (args.next(), args.next(), args.next())
+    else {
+        return None;
+    };
+    if !env.mac.path.is_ident("env") || env.mac.parse_body::<LitStr>().ok()?.value() != "OUT_DIR" {
+        return None;
+    }
+    let Lit::Str(path) = path.lit else {
+        return None;
+    };
+    let path = path.value();
+    let name = path.strip_prefix('/')?;
+    (!name.is_empty() && !name.contains(['/', '\\', ':'])).then(|| name.to_owned())
+}
 
 fn collect(
     root: &Path,
