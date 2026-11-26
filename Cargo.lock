@@ -5227,6 +5227,7 @@ dependencies = [
 name = "sunrise-mod-runtime"
 version = "0.1.0"
 dependencies = [
+ "log",
  "sunrise-core",
 ]
 

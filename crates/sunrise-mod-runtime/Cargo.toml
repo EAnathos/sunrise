@@ -13,6 +13,7 @@ test-work-count = []
 
 [dependencies]
 sunrise-core = { path = "../sunrise-core" }
+log = "0.4"
 
 [lints]
 workspace = true
