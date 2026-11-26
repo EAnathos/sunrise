@@ -100,6 +100,11 @@ A mod with crates.io dependencies is compiled with them, as `cargo build` would,
 When a build stops on a package the lock doesn't pin, its error ends with that command. The
 [build log](../how-to/native-mods/04-what-the-launcher-does.md#build-log) shows the compiler's output when a build fails.
 
+Use `cargo sunrise-mod build --verbose` (or `-v`) to see compiler stderr live without losing the build log.
+Use `cargo sunrise-mod build --timings` to get the path to Cargo's retained HTML report on stderr after a
+successful Cargo build. It measures Cargo's compile units; the direct Rust routes do not run Cargo and say
+so instead. Both flags are for native mods only.
+
 The template also writes `.github/workflows/sunrise-release.yml`. To publish your mod, see
 [Releasing](../how-to/publish.md#releasing).
 

@@ -790,6 +790,7 @@ pub(crate) fn check_mod(
             false,
             sunrise_native_build::contract::TargetName::Client,
             true,
+            sunrise_native_build::BuildDiagnostics::default(),
         )
         .map(|_| ())
     } else {
