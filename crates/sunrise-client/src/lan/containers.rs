@@ -2,7 +2,7 @@
 //! level events, animations and block containers with their clicks.
 use super::{
     hub::Hub,
-    menu::{self, Menu, NativeMenuEvent, Rules, Slots, View},
+    menu::{self, Menu, NativeMenuEvent, QuickCraftDrag, Rules, Slots, View},
 };
 use crate::{
     containers::{BlockEntity, ModContainerInsertRule, ModMenuType},
@@ -71,7 +71,7 @@ pub struct PreparedClick {
     in_menu: bool,
     source: Option<Slots>,
     shulker: bool,
-    drag: Option<(u8, Vec<usize>)>,
+    drag: QuickCraftDrag,
 
     items: Option<Vec<Option<ItemStack>>>,
     container_limits: Vec<Option<u32>>,
@@ -486,7 +486,7 @@ impl Hub {
                 size: items.len(),
                 state: 0,
                 sent: Vec::new(),
-                drag: None,
+                drag: QuickCraftDrag::default(),
                 sent_data: Vec::new(),
                 reported_unsent_data_len: None,
                 blockless_data: Vec::new(),
@@ -1007,7 +1007,11 @@ impl Hub {
         let (drag, items, container_limits, container_insert_rules) = {
             let guest = &self.guests[i];
             let drag = if in_menu {
-                guest.menu.as_ref().and_then(|m| m.drag.clone())
+                guest
+                    .menu
+                    .as_ref()
+                    .map(|m| m.drag.clone())
+                    .unwrap_or_default()
             } else {
                 guest.drag.clone()
             };
@@ -1098,7 +1102,7 @@ impl Hub {
     /// The resolved pickup click `p` as `item_stacked_on_other` is asked about it, on the
     /// container the first step read: the stacks it finds.
     ///
-    /// Resolves both a direct left/right `PICKUP` when no drag is active (`prepared.drag.is_none()`)
+    /// Resolves both a direct left/right `PICKUP` when no drag is active (`!prepared.drag.active()`)
     /// and a one-slot left/right `QUICK_CRAFT` drag release (`stage == 2`, `slots.len() == 1`,
     /// `kind <= 1`, carried stack present), matching vanilla 26.3 `AbstractContainerMenu.doClick`.
     /// Returns `None` for direct pickups arriving during an active drag (which only reset the drag),
@@ -1110,7 +1114,7 @@ impl Hub {
     ) -> Option<crate::menu::StackedClick> {
         let (slot, button) = match p.input {
             menu::input::PICKUP => {
-                if prepared.drag.is_some() {
+                if prepared.drag.active() {
                     return None;
                 }
                 (i32::from(p.slot), i32::from(p.button))
@@ -1120,12 +1124,15 @@ impl Hub {
                 if stage != 2 {
                     return None;
                 }
-                let (kind, slots) = prepared.drag.as_ref()?;
-                if slots.len() != 1 || *kind > 1 {
+                if !prepared.drag.active() {
+                    return None;
+                }
+                let (kind, slots) = (prepared.drag.ty(), prepared.drag.slots());
+                if slots.len() != 1 || kind > 1 {
                     return None;
                 }
                 self.guests[prepared.i].carried.as_ref()?;
-                (slots[0] as i32, i32::from(*kind))
+                (slots[0] as i32, kind)
             }
             _ => return None,
         };

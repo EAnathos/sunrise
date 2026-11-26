@@ -222,7 +222,7 @@ fn a_mod_menu_part_decides_whether_its_menu_stays_open() {
                 size: 27,
                 state: 0,
                 sent: Vec::new(),
-                drag: None,
+                drag: Default::default(),
                 sent_data: Vec::new(),
                 reported_unsent_data_len: None,
                 blockless_data: Vec::new(),

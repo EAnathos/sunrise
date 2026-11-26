@@ -1261,7 +1261,7 @@ mod tests {
             size: layout.slots,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: Default::default(),
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),

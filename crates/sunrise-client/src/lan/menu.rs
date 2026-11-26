@@ -7,7 +7,7 @@
 mod backing;
 use super::guest::Guest;
 use crate::menu::linked::{linked_stacks, shown};
-pub use crate::menu::{LinkedSlots, linked_slot_count};
+pub use crate::menu::{LinkedSlots, QuickCraftDrag, linked_slot_count};
 use crate::{
     containers::{BlockEntity, ModContainerInsertRule},
     enchant::Enchantments,
@@ -77,8 +77,8 @@ pub struct Menu {
     pub state: i32,
     /// What the client was last told, for change detection.
     pub sent: Vec<Option<ItemStack>>,
-    /// An unfinished drag: (mode, slots).
-    pub drag: Option<(u8, Vec<usize>)>,
+    /// An unfinished drag.
+    pub drag: QuickCraftDrag,
     /// The data slots the client was last sent (ContainerSetData), a furnace's
     /// progress; None until sent, so any first value goes out.
     pub sent_data: Vec<Option<i16>>,
@@ -1207,7 +1207,7 @@ fn is_container_click_button(button: i32) -> bool {
 /// Apply one click; returns the stacks thrown out and the slots changed.
 pub fn click(
     view: &mut View,
-    drag: &mut Option<(u8, Vec<usize>)>,
+    drag: &mut QuickCraftDrag,
     slot: i32,
     button: i32,
     mode: i32,
@@ -1217,10 +1217,10 @@ pub fn click(
     let before: Vec<Option<ItemStack>> = (0..view.len()).map(|i| view.get(i)).collect();
     if mode == input::QUICK_CRAFT {
         quick_craft(view, drag, slot, button, rules);
-    } else if drag.is_some() {
+    } else if drag.active() {
         // `AbstractContainerMenu.doClick`: any non-QUICK_CRAFT click while a drag is in progress
         // only resets the drag and does not perform a pickup or other click.
-        *drag = None;
+        drag.reset();
     } else {
         match mode {
             // Invalid container click buttons must not move the slot or cursor.
@@ -1735,12 +1735,12 @@ fn pickup_all(view: &mut View, slot: i32, button: i32, rules: &dyn Rules) {
 /// Dragging a stack over slots (QUICK_CRAFT): start, add slots, end.
 fn quick_craft(
     view: &mut View,
-    drag: &mut Option<(u8, Vec<usize>)>,
+    drag: &mut QuickCraftDrag,
     slot: i32,
     button: i32,
     rules: &dyn Rules,
 ) {
-    let (stage, kind) = (button & 3, ((button >> 2) & 3) as u8);
+    let (stage, kind) = (button & 3, (button >> 2) & 3);
     match stage {
         0 => {
             // `getQuickcraftType` and `isValidQuickcraftType`: a charitable
@@ -1753,25 +1753,31 @@ fn quick_craft(
                 2 => view.guest.creative(),
                 _ => false,
             };
-            *drag = (usable && drag.is_none() && view.guest.carried.is_some())
-                .then_some((kind, Vec::new()));
+            if usable && !drag.active() && view.guest.carried.is_some() {
+                *drag = QuickCraftDrag::started(kind);
+            } else {
+                drag.reset();
+            }
         }
         1 => {
-            if let (Some((_, slots)), Ok(i)) = (drag.as_mut(), usize::try_from(slot))
+            if drag.active()
+                && let Ok(i) = usize::try_from(slot)
                 && i < view.len()
-                && !slots.contains(&i)
+                && !drag.slots().contains(&i)
                 && let Some(c) = &view.guest.carried
                 && view.enabled(i)
                 && view.may_place(i, c, rules)
                 && view.get(i).is_none_or(|s| s.same_item_same_components(c))
             {
-                slots.push(i);
+                drag.push_slot(i);
             }
         }
         2 => {
-            let Some((kind, slots)) = drag.take() else {
+            let ended = std::mem::take(drag);
+            if !ended.active() {
                 return;
-            };
+            }
+            let (kind, slots) = (ended.ty(), ended.slots().to_vec());
             let Some(carried) = view.guest.carried.clone() else {
                 return;
             };
@@ -1781,7 +1787,7 @@ fn quick_craft(
             if slots.len() == 1 {
                 // A single slot behaves like a plain click.
                 if kind <= 1 {
-                    pickup(view, slots[0] as i32, i32::from(kind), rules);
+                    pickup(view, slots[0] as i32, kind, rules);
                 }
                 return;
             }
@@ -1801,7 +1807,7 @@ fn quick_craft(
                 let existing = view.get(i).map_or(0, |s| s.count);
                 let max = item_max.min(view.slot_max(i, &carried, rules));
                 let new_count = crate::menu::quick_craft_count(
-                    kind,
+                    kind as u8,
                     carried.count,
                     count,
                     existing,
@@ -1821,7 +1827,7 @@ fn quick_craft(
             carried.count = remaining.max(0) as u32;
             view.guest.carried = (carried.count > 0).then_some(carried);
         }
-        _ => *drag = None,
+        _ => drag.reset(),
     }
 }
 
@@ -2045,7 +2051,7 @@ pub(crate) mod tests {
                 sunrise_world::native_load_context::LoopSide::Server,
             ),
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let (drops, changed) = click(&mut view, &mut drag, 0, 2, input::PICKUP, &rules);
         assert!(drops.is_empty() && changed.is_empty());
         assert_eq!(view.get(0).unwrap().count, 10);
@@ -2053,7 +2059,8 @@ pub(crate) mod tests {
             view.guest.carried.as_ref().unwrap().item.as_ref(),
             "minecraft:bundle"
         );
-        let mut creative_drag = Some((2, vec![0]));
+        let mut creative_drag = QuickCraftDrag::started(2);
+        creative_drag.push_slot(0);
         let (drops, changed) = click(
             &mut view,
             &mut creative_drag,
@@ -2077,7 +2084,7 @@ pub(crate) mod tests {
         let mut chest = vec![None; 5];
         chest[0] = Some(ItemStack::new("minecraft:stone", 5));
         chest[1] = Some(ItemStack::new("minecraft:stone", 5));
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2121,7 +2128,7 @@ pub(crate) mod tests {
             None,
             Some(ItemStack::new("minecraft:bundle", 1)),
         ];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2196,7 +2203,7 @@ pub(crate) mod tests {
         let mut bundle = ItemStack::new("minecraft:bundle", 1);
         bundle.data_mut().bundle_contents = vec![ItemStack::new("minecraft:apple", 16)];
         let mut chest = vec![Some(ItemStack::new("minecraft:bundle", 1)), Some(bundle)];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2324,7 +2331,7 @@ pub(crate) mod tests {
             size: 5,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: QuickCraftDrag::default(),
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),
@@ -2475,7 +2482,7 @@ pub(crate) mod tests {
             size: 6,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: QuickCraftDrag::default(),
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),
@@ -2562,7 +2569,7 @@ pub(crate) mod tests {
         // container's first empty slot, not past its count.
         if let Some(rules) = rules() {
             g.inventory[0] = Some(ItemStack::new("minecraft:dirt", 1));
-            let mut drag = None;
+            let mut drag = QuickCraftDrag::default();
             let mut view = View {
                 guest: &mut g,
                 container: Some(&mut read),
@@ -2605,7 +2612,9 @@ pub(crate) mod tests {
             loop_context: crate::test_resources::server_loop_context(),
         };
         view.guest.carried = Some(ItemStack::new("minecraft:stone", 8));
-        let mut drag = Some((0, vec![0, 1]));
+        let mut drag = QuickCraftDrag::started(0);
+        drag.push_slot(0);
+        drag.push_slot(1);
         quick_craft(&mut view, &mut drag, -999, 2, &rules);
         assert_eq!(
             (view.get(0).unwrap().count, view.get(1).unwrap().count),
@@ -2641,7 +2650,7 @@ pub(crate) mod tests {
                 menu.load_slot(0, view.get(0));
                 menu.load_slot(1, None);
                 menu.carried = Some(ItemStack::new(id, carried));
-                let mut drag = None;
+                let mut drag = QuickCraftDrag::default();
                 for (slot, button) in [(-999, 0), (0, 1), (1, 1), (-999, 2)] {
                     click(
                         &mut view,
@@ -2680,7 +2689,7 @@ pub(crate) mod tests {
         let rules = SwapRules;
         let mut g = guest();
         let mut chest = vec![None; 3];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2840,7 +2849,7 @@ pub(crate) mod tests {
             Some(ItemStack::new("minecraft:dirt", 2)),
             Some(ItemStack::new("minecraft:apple", 3)),
         ];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2895,7 +2904,7 @@ pub(crate) mod tests {
         let mut g = guest();
         g.offhand = Some(ItemStack::new("minecraft:shield", 1));
         let mut chest = vec![Some(ItemStack::new("minecraft:diamond", 1)), None];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -2944,7 +2953,7 @@ pub(crate) mod tests {
         for shulker in [true, false] {
             let mut g = guest();
             let mut container = vec![None; 27];
-            let mut drag = None;
+            let mut drag = QuickCraftDrag::default();
             let mut view = View {
                 guest: &mut g,
                 container: Some(&mut container),
@@ -2993,7 +3002,7 @@ pub(crate) mod tests {
     fn inventory_quick_move_equips_an_off_hand_item() {
         let rules = ItemRules(Items::for_tests(Default::default()));
         let mut g = guest();
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: None,
@@ -3075,7 +3084,7 @@ pub(crate) mod tests {
             Some(ItemStack::new("minecraft:stone", 5)),
             Some(ItemStack::new("minecraft:dirt", 2)),
         ];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -3119,7 +3128,7 @@ pub(crate) mod tests {
         let rules = StrictRules::new(&[]);
         let mut g = guest();
         let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5)), None];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -3159,7 +3168,7 @@ pub(crate) mod tests {
         rules.drops = false;
         let mut g = guest();
         let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5))];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -3202,7 +3211,7 @@ pub(crate) mod tests {
                 cursed.set_crafting_enchantments(vec![(enchantment.into(), 1)]);
                 g.armor[1] = Some(cursed);
                 g.game_mode = game_mode;
-                let mut drag = None;
+                let mut drag = QuickCraftDrag::default();
                 let mut view = View {
                     guest: &mut g,
                     container: None,
@@ -3238,7 +3247,7 @@ pub(crate) mod tests {
                 cursed.set_crafting_enchantments(vec![("minecraft:binding_curse".into(), 1)]);
                 g.armor[1] = Some(cursed);
                 g.game_mode = game_mode;
-                let mut drag = None;
+                let mut drag = QuickCraftDrag::default();
                 let mut view = View {
                     guest: &mut g,
                     container: None,
@@ -3350,7 +3359,7 @@ pub(crate) mod tests {
     fn inventory_quick_move_wears_armor_from_the_off_hand() {
         let rules = ItemRules(Items::for_tests(Default::default()));
         let mut g = guest();
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: None,
@@ -3409,7 +3418,7 @@ pub(crate) mod tests {
             loop_context: &context,
         };
         view.guest.carried = Some(ItemStack::new("minecraft:stick", 20));
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
         assert_eq!(view.get(0).unwrap().count, 10);
         assert_eq!(view.guest.carried.as_ref().unwrap().count, 10);
@@ -3438,7 +3447,7 @@ pub(crate) mod tests {
         let rules = SmallRules;
         let mut g = guest();
         let mut chest = vec![Some(ItemStack::new("minecraft:snowball", 40))];
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: Some(&mut chest),
@@ -3488,7 +3497,7 @@ pub(crate) mod tests {
     fn guest_clicks_with_a_button_other_than_0_or_1_move_nothing() {
         let rules = ItemRules(Items::for_tests(Default::default()));
         let mut g = guest();
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         let mut view = View {
             guest: &mut g,
             container: None,
@@ -3543,7 +3552,7 @@ pub(crate) mod tests {
 
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         click(&mut view, &mut drag, 1, 0, input::QUICK_MOVE, &rules);
         assert_eq!(view.get(0), Some(ItemStack::new("minecraft:stone", 1)));
         assert_eq!(view.get(1), Some(ItemStack::new("minecraft:dirt", 1)));
@@ -3566,7 +3575,7 @@ pub(crate) mod tests {
 
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         click(&mut view, &mut drag, 1, 0, input::QUICK_MOVE, &rules);
         assert_eq!(view.get(0), Some(ItemStack::new("minecraft:stone", 1)));
         assert_eq!(view.get(1), Some(ItemStack::new("minecraft:stone", 1)));
@@ -3585,7 +3594,7 @@ pub(crate) mod tests {
             size: 1,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: QuickCraftDrag::default(),
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),
@@ -3613,7 +3622,7 @@ pub(crate) mod tests {
 
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         // A quick move leaves the occupied slot alone.
         click(&mut view, &mut drag, 1, 0, input::QUICK_MOVE, &rules);
         assert_eq!(view.get(0), Some(ItemStack::new("minecraft:stone", 1)));
@@ -3712,7 +3721,7 @@ pub(crate) mod tests {
                 size: 1,
                 state: 0,
                 sent: Vec::new(),
-                drag: None,
+                drag: QuickCraftDrag::default(),
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
@@ -3759,7 +3768,7 @@ pub(crate) mod tests {
             container_limits: Vec::new(),
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
         assert!(global_outcome.refused.get());
         assert_eq!(view.get(0), Some(ItemStack::new("minecraft:iron_ingot", 4)));
@@ -3949,7 +3958,7 @@ pub(crate) mod tests {
             container_limits: Vec::new(),
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         // Carried non-BundleItem with `info.bundle == true` runs plain swap, NOT BundleItem insert.
         click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
         assert_eq!(view.get(0).as_ref().map(|s| &*s.item), Some("test:pouch"));
@@ -4023,7 +4032,7 @@ pub(crate) mod tests {
             size: 1,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: QuickCraftDrag::default(),
             sent_data: Vec::new(),
             blockless_data: Vec::new(),
             reported_unsent_data_len: None,
@@ -4049,7 +4058,7 @@ pub(crate) mod tests {
             container_limits: Vec::new(),
             loop_context: &context,
         };
-        let mut drag = None;
+        let mut drag = QuickCraftDrag::default();
         click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
         assert_eq!(view.get(0), None);
         assert_eq!(
@@ -4111,7 +4120,7 @@ pub(crate) mod tests {
                 size: 1,
                 state: 0,
                 sent: Vec::new(),
-                drag: None,
+                drag: QuickCraftDrag::default(),
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
@@ -4141,7 +4150,7 @@ pub(crate) mod tests {
                 container_limits: Vec::new(),
                 loop_context: &context,
             };
-            let mut drag = None;
+            let mut drag = QuickCraftDrag::default();
             click(&mut view, &mut drag, 0, button, input::SWAP, &rules);
             assert_eq!(
                 rules.1.0.get(),
@@ -4204,7 +4213,7 @@ pub(crate) mod tests {
                 size: 2,
                 state: 0,
                 sent: Vec::new(),
-                drag: None,
+                drag: QuickCraftDrag::default(),
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
@@ -4390,7 +4399,7 @@ pub(crate) mod tests {
             size: kind.slots,
             state: 0,
             sent: Vec::new(),
-            drag: None,
+            drag: QuickCraftDrag::default(),
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),

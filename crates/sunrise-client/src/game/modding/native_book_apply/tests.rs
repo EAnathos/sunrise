@@ -65,7 +65,7 @@ fn open_mod_menu_named(
             size: 3,
             state: 0,
             sent: vec![],
-            drag: None,
+            drag: Default::default(),
             sent_data: vec![],
             reported_unsent_data_len: None,
             blockless_data: Vec::new(),

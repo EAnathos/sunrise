@@ -148,7 +148,7 @@ fn setup(game: &mut Game<'_>) -> &'static ModMenuType {
         size: 37,
         state: 0,
         sent: vec![None; 73],
-        drag: None,
+        drag: Default::default(),
         sent_data: vec![],
         reported_unsent_data_len: None,
         blockless_data: Vec::new(),

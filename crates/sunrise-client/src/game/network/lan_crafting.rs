@@ -3000,7 +3000,7 @@ mod recipe_check_tests {
                 size: 10,
                 state: 0,
                 sent: vec![None; 46],
-                drag: None,
+                drag: Default::default(),
                 sent_data: Vec::new(),
                 reported_unsent_data_len: None,
                 blockless_data: Vec::new(),

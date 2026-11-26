@@ -786,7 +786,7 @@ fn open_native_menu(game: &mut crate::game::Game<'_>) -> i32 {
         size: 9,
         state: 0,
         sent: Vec::new(),
-        drag: None,
+        drag: Default::default(),
         sent_data: Vec::new(),
         reported_unsent_data_len: None,
         blockless_data: Vec::new(),

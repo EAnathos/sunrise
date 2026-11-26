@@ -558,7 +558,7 @@ pub struct Guest {
     /// Identity of the current menu, distinct even when a window id is reused.
     pub menu_generation: u64,
     /// An unfinished drag in the inventory menu.
-    pub drag: Option<(u8, Vec<usize>)>,
+    pub drag: super::menu::QuickCraftDrag,
     /// The compound this player was loaded from, for fields Sunrise does not model.
     pub saved: Option<sunrise_core::nbt::Tag>,
     /// Server-owned attachment data for this player.
@@ -990,7 +990,7 @@ impl Guest {
             menu: None,
             next_window: 0,
             menu_generation: menu_generation(),
-            drag: None,
+            drag: Default::default(),
             saved: None,
             attachments: Default::default(),
             seen_credits: false,

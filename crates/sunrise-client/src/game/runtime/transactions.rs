@@ -707,7 +707,7 @@ enum KeptEquipment {
 
 struct KeptClick {
     conn: u32,
-    drag: Option<(u8, Vec<usize>)>,
+    drag: QuickCraftDrag,
     craft: Option<sunrise_client::lan::menu::ModCraft>,
     slot_changed_seen: Option<Vec<Option<ItemStack>>>,
     owned: Option<(u64, Box<sunrise_client::menu::Menu>)>,

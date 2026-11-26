@@ -72,6 +72,37 @@ impl QuickCraftDrag {
     pub fn active(&self) -> bool {
         self.status != 0
     }
+
+    /// A drag of type `ty` just started (`quickcraftStatus` 1, no slot collected yet): the state
+    /// `AbstractContainerMenu.doClick` leaves after a legal stage 0.
+    pub fn started(ty: i32) -> Self {
+        Self {
+            status: 1,
+            ty,
+            slots: Vec::new(),
+        }
+    }
+
+    /// `AbstractContainerMenu.resetQuickCraft`: no drag in progress and no slot collected.
+    pub fn reset(&mut self) {
+        self.status = 0;
+        self.slots.clear();
+    }
+
+    /// `quickcraftType`: 0 charitable, 1 greedy, 2 clone.
+    pub fn ty(&self) -> i32 {
+        self.ty
+    }
+
+    /// The slots the drag has collected so far, in the order they were visited.
+    pub fn slots(&self) -> &[usize] {
+        &self.slots
+    }
+
+    /// Collect `slot` (`quickcraftSlots.add`).
+    pub fn push_slot(&mut self, slot: usize) {
+        self.slots.push(slot);
+    }
 }
 
 /// One edit the mods made to a pickup click's cursor or clicked slot, applied in order.

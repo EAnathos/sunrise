@@ -98,7 +98,7 @@ impl Game<'_> {
         let at = quick_move_slot(p.input, i32::from(p.button), i32::from(p.slot), menu.size)?;
         // A shift-click during a drag only ends the drag (`doClick`'s resetQuickCraft).
         // The ordinary path also answers spectators and dead players.
-        if g.spectator() || g.dead || menu.drag.is_some() {
+        if g.spectator() || g.dead || menu.drag.active() {
             return None;
         }
         let (size, window, menu_type) = (menu.size, menu.window, menu.mod_type);
@@ -484,7 +484,7 @@ impl Admitted {
             && open.window == self.window
             && open.slots == Slots::Block(self.pos)
             && open.size == self.size
-            && open.drag.is_none()
+            && !open.drag.active()
             && !guest.spectator()
             && !guest.dead
             && game
