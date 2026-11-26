@@ -2402,8 +2402,8 @@ impl GroupCells {
     /// The cell's published appearance: its state and the sides it is presented toward.
     #[inline]
     fn appearance(&self, cell: usize) -> Option<(u32, u8)> {
-        (self.appearance_faces[cell] != 0)
-            .then(|| (self.appearance_states[cell], self.appearance_faces[cell]))
+        let faces = self.appearance_faces[cell];
+        (faces != 0).then(|| (self.appearance_states[cell], faces))
     }
 
     #[inline]
@@ -2861,12 +2861,11 @@ impl Mesher<'_> {
                     // A neighbour's published appearance stands in for its state when it is
                     // presented toward the drawn block.
                     state: |n: [i32; 3]| {
+                        let index = (cell as isize + step_index(n)) as usize;
                         presented_state(
-                            neighbour(n),
+                            pad.blocks[index],
                             n,
-                            groups.and_then(|groups| {
-                                groups.appearance((cell as isize + step_index(n)) as usize)
-                            }),
+                            groups.and_then(|groups| groups.appearance(index)),
                         )
                     },
                     group: |n| {

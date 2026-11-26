@@ -779,8 +779,7 @@ impl ConnectedTextures {
         } else {
             None
         };
-        let joins = |offset: [i32; 3]| {
-            let other = neighbour(offset);
+        let joins_state = |offset: [i32; 3], other: u32| {
             let base = if join.any() {
                 // An overlay joins the blocks it is drawn beside.
                 join.states.binary_search(&other).is_ok()
@@ -797,19 +796,17 @@ impl ConnectedTextures {
                     Connect::Blocks => r.listed.binary_search(&other).is_ok(),
                     Connect::Height(h) => {
                         let own = self.height(state);
-                        let at = |cell: [i32; 3]| {
-                            let above = self.height(neighbour([cell[0], cell[1] + 1, cell[2]]));
-                            (self.height(neighbour(cell)), above)
-                        };
-                        let (height, above) = at(offset);
+                        let height_above =
+                            |[x, y, z]: [i32; 3]| self.height(neighbour([x, y + 1, z]));
+                        let above = height_above(offset);
                         let listed = r.rule.connect_blocks.is_empty()
                             || r.listed.binary_search(&other).is_ok();
-                        h.joins(own, height, above, listed)
+                        h.joins(own, self.height(other), above, listed)
                             || (h.side
                                 && geometry::beside(face.normal(), offset).is_some_and(|beside| {
                                     beside.into_iter().any(|cell| {
-                                        let (height, above) = at(cell);
-                                        h.joins_beside(own, height, above)
+                                        let above = height_above(cell);
+                                        h.joins_beside(own, self.height(neighbour(cell)), above)
                                     })
                                 }))
                     }
@@ -834,6 +831,7 @@ impl ConnectedTextures {
             }
             true
         };
+        let joins = |offset| joins_state(offset, neighbour(offset));
         let axes = |face| match (rule.orient, info.axis) {
             (Orient::StateAxis, Some(axis)) => Axes::column(face, axis),
             // The quad's own texture directions, whatever face `symmetry` stands it for.
@@ -890,12 +888,12 @@ impl ConnectedTextures {
                     if tested & bit == 0 || !joins(offset) {
                         continue;
                     }
-                    let front = [0, 1, 2].map(|k| offset[k] + normal[k]);
-                    if sheet.table.cover()
-                        && joins(front)
-                        && full_faces(neighbour(front)) & toward != 0
-                    {
-                        continue;
+                    if sheet.table.cover() {
+                        let front = [0, 1, 2].map(|k| offset[k] + normal[k]);
+                        let other = neighbour(front);
+                        if joins_state(front, other) && full_faces(other) & toward != 0 {
+                            continue;
+                        }
                     }
                     mask |= bit;
                 }
