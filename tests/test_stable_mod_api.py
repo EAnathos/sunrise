@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.git_fixture import git_in
+from tests.git_fixture import git_in, isolated_git_env
 from tools.ci import nightly
 
 PREVIOUS = "26.3-0.1.10"
@@ -610,15 +610,27 @@ class JudgeBuildTests(unittest.TestCase):
             # The tree is a plain extraction: the checkout gains no worktree.
             repo = work / "repo"
             repo.mkdir()
-            git = git_in(repo)
-            git("init", "-q")
-            (repo / "a.txt").write_text("a\n")
-            git("add", "a.txt")
-            git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a")
-            with mock.patch.object(nightly, "REPOSITORY", repo):
-                nightly.unpack("HEAD", work / "tree")
-            self.assertEqual((work / "tree" / "a.txt").read_text(), "a\n")
-            self.assertEqual(len(git("worktree", "list").splitlines()), 1)
+            with mock.patch.dict(nightly.os.environ, isolated_git_env(), clear=True), \
+                    mock.patch.object(nightly, "REPOSITORY", repo):
+                git = git_in(repo)
+                git("init", "-q")
+                (repo / "a.txt").write_text("parent\n")
+                git("add", "a.txt")
+                git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "parent")
+                parent = git("rev-parse", "HEAD")
+
+                (repo / "a.txt").write_text("candidate\n")
+                (repo / "candidate-only.txt").write_text("tracked in candidate\n")
+                git("add", "a.txt", "candidate-only.txt")
+                git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "candidate")
+                (repo / "a.txt").write_text("dirty\n")
+                (repo / "worktree-only.txt").write_text("untracked\n")
+
+                tree = work / "tree"
+                nightly.unpack(parent, tree)
+                self.assertEqual((tree / "a.txt").read_text(), "parent\n")
+                self.assertEqual({path.name for path in tree.iterdir()}, {"a.txt"})
+                self.assertEqual(len(git("worktree", "list").splitlines()), 1)
 
     def test_download_only_returns_assets_verified_under_their_tag(self):
         files = {nightly.SDK_INDEX: b"index", nightly.SDK_SURFACE: b"surface"}
