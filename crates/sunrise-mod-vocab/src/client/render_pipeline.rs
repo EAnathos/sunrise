@@ -37,20 +37,21 @@ pub struct RenderPipeline {
     /// default, meaning binding 0 uses [`VertexFormat::position_tex_color`] (stride 24:
     /// `Position: Float32x3`, `UV0: Float32x2`, `Color: Unorm8x4`).
     pub vertex_bindings: Vec<(u8, VertexFormat)>,
-    /// Fixed-function blend, depth, depth-write, depth-bias, culling, colour-write, polygon-mode,
-    /// and primitive-topology state.
+    /// Fixed-function depth, depth-write, depth-bias, culling, polygon-mode, and
+    /// primitive-topology state.
     pub state: PipelineState,
-    /// Per-target colour blend and write-mask overrides for multi-target (MRT) passes, indexed
-    /// `0..MAX_COLOR_TARGETS` (`ColorTargetState.MAX_COLOR_TARGETS = 8`). Empty by default,
-    /// meaning a single target 0 derived from [`PipelineState::blend`] and
-    /// [`PipelineState::color_write`]. Configured via [`Self::color_target`].
+    /// The colour state of every colour target (blend and write mask), indexed
+    /// `0..MAX_COLOR_TARGETS` (`ColorTargetState.MAX_COLOR_TARGETS = 8`): the only place a
+    /// pipeline's colour state lives. [`Self::new`] makes target 0 from its `blend` and
+    /// [`ColorWrite::ALL`]; [`Self::blend`], [`Self::color_write`] and [`Self::color_target`]
+    /// edit it.
     pub color_targets: Vec<Option<ColorTargetState>>,
     /// First out-of-range index passed to [`Self::color_target`], kept so registration refuses
     /// `index >= MAX_COLOR_TARGETS` without panicking or over-allocating.
     invalid_color_target_index: Option<usize>,
     /// Whether this pipeline opts in to order-independent transparency
     /// (`RenderLevelStage::OitTranslucent`, NeoForge's `registerOitPipelineSet`). When `true`
-    /// and `state.blend != PipelineBlend::Opaque`, the engine translates three OIT variants at
+    /// and target 0 does not blend [`PipelineBlend::Opaque`], the engine translates three OIT variants at
     /// load (`OIT_DEPTH_BOUNDS`, `OIT_TRANSMITTANCE`, `OIT_ACCUMULATE`, plus `OIT_ADDITIVE` for
     /// [`PipelineBlend::Additive`]).
     pub order_independent: bool,
@@ -99,8 +100,8 @@ impl RenderPipeline {
             vertex_shader: None,
             defines: ShaderDefines::default(),
             vertex_bindings: Vec::new(),
-            state: PipelineState::new(blend, depth),
-            color_targets: Vec::new(),
+            state: PipelineState::new(depth),
+            color_targets: vec![Some(ColorTargetState::blended(blend))],
             invalid_color_target_index: None,
             order_independent: false,
             optional: false,
@@ -165,12 +166,11 @@ impl RenderPipeline {
             ));
         }
         let mut last_blend: Option<BlendFunction> = None;
-        let blends = std::iter::once(self.state.blend).chain(
-            self.color_targets
-                .iter()
-                .flatten()
-                .map(|target| target.blend),
-        );
+        let blends = self
+            .color_targets
+            .iter()
+            .flatten()
+            .map(|target| target.blend);
         for blend_fn in blends.filter_map(PipelineBlend::to_blend_function) {
             if let Some(factor) = blend_fn.constant_factor() {
                 return Err(PipelineStateError::ConstantBlendFactor(factor));
@@ -265,9 +265,9 @@ impl RenderPipeline {
         self
     }
 
-    /// Set how fragments join the colour target ([`PipelineState::blend`]).
+    /// Set how fragments join colour target 0 (a target 0 set unused with
+    /// `color_target(0, None)` stays unused).
     pub fn blend(mut self, blend: PipelineBlend) -> Self {
-        self.state.blend = blend;
         if let Some(Some(slot0)) = self.color_targets.first_mut() {
             slot0.blend = blend;
         }
@@ -334,10 +334,9 @@ impl RenderPipeline {
         self
     }
 
-    /// Set which colour channels fragments write (`ColorTargetState` write mask). Default:
-    /// [`ColorWrite::ALL`].
+    /// Set which colour channels fragments write to colour target 0 (`ColorTargetState` write
+    /// mask). Default: [`ColorWrite::ALL`].
     pub fn color_write(mut self, write: ColorWrite) -> Self {
-        self.state.color_write = write;
         if let Some(Some(slot0)) = self.color_targets.first_mut() {
             slot0.write = write;
         }
@@ -359,27 +358,7 @@ impl RenderPipeline {
             self.color_targets.resize(index + 1, None);
         }
         self.color_targets[index] = state;
-        if index == 0
-            && let Some(ct) = state
-        {
-            self.state.blend = ct.blend;
-            self.state.color_write = ct.write;
-        }
         self
-    }
-
-    /// The effective colour target slots: [`Self::color_targets`] when explicitly configured,
-    /// otherwise a single slot 0 built from [`PipelineState::blend`] and
-    /// [`PipelineState::color_write`].
-    pub fn effective_color_targets(&self) -> Vec<Option<ColorTargetState>> {
-        if self.color_targets.is_empty() {
-            vec![Some(ColorTargetState::new(
-                self.state.blend,
-                self.state.color_write,
-            ))]
-        } else {
-            self.color_targets.clone()
-        }
     }
 
     /// Set triangle fill or wireframe mode (`PolygonMode`). Default: [`PolygonMode::Fill`].
@@ -4013,22 +3992,18 @@ pub enum PolygonMode {
     Line,
 }
 
-/// Fixed-function rasterization, depth, blend, colour-write, and topology state of a
-/// [`RenderPipeline`] (vanilla's `RenderPipeline` state).
+/// Fixed-function rasterization, depth, and topology state of a [`RenderPipeline`] (vanilla's
+/// `RenderPipeline` state). Colour state (blend and write mask) is
+/// [`RenderPipeline::color_targets`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 // no wire: local client render-pipeline fixed state.
 pub struct PipelineState {
-    /// How fragments join colour target 0 (and default MRT targets).
-    pub blend: PipelineBlend,
     /// Depth test, depth write, and depth bias state (vanilla's `DepthStencilState` contract). `None`
     /// indicates a depthless pass (`RenderPipeline.wantsDepthTexture() == false`).
     pub depth_stencil: Option<DepthState>,
     /// Whether back faces are culled (`withCull`). Default: `false` (two-sided).
     pub cull: bool,
-    /// Which colour channels fragments write (`ColorTargetState` write mask). Default:
-    /// [`ColorWrite::ALL`].
-    pub color_write: ColorWrite,
     /// Triangle fill or wireframe (`PolygonMode`). Default: [`PolygonMode::Fill`].
     pub polygon: PolygonMode,
     /// How vertices are assembled into primitives (vanilla's `PrimitiveTopology` contract). Default:
@@ -4037,18 +4012,15 @@ pub struct PipelineState {
 }
 
 impl PipelineState {
-    /// Default state for `blend` and `depth` (`depth_stencil: Some(DepthState::new(compare,
-    /// false))`, `cull: false`, `color_write: ColorWrite::ALL`, `polygon: PolygonMode::Fill`,
-    /// `topology: PrimitiveTopology::Quads`).
-    pub const fn new(blend: PipelineBlend, depth: WorldDepth) -> Self {
+    /// Default state for `depth` (`depth_stencil: Some(DepthState::new(compare, false))`,
+    /// `cull: false`, `polygon: PolygonMode::Fill`, `topology: PrimitiveTopology::Quads`).
+    pub const fn new(depth: WorldDepth) -> Self {
         Self {
-            blend,
             depth_stencil: Some(DepthState::new(
                 DepthCompare::from_world_depth(depth),
                 false,
             )),
             cull: false,
-            color_write: ColorWrite::ALL,
             polygon: PolygonMode::Fill,
             topology: PrimitiveTopology::Quads,
         }
@@ -4068,7 +4040,7 @@ pub struct PipelineModifier {
     owner: String,
     /// The modifier's own name (`mymod:xray`), unique among registered modifiers.
     pub id: Identifier,
-    /// Override [`PipelineState::blend`]. Ignored for OIT variants where OIT supplies blending.
+    /// Override colour target 0's blend. Ignored for OIT variants where OIT supplies blending.
     pub blend: Option<PipelineBlend>,
     /// Override [`DepthState::compare`] on depth-attached pipelines (and `WorldDepth` on plain
     /// world primitives).
@@ -4081,7 +4053,7 @@ pub struct PipelineModifier {
     pub depth_bias: Option<(i32, f32)>,
     /// Override [`PipelineState::cull`].
     pub cull: Option<bool>,
-    /// Override [`PipelineState::color_write`].
+    /// Override colour target 0's write mask.
     pub color_write: Option<ColorWrite>,
     /// Override [`PipelineState::polygon`].
     pub polygon: Option<PolygonMode>,
@@ -4135,7 +4107,7 @@ impl PipelineModifier {
         &self.owner
     }
 
-    /// Override [`PipelineState::blend`].
+    /// Override colour target 0's blend.
     pub fn blend(mut self, blend: PipelineBlend) -> Self {
         self.blend = Some(blend);
         self
@@ -4173,7 +4145,7 @@ impl PipelineModifier {
         self
     }
 
-    /// Override [`PipelineState::color_write`].
+    /// Override colour target 0's write mask.
     pub fn color_write(mut self, write: ColorWrite) -> Self {
         self.color_write = Some(write);
         self
@@ -4211,11 +4183,9 @@ impl PipelineModifier {
     }
 
     /// Apply this modifier's non-`None` overrides to `state`. Depth overrides (`depth_compare`,
-    /// `depth_write`, `depth_bias`) apply only when `state.depth_stencil` is `Some`.
+    /// `depth_write`, `depth_bias`) apply only when `state.depth_stencil` is `Some`. The colour
+    /// overrides (`blend`, `color_write`) are [`Self::apply_color_targets`].
     pub const fn apply(&self, mut state: PipelineState) -> PipelineState {
-        if let Some(blend) = self.blend {
-            state.blend = blend;
-        }
         if let Some(mut ds) = state.depth_stencil {
             if let Some(compare) = self.depth_compare {
                 ds.compare = compare;
@@ -4232,9 +4202,6 @@ impl PipelineModifier {
         if let Some(cull) = self.cull {
             state.cull = cull;
         }
-        if let Some(color_write) = self.color_write {
-            state.color_write = color_write;
-        }
         if let Some(polygon) = self.polygon {
             state.polygon = polygon;
         }
@@ -4242,6 +4209,19 @@ impl PipelineModifier {
             state.topology = topology;
         }
         state
+    }
+
+    /// Apply this modifier's `blend` and `color_write` overrides to colour target 0 of
+    /// `targets`; an unused or missing target 0 is left alone.
+    pub fn apply_color_targets(&self, targets: &mut [Option<ColorTargetState>]) {
+        if let Some(Some(slot0)) = targets.first_mut() {
+            if let Some(blend) = self.blend {
+                slot0.blend = blend;
+            }
+            if let Some(write) = self.color_write {
+                slot0.write = write;
+            }
+        }
     }
 
     /// Whether this modifier overrides no state fields.
@@ -4856,7 +4836,6 @@ mod tests {
         assert_eq!(
             p.state,
             PipelineState {
-                blend: PipelineBlend::Opaque,
                 depth_stencil: Some(DepthState {
                     compare: DepthCompare::GreaterEqual,
                     write: true,
@@ -4864,10 +4843,16 @@ mod tests {
                     depth_bias_slope_scale: 1.5,
                 }),
                 cull: true,
-                color_write: ColorWrite::COLOR,
                 polygon: PolygonMode::Line,
                 topology: PrimitiveTopology::Triangles,
             }
+        );
+        assert_eq!(
+            p.color_targets,
+            [Some(ColorTargetState::new(
+                PipelineBlend::Opaque,
+                ColorWrite::COLOR
+            ))]
         );
         assert!(p.order_independent);
         assert_eq!(p.validate_state(), Ok(()));
@@ -4895,9 +4880,21 @@ mod tests {
         );
         assert_eq!(modified.polygon, PolygonMode::Fill);
         assert_eq!(modified.topology, PrimitiveTopology::DebugLines);
-        assert_eq!(modified.blend, PipelineBlend::Opaque);
         assert!(modified.cull);
-        assert_eq!(modified.color_write, ColorWrite::COLOR);
+        let mut targets = p.color_targets.clone();
+        xray.apply_color_targets(&mut targets);
+        assert_eq!(targets, p.color_targets);
+        let tint = PipelineModifier::new(Identifier::parse("example:tint").unwrap())
+            .blend(PipelineBlend::Additive)
+            .color_write(ColorWrite::ALL);
+        tint.apply_color_targets(&mut targets);
+        assert_eq!(
+            targets,
+            [Some(ColorTargetState::new(
+                PipelineBlend::Additive,
+                ColorWrite::ALL
+            ))]
+        );
 
         // Depthless pipeline stays depthless even under depth-overriding modifiers.
         let depthless = pipeline("example:post").depth_stencil(None);
@@ -5020,7 +5017,46 @@ mod tests {
                 ))),
             );
         assert_eq!(valid_mrt.validate_state(), Ok(()));
-        assert_eq!(valid_mrt.effective_color_targets().len(), 8);
+        assert_eq!(valid_mrt.color_targets.len(), 8);
+    }
+
+    #[test]
+    fn colour_state_lives_only_in_color_targets() {
+        // Builders edit target 0, whichever order they run in.
+        let p = pipeline("example:one")
+            .color_target(
+                0,
+                Some(ColorTargetState::new(
+                    PipelineBlend::Opaque,
+                    ColorWrite::COLOR,
+                )),
+            )
+            .blend(PipelineBlend::Additive);
+        assert_eq!(
+            p.color_targets,
+            [Some(ColorTargetState::new(
+                PipelineBlend::Additive,
+                ColorWrite::COLOR
+            ))]
+        );
+        // A pipeline starts with its constructor's blend in target 0.
+        assert_eq!(
+            pipeline("example:two").color_targets,
+            [Some(ColorTargetState::blended(PipelineBlend::Translucent))]
+        );
+        // A target 0 set unused stays unused under `blend` and `color_write`.
+        let unused = pipeline("example:three")
+            .color_target(0, None)
+            .blend(PipelineBlend::Additive)
+            .color_write(ColorWrite::COLOR);
+        assert_eq!(unused.color_targets, [None]);
+        // Target 1 only changes target 1.
+        let mrt = pipeline("example:four").color_target(1, Some(ColorTargetState::DEFAULT));
+        assert_eq!(mrt.color_targets.len(), 2);
+        assert_eq!(
+            mrt.color_targets[0],
+            Some(ColorTargetState::blended(PipelineBlend::Translucent))
+        );
     }
 
     #[test]

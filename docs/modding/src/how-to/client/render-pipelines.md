@@ -433,10 +433,12 @@ snapshot during render callbacks.
 
 ## Fixed-function state (`PipelineState`)
 
-Every `RenderPipeline` carries a `PipelineState` with vanilla's core rasterization, depth, blend,
-and colour-write settings. `RenderPipeline::new` sets `blend` and `depth` and defaults the rest to
-`depth_write: false`, `cull: false` (two-sided), `color_write: ColorWrite::ALL`, and
-`polygon: PolygonMode::Fill`. Override any field with builder methods:
+Every `RenderPipeline` carries a `PipelineState` with vanilla's core rasterization and depth
+settings, and its colour state (blend and write mask) lives only in `RenderPipeline::color_targets`.
+`RenderPipeline::new` sets `depth` and makes colour target 0 from `blend` and `ColorWrite::ALL`,
+and defaults the rest to `depth_write: false`, `cull: false` (two-sided), and
+`polygon: PolygonMode::Fill`. `.blend` and `.color_write` edit colour target 0. Override any
+field with builder methods:
 
 ```rust,ignore
 event.register(
@@ -462,7 +464,7 @@ event.register(
   `ConstantAlpha` and their one-minus forms are refused when the pipeline is registered, because
   Sunrise sets no blend constant and a shader pack's blend table has no such factor.
 - `.color_target(index, Some(ColorTargetState))` configures one of up to 8 colour targets, and
-  `None` leaves it unused. Every blended target must use the same blend function.
+  `None` leaves it unused (target 0 is made by `RenderPipeline::new`; `color_target(0, None)` unuses it). Every blended target must use the same blend function.
 - `.topology(PrimitiveTopology)` picks how vertices form primitives. `pipeline_quads` only draws
   `PrimitiveTopology::Quads` and refuses any other pipeline with
   `PipelineDrawError::TopologyMismatch`.

@@ -899,6 +899,20 @@ impl ModifierStacks {
         Self::apply_slots(self.get(id), state, modifiers)
     }
 
+    /// [`apply`](Self::apply) for the colour targets: the stack's `blend` and `color_write`
+    /// overrides, outermost winning, land on target 0.
+    pub fn apply_color_slots(
+        slots: &[u32],
+        targets: &mut [Option<ColorTargetState>],
+        modifiers: &[PipelineModifier],
+    ) {
+        for &slot in slots.iter().rev() {
+            if let Some(m) = modifiers.get(slot as usize) {
+                m.apply_color_targets(targets);
+            }
+        }
+    }
+
     /// [`apply`](Self::apply) for a modifier slot sequence (push order).
     pub fn apply_slots(
         slots: &[u32],
@@ -941,6 +955,15 @@ impl ModifierStacks {
     }
 }
 
+/// How fragments join colour target 0 of `targets`: `Opaque` when it is unused or missing.
+pub fn target_zero_blend(targets: &[Option<ColorTargetState>]) -> PipelineBlend {
+    targets
+        .first()
+        .copied()
+        .flatten()
+        .map_or(PipelineBlend::Opaque, |target| target.blend)
+}
+
 /// A registered pipeline one resource load built: validated GLSL naga modules (plus expanded
 /// source and defines for lazy linear-light fragment translation) and its fixed state.
 #[derive(Clone, Debug)]
@@ -967,7 +990,7 @@ pub struct Built {
     /// Whether the pipeline opted in to OIT (`RenderPipeline::order_independent()`).
     pub order_independent: bool,
     /// Three translated OIT variants (`DepthBounds`, `Transmittance`, `Accumulate`) when
-    /// `order_independent && state.blend != PipelineBlend::Opaque`.
+    /// `order_independent` and target 0 does not blend `Opaque`.
     pub oit: Option<Arc<[sunrise_glsl::Translated; 3]>>,
     /// Whether the load may go on without it ([`RenderPipeline::optional()`]).
     pub optional: bool,
@@ -1189,10 +1212,9 @@ impl Pipelines {
                                 .collect::<Vec<_>>()
                                 .join("; ")
                         })?;
-                        let oit = if pipeline.order_independent
-                            && pipeline.state.blend != PipelineBlend::Opaque
-                        {
-                            let additive = pipeline.state.blend == PipelineBlend::Additive;
+                        let blend = target_zero_blend(&pipeline.color_targets);
+                        let oit = if pipeline.order_independent && blend != PipelineBlend::Opaque {
+                            let additive = blend == PipelineBlend::Additive;
                             let variants = crate::crash::contain(|| {
                                 sunrise_mod_pipeline::translate_oit(
                                     &sources, &options, additive, &include,
@@ -1233,7 +1255,7 @@ impl Pipelines {
                         fragment_expanded: Arc::from(built_program.fragment_expanded),
                         defines: Arc::from(defines_owned),
                         state: pipeline.state,
-                        color_targets: pipeline.effective_color_targets(),
+                        color_targets: pipeline.color_targets.clone(),
                         vertex_bindings,
                         uses_default_vertex_format: pipeline.uses_default_vertex_format(),
                         order_independent: pipeline.order_independent,
@@ -1330,7 +1352,9 @@ impl Pipelines {
             .get(slot as usize)
             .and_then(|b| b.as_ref())
             .is_some_and(|b| {
-                b.order_independent && b.state.blend != PipelineBlend::Opaque && b.oit.is_some()
+                b.order_independent
+                    && target_zero_blend(&b.color_targets) != PipelineBlend::Opaque
+                    && b.oit.is_some()
             })
     }
 
@@ -1347,7 +1371,7 @@ impl Pipelines {
         }
         logged.push(slot);
         if let Some(Some(built)) = self.built.get(slot) {
-            let reason = if built.state.blend == PipelineBlend::Opaque {
+            let reason = if target_zero_blend(&built.color_targets) == PipelineBlend::Opaque {
                 "Opaque pipelines cannot draw at OitTranslucent"
             } else {
                 "pipeline was not registered with .order_independent()"
@@ -1770,7 +1794,9 @@ pub(crate) fn pack_program_requests_of(
                 PackPassSlot::AfterOpaqueGbuffers | PackPassSlot::Shadow => None,
                 PackPassSlot::AfterSky
                 | PackPassSlot::AfterTranslucentGbuffers
-                | PackPassSlot::AfterWeather => pack_blend_for(pipeline.state.blend),
+                | PackPassSlot::AfterWeather => {
+                    pack_blend_for(target_zero_blend(&pipeline.color_targets))
+                }
                 _ => None,
             },
         });
@@ -2000,7 +2026,7 @@ void main() {
         let built = set.built()[0].as_ref().unwrap();
         assert_eq!(
             (
-                built.state.blend,
+                target_zero_blend(&built.color_targets),
                 built.state.depth_stencil.map(|ds| ds.compare)
             ),
             (PipelineBlend::Additive, Some(DepthCompare::Always))
@@ -2823,7 +2849,7 @@ void main() {
         assert_eq!(stacks.intern(&[]), ModifierStacks::EMPTY);
         let s1 = stacks.intern(&[0, 1]);
         assert_eq!(stacks.intern(&[0, 1]), s1);
-        let base = PipelineState::new(PipelineBlend::Translucent, WorldDepth::Tested);
+        let base = PipelineState::new(WorldDepth::Tested);
         // Push order: [outer=0, inner=1]. Inner applies first (depth=Tested, depth_write=true),
         // then outer applies (depth=ThroughWalls, cull=true) — outermost wins on `depth`.
         let applied = stacks.apply(s1, base, &modifiers);

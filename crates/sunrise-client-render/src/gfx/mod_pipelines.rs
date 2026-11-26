@@ -800,7 +800,7 @@ struct Compiled {
     variants: Vec<Option<CachedVariant>>,
     /// The state and label each modifier variant resolves to, by variant id, kept so shader-pack
     /// variants can be compiled for whichever pack target is current.
-    variant_states: Vec<Option<(PipelineState, String)>>,
+    variant_states: Vec<Option<(PipelineState, Vec<Option<ColorTargetState>>, String)>>,
     /// Lazy modifier variants for the current shader-pack target (`ModPipelines::pack_pipelines`),
     /// by variant id; cleared when that target changes.
     pack_variants: Vec<Option<CachedVariant>>,
@@ -1339,40 +1339,19 @@ impl ModPipelines {
         {
             return Err("PolygonMode::Line requires the POLYGON_MODE_LINE device feature".into());
         }
-        let targets: Vec<Option<wgpu::ColorTargetState>> = if color_targets.is_empty() {
-            let blend = wgpu_blend_state(state.blend);
-            let write_mask = wgpu_color_writes(state.color_write) & target.write_mask;
-            target
-                .color_formats
-                .iter()
-                .map(|&format| {
-                    Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask,
-                    })
+        let targets: Vec<Option<wgpu::ColorTargetState>> = target
+            .color_formats
+            .iter()
+            .enumerate()
+            .map(|(idx, &format)| {
+                let ct = color_targets.get(idx).copied().flatten()?;
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: wgpu_blend_state(ct.blend),
+                    write_mask: wgpu_color_writes(ct.write) & target.write_mask,
                 })
-                .collect()
-        } else {
-            target
-                .color_formats
-                .iter()
-                .enumerate()
-                .map(|(idx, &format)| {
-                    let ct = color_targets.get(idx).copied().flatten()?;
-                    let (blend, write) = if idx == 0 {
-                        (state.blend, state.color_write)
-                    } else {
-                        (ct.blend, ct.write)
-                    };
-                    Some(wgpu::ColorTargetState {
-                        format,
-                        blend: wgpu_blend_state(blend),
-                        write_mask: wgpu_color_writes(write) & target.write_mask,
-                    })
-                })
-                .collect()
-        };
+            })
+            .collect();
         let depth_stencil = match (target.depth_format, state.depth_stencil) {
             (Some(format), Some(ds)) => {
                 let compare = if target.standard_z {
@@ -2017,13 +1996,14 @@ impl ModPipelines {
                     .resize_with(compiled.variant_states.len(), || None);
             }
             for idx in 1..compiled.variant_states.len() {
-                let Some((modified, label)) = &compiled.variant_states[idx] else {
+                let Some((modified, modified_targets, label)) = &compiled.variant_states[idx]
+                else {
                     continue;
                 };
                 if compiled.pack_variants[idx].is_some() {
                     continue;
                 }
-                if *modified == compiled.state {
+                if *modified == compiled.state && *modified_targets == compiled.color_targets {
                     compiled.pack_variants[idx] = Some(CachedVariant::Base);
                     continue;
                 }
@@ -2040,7 +2020,7 @@ impl ModPipelines {
                         frag,
                         &compiled.vertex_layouts,
                         *modified,
-                        &compiled.color_targets,
+                        modified_targets,
                         target,
                     ) {
                         Ok(pipeline) => CachedVariant::Compiled(pipeline),
@@ -2258,12 +2238,14 @@ impl ModPipelines {
             return;
         }
         let modified = ModifierStacks::apply_slots(slots, compiled.state, defs);
+        let mut modified_targets = compiled.color_targets.clone();
+        ModifierStacks::apply_color_slots(slots, &mut modified_targets, defs);
         let label = ModifierStacks::label_slots(slots, &compiled.id.to_string(), defs);
         if compiled.variant_states.len() <= idx {
             compiled.variant_states.resize_with(idx + 1, || None);
         }
-        compiled.variant_states[idx] = Some((modified, label.clone()));
-        if modified == compiled.state {
+        compiled.variant_states[idx] = Some((modified, modified_targets.clone(), label.clone()));
+        if modified == compiled.state && modified_targets == compiled.color_targets {
             compiled.variants[idx] = Some(CachedVariant::Base);
             return;
         }
@@ -2276,7 +2258,7 @@ impl ModPipelines {
             &compiled.fragment_shader,
             &compiled.vertex_layouts,
             modified,
-            &compiled.color_targets,
+            &modified_targets,
             TargetState {
                 color_formats: &color_formats,
                 depth_format: Some(wgpu::TextureFormat::Depth32Float),

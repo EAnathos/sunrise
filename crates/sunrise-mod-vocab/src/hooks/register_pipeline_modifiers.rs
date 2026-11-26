@@ -11,8 +11,8 @@ pub trait Hooks {
 
 `Hooks::register_pipeline_modifiers` is the client registration-phase counterpart of NeoForge's
 `RegisterPipelineModifiersEvent`. A modifier is plain data (`PipelineModifier`): each field is an
-optional override of `PipelineState` (`blend`, `depth_compare`, `depth_write`, `depth_bias`,
-`cull`, `color_write`, `polygon`, `topology`). Because modifiers are data rather than closures,
+optional override of the pipeline's `PipelineState` (`depth_compare`, `depth_write`,
+`depth_bias`, `cull`, `polygon`, `topology`) or of its colour target 0 (`blend`, `color_write`). Because modifiers are data rather than closures,
 applying them is idempotent by construction and the renderer caches each `(pipeline, modifier
 stack)` variant lazily.
 

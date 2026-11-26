@@ -1,0 +1,11 @@
+ids = [
+    "type:PipelineState.blend",
+    "type:PipelineState.color_write",
+    "handle:PipelineState::new",
+    "handle:RenderPipeline::effective_color_targets",
+    "type:RenderPipeline.color_targets",
+    "handle:PipelineModifier::apply",
+    "handle:PipelineModifier::apply_color_targets",
+]
+why = """A pipeline's colour state lives only in RenderPipeline::color_targets (#6001). PipelineState loses blend and color_write, which the builders kept in sync with target 0; RenderPipeline::new makes target 0 from its blend and ColorWrite::ALL, and the blend, color_write and color_target builders edit it. effective_color_targets is deleted because color_targets is never empty. PipelineModifier::apply covers depth, cull, polygon and topology; its blend and color_write overrides apply to target 0 through apply_color_targets."""
+migrate = """Read colour state from RenderPipeline::color_targets[0] instead of PipelineState::blend and color_write. PipelineState::new takes only the WorldDepth. A pipeline that set only color_target(1, ..) now also has the constructor's target 0; call color_target(0, None) to leave it unused."""
