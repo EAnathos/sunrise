@@ -1226,6 +1226,7 @@ fn server_services_preserve_identity_and_message_delivery() {
         guests.update(0, |g| {
             g.permission = 3;
             g.game_mode = 1;
+            g.abilities.update_for_mode(1);
             g.set_address("192.0.2.12:25565".parse().unwrap());
             g.brand = "test client".into();
             assert!(
@@ -1289,11 +1290,21 @@ fn server_services_preserve_identity_and_message_delivery() {
             assert_eq!(a.permission_level(game), Some(3));
             assert_eq!(b.permission_level(game), Some(1));
             assert_eq!(a.can_use_game_master_blocks(game), Some(true));
-            // Acting permissions come from the swapped state, not a parked record.
-            game.ui.registries.permission = 1;
+            // Live handle reads follow the guest's permission, not the command source snapshot.
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.permission = 1)
+                .unwrap();
             assert_eq!(a.permission_level(game), Some(1));
             assert_eq!(a.can_use_game_master_blocks(game), Some(false));
-            game.ui.registries.permission = 3;
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.permission = 3)
+                .unwrap();
             assert!(a.tell(game, Text::literal("chat")).unwrap());
             assert!(a.action_bar(game, Text::literal("overlay")).unwrap());
             assert!(

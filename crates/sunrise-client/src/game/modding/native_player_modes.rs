@@ -3,9 +3,9 @@
 //! mode reads don't give, and what the player may do to blocks and other
 //! players (`mayUseItemAt`, `canHarmPlayer`). They return None for a stale
 //! handle or a player who isn't online here.
-use super::Game;
 use super::native_entity_refs::block_face_direction;
 use super::native_server::PlayerRead;
+use super::{Game, game_mode::allows_game_master_blocks};
 use mod_api::{BlockFace, GameMode, PlayerRef};
 use sunrise_client::items::ItemStack;
 
@@ -35,16 +35,16 @@ impl Game<'_> {
             },
         })
     }
-    /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
-    /// creative mode gives.
+    /// `Player.hasInfiniteMaterials`: the player's live `instabuild` ability.
     pub(super) fn player_has_infinite_materials(&self, player: PlayerRef) -> Option<bool> {
-        self.player_is_creative(player)
+        Some(self.player_abilities(player)?.instabuild)
     }
-    /// `Player.canUseGameMasterBlocks`: creative and a permission level of
-    /// at least 2, as command blocks, structure blocks and jigsaws ask.
+    /// `Player.canUseGameMasterBlocks`: live `instabuild` and game master permission.
     pub(super) fn player_can_use_game_master_blocks(&self, player: PlayerRef) -> Option<bool> {
-        let creative = self.player_is_creative(player)?;
-        Some(creative && self.player_permission_level(player)? >= 2)
+        Some(allows_game_master_blocks(
+            self.player_has_infinite_materials(player)?,
+            self.player_permission_level(player)?,
+        ))
     }
     /// `ServerPlayerGameMode.getPreviousGameModeForPlayer`: the mode the
     /// player last left (`previousPlayerGameType`, saved with the player), or

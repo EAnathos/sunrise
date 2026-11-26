@@ -275,6 +275,11 @@ an item: Mending stays at orb pickup. `set_experience_points` sets the progress 
 changing progress, level or score. `set_abilities` stores both speeds exactly as supplied,
 independently of the game-mode flags.
 
+`player.has_infinite_materials(host)` reads live `instabuild`, not creative mode. A mod
+can grant or clear it with `set_abilities` without changing `game_mode` or `is_creative`.
+`player.can_use_game_master_blocks(host)` also requires game master permission
+(level 2 or higher); `instabuild` alone does not grant access to those blocks.
+
 ## Server sound writes
 
 Pass a namespaced event key to `PlayerRef::play_sound`, `EntityRef::play_sound`,

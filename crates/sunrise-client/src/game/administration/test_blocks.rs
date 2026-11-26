@@ -1,6 +1,6 @@
 //! Test blocks on the server: `handleSetTestBlock` and the mode a placed
 //! test block starts with.
-use super::Game;
+use super::{Game, game_mode::allows_game_master_blocks};
 use sunrise_client::{
     containers::BlockEntity,
     test_block::{Effects, TestBlock, TestBlockMode},
@@ -96,13 +96,12 @@ impl Game<'_> {
         self.apply_test_block_effects(pos, effects);
     }
 
-    /// `handleSetTestBlock` for a guest: only a creative player with game
-    /// master commands edits the block.
+    /// `ServerGamePacketListenerImpl.handleSetTestBlock` for a guest.
     pub(super) fn lan_set_test_block(&mut self, conn: u32, p: play::SetTestBlock) {
         let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         self.as_guest(conn, |game| {
             if allowed {
                 game.apply_set_test_block(&p);

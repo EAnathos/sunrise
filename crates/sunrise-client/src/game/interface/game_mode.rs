@@ -1,12 +1,21 @@
 //! Game modes beyond survival and creative (`GameType`): adventure players
 //! cannot build, spectators fly through blocks and only watch.
 use super::{Game, Screen};
-use sunrise_client::{collisions::SceneCollisions, command::args::GameMode, items::ItemStack};
+use sunrise_client::{
+    collisions::SceneCollisions,
+    command::{args::GameMode, vanilla::GAMEMASTERS},
+    items::ItemStack,
+};
 use sunrise_world::world_movement::in_range_of_ground;
 
 pub(super) use sunrise_gameplay::game_modes::{
     loads_chunks, mode_from_id, projectile_predicate_supported,
 };
+
+/// `Player.canUseGameMasterBlocks`: live `instabuild` and `Permissions.COMMANDS_GAMEMASTER`.
+pub(super) fn allows_game_master_blocks(instabuild: bool, permission: u8) -> bool {
+    instabuild && permission >= GAMEMASTERS
+}
 
 /// `InventoryScreen.containerTick` / `CreativeModeInventoryScreen.containerTick`:
 /// reconcile an open player inventory with `Player.hasInfiniteMaterials`.

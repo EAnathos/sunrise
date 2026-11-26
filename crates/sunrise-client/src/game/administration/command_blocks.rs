@@ -2,7 +2,7 @@
 //! tick (`execute`, `executeChain`), `BaseCommandBlock.performCommand`
 //! through the command system with the block's output, and
 //! `CommandBlockEditScreen` with what `handleSetCommandBlock` does with it.
-use super::{Game, Screen, commands::execute::Source};
+use super::{Game, Screen, commands::execute::Source, game_mode::allows_game_master_blocks};
 use sunrise_client::{
     chat::Commands,
     command_block::{self, CommandBlock, Mode},
@@ -32,9 +32,9 @@ pub(super) use sunrise_gameplay::command_blocks::{
 type Pos = (i32, i32, i32);
 
 impl Game<'_> {
-    /// `Player.canUseGameMasterBlocks`: creative with game master commands.
+    /// `Player.canUseGameMasterBlocks` for the acting player.
     pub(super) fn can_use_game_master_blocks(&self) -> bool {
-        self.creative && self.ui.registries.permission >= 2
+        allows_game_master_blocks(self.instabuild(), self.ui.registries.permission)
     }
     /// `CommandBlock.useWithoutItem` on a server's client, which opens the
     /// screen itself (`Player.openCommandBlock`) while the server only
@@ -728,13 +728,12 @@ impl Game<'_> {
             self.apply_command_block(&edit);
         }
     }
-    /// `ServerGamePacketListenerImpl.handleSetCommandBlock` for a guest: the
-    /// block is edited only by a creative player with game master commands.
+    /// `ServerGamePacketListenerImpl.handleSetCommandBlock` for a guest.
     pub(super) fn lan_set_command_block(&mut self, conn: u32, p: play::SetCommandBlock) {
         let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         let edit = CommandBlockEdit {
             pos: (p.pos[0], p.pos[1], p.pos[2]),
             command: p.command,
@@ -762,7 +761,7 @@ impl Game<'_> {
         if !host
             .hub
             .guest(conn)
-            .is_some_and(|g| g.creative() && g.permission >= 2)
+            .is_some_and(|g| allows_game_master_blocks(g.abilities.instabuild, g.permission))
         {
             return;
         }
