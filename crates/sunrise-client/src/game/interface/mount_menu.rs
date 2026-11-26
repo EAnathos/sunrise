@@ -597,6 +597,122 @@ mod reach_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "daily"]
+    fn vetoed_local_mount_open_keeps_the_chest_receiver() {
+        use crate::game::{
+            RenderSnapshot,
+            execution_role::ExecutionRole,
+            in_own_process,
+            native_entity_refs::tests::{fixture_root, with_game_role},
+        };
+        use mod_api::{ClientHost, Hooks, ModEntry, ScreenOpening, ScreenOpeningEvent};
+        use std::sync::{Arc, Mutex};
+        use sunrise_client::{
+            chunk::Chunk,
+            motion::PlayerMotion,
+            widgets::{Kind, Target},
+        };
+        use sunrise_core::geometry::Vec3;
+
+        struct VetoMount(Arc<Mutex<Option<[f32; 4]>>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for VetoMount {
+            fn screen_opening(
+                &self,
+                _: &dyn ClientHost,
+                event: &mut ScreenOpeningEvent<'_>,
+            ) -> Option<ScreenOpening> {
+                // Chested donkey: 36 player slots, saddle, and 5x3 chest slots.
+                if event.new.id != "inventory" || event.new.slots != 52 {
+                    return None;
+                }
+                assert_eq!(event.current.id, "inventory");
+                assert_eq!(event.current.slots, 63);
+                assert_eq!(event.current.rect[2..], [176.0, 168.0]);
+                assert!(event.new.menu.is_none());
+                assert!(event.new.title.is_none());
+                assert_eq!(event.new.rect[2..], [176.0, 166.0]);
+                *self.0.lock().unwrap() = Some(event.current.rect);
+                Some(ScreenOpening::Cancel)
+            }
+        }
+
+        in_own_process(
+            "game::mount_menu::tests::vetoed_local_mount_open_keeps_the_chest_receiver",
+            || {
+                let looked_at = Arc::new(Mutex::new(None));
+                let mods = vec![ModEntry::new(
+                    "veto_mount",
+                    Box::new(VetoMount(looked_at.clone())),
+                )];
+                mod_platform::testing::with_mods(mods.into(), || {
+                    with_game_role(fixture_root(), ExecutionRole::Client, |game| {
+                        game.title = None;
+                        game.render_snapshot.set(Some(RenderSnapshot {
+                            framebuffer: game.gui_frame_now().0,
+                            prepared_generation: None,
+                            staged_prepared_draws: 0,
+                        }));
+                        let at = Vec3::new(8.5, 64.0, 8.5);
+                        game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+                        let kind = game
+                            .res
+                            .mob_types()
+                            .get("minecraft:donkey")
+                            .unwrap()
+                            .clone();
+                        let mut donkey = Mob::new(41, kind, at, 0.0);
+                        donkey.extra.tame = true;
+                        donkey.extra.chested = true;
+                        game.mobs.push(donkey);
+                        game.world
+                            .chunks
+                            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                        game.station_command(&["setblock", "9", "64", "8", "chest"])
+                            .unwrap();
+                        game.station_command(&["use", "9", "64", "8"]).unwrap();
+                        let chest = (9, 64, 8);
+                        assert_eq!(game.container, Some(chest));
+                        assert_eq!(game.screen, Screen::Inventory);
+                        let observed = game.screen_state.observed.as_ref().unwrap().clone();
+                        let instance = game.screen_state.screen_instance;
+                        let focus = Target {
+                            rect: [10.0, 20.0, 16.0, 16.0],
+                            kind: Kind::Button,
+                        };
+                        game.key_focus_adopt(focus, false);
+                        game.agent_pointer = true;
+                        let cursor = game.cursor;
+                        let carried = Some(ItemStack::new("minecraft:stone", 3));
+                        game.carried = carried.clone();
+                        let craft_size = game.craft_size;
+                        let craft = game.craft_grid.clone();
+
+                        game.station_command(&["mount-menu"]).unwrap();
+                        assert_eq!(game.container, Some(chest));
+                        assert_eq!(game.mount_menu.opened_mob(), None);
+                        assert_eq!(*looked_at.lock().unwrap(), Some(observed.rect));
+                        assert_eq!(game.screen, Screen::Inventory);
+                        assert_eq!(game.screen_state.screen_instance, instance);
+                        let after = game.screen_state.observed.as_ref().unwrap();
+                        assert_eq!(
+                            (after.id, after.rect, after.slots),
+                            (observed.id, observed.rect, observed.slots)
+                        );
+                        assert_eq!(game.pad.menu.focus, Some(focus));
+                        assert!(game.pad.menu.keyboard);
+                        assert!(game.agent_pointer);
+                        assert_eq!(game.cursor, cursor);
+                        assert_eq!(game.carried, carried);
+                        assert_eq!(game.craft_size, craft_size);
+                        assert_eq!(game.craft_grid, craft);
+                    });
+                });
+            },
+        );
+    }
+
     /// A stack of `item` whose `equippable` component has `slot` and, when given,
     /// `allowed` entity types.
     fn worn(item: &str, slot: &str, allowed: Option<&[&str]>) -> ItemStack {

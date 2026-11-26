@@ -1,6 +1,9 @@
 use super::{connect_menu_test, spawn_menu_test};
 use crate::game::{
-    Game, Screen, in_own_process, mount_menu::CHEST, native_entity_refs::tests::with_game,
+    Game, RenderSnapshot, Screen, in_own_process,
+    mount_menu::CHEST,
+    native_entity_refs::tests::{with_client_game, with_game},
+    native_hotbar_slot::hotbar_slot_tests::logged_in,
 };
 use std::time::{Duration, Instant};
 use sunrise_client::{hud::HudBatch, items::ItemStack, menu::Input, mobs::Mob};
@@ -28,6 +31,233 @@ fn packets_through_pong(game: &mut Game<'_>, reader: &mut ConnReader) -> Vec<S> 
         }
     })
     .collect()
+}
+
+fn open_packet(game: &mut Game<'_>, container: i32, name: &str) {
+    let menu = game
+        .remote
+        .as_ref()
+        .unwrap()
+        .builtin
+        .get("minecraft:menu")
+        .unwrap()
+        .id(name)
+        .unwrap();
+    game.handle_packet(C::OpenScreen(OpenScreen {
+        container,
+        menu,
+        title: Tag::String("Test container".into()),
+    }))
+    .unwrap();
+}
+
+#[test]
+#[ignore = "daily"]
+fn redirect_to_pause_dismisses_the_received_container_once() {
+    use mod_api::{
+        ClientHost, Hooks, ModEntry, ScreenInitPostEvent, ScreenOpening, ScreenOpeningEvent,
+        ScreenTarget,
+    };
+    use std::sync::{Arc, Mutex};
+    use sunrise_client::{chunk::Chunk, containers::BlockEntity};
+
+    struct RedirectChest(Arc<Mutex<Vec<usize>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for RedirectChest {
+        fn screen_opening(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            (event.new.menu == Some("minecraft:generic_9x3"))
+                .then_some(ScreenOpening::Vanilla(ScreenTarget::Pause))
+        }
+
+        fn screen_init_post(&self, _: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            if event.screen.id == "paused" {
+                self.0.lock().unwrap().push(event.screen.slots);
+            }
+        }
+    }
+
+    in_own_process(
+        "game::remote::tests::menu_packets_tests::redirect_to_pause_dismisses_the_received_container_once",
+        || {
+            let pause_slots = Arc::new(Mutex::new(Vec::new()));
+            let mods = vec![ModEntry::new(
+                "redirect_chest",
+                Box::new(RedirectChest(pause_slots.clone())),
+            )];
+            mod_platform::testing::with_mods(mods.into(), || {
+                with_client_game(|game| {
+                    let mut reader = logged_in(game);
+                    game.remote.as_mut().unwrap().level_load.finish();
+                    assert_eq!(game.screen, Screen::Playing);
+                    let key = (1, 64, 1);
+                    let chest = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:chest")
+                        .unwrap();
+                    game.world
+                        .chunks
+                        .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+                    game.world.set(key.0, key.1, key.2, chest).unwrap();
+                    let mut block_slots = vec![None; 27];
+                    block_slots[0] = Some(ItemStack::new("minecraft:dirt", 2));
+                    game.world
+                        .block_entities
+                        .insert(key, BlockEntity::Chest(block_slots.clone()));
+                    game.inventory[9] = Some(ItemStack::new("minecraft:dirt", 3));
+                    let player_slots = game.inventory.clone();
+                    game.remote.as_mut().unwrap().use_target = Some([key.0, key.1, key.2]);
+
+                    let window = 18;
+                    open_packet(game, window, "minecraft:generic_9x3");
+                    assert!(game.remote.as_ref().unwrap().menu.as_ref().is_none());
+                    assert_eq!(game.screen, Screen::Paused);
+                    assert!(game.container.is_none());
+                    assert!(game.remote_menu_title().is_none());
+                    // Pause initializes once, with only the player's inventory.
+                    assert_eq!(*pause_slots.lock().unwrap(), [46]);
+                    let closes: Vec<_> = packets_through_pong(game, &mut reader)
+                        .into_iter()
+                        .filter_map(|packet| match packet {
+                            S::ContainerClose(close) => Some(close.container),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(closes, [window]);
+
+                    let stone = game.item_id("minecraft:stone");
+                    assert_ne!(stone, 0);
+                    // A chest slot and the first player slot of this received menu.
+                    for slot in [0, 27] {
+                        game.handle_packet(C::ContainerSetSlot(ContainerSetSlot {
+                            container: window,
+                            slot,
+                            state: 1,
+                            item: Some(Stack::new(stone, 4)),
+                        }))
+                        .unwrap();
+                    }
+                    assert_eq!(game.inventory, player_slots);
+                    assert_eq!(
+                        game.world.block_entities.get(&key).unwrap().slots(),
+                        block_slots
+                    );
+                });
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_new_window_opens_and_closes_even_with_inventory_already_showing() {
+    use mod_api::{
+        ClientHost, Hooks, ModEntry, ScreenClosingEvent, ScreenInitPostEvent, ScreenOpening,
+        ScreenOpeningEvent, client::widgets::TextField,
+    };
+    use std::sync::{Arc, Mutex};
+
+    const OLD: &str = "minecraft:generic_9x3";
+    const NEW: &str = "minecraft:generic_9x6";
+    struct Observe(Arc<Mutex<Vec<&'static str>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Observe {
+        fn screen_opening(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            if event.new.menu == Some(NEW) {
+                assert_eq!(event.current.menu, Some(OLD));
+                assert_eq!(event.current.rect[2..], [176.0, 168.0]);
+                assert_eq!(event.current.slots, 63);
+                assert_eq!(event.new.rect[2..], [176.0, 222.0]);
+                assert_eq!(event.new.slots, 90);
+                self.0.lock().unwrap().push("opening");
+            }
+            None
+        }
+
+        fn screen_closing(&self, _: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+            if event.screen.id == "inventory" {
+                assert_eq!(event.screen.menu, Some(OLD));
+                assert_eq!(event.screen.rect[2..], [176.0, 168.0]);
+                assert_eq!(event.screen.slots, 63);
+                self.0.lock().unwrap().push("closing");
+            }
+        }
+
+        fn screen_init_post(&self, _: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            match event.screen.menu {
+                Some(OLD) => {
+                    let field = event
+                        .widgets
+                        .add_text_field(TextField::new([10.0, 20.0, 80.0, 20.0], 32));
+                    assert!(event.widgets.set_initial_focus(field));
+                }
+                Some(NEW) => {
+                    assert_eq!(event.screen.rect[2..], [176.0, 222.0]);
+                    assert_eq!(event.screen.slots, 90);
+                    self.0.lock().unwrap().push("init");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    in_own_process(
+        "game::remote::tests::menu_packets_tests::a_new_window_opens_and_closes_even_with_inventory_already_showing",
+        || {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let mods = vec![ModEntry::new(
+                "observe_replaced_window",
+                Box::new(Observe(events.clone())),
+            )];
+            mod_platform::testing::with_mods(mods.into(), || {
+                with_client_game(|game| {
+                    let mut reader = logged_in(game);
+                    game.remote.as_mut().unwrap().level_load.finish();
+                    game.render_snapshot.set(Some(RenderSnapshot {
+                        framebuffer: game.gui_frame_now().0,
+                        prepared_generation: None,
+                        staged_prepared_draws: 0,
+                    }));
+                    game.pad.menu.keyboard = true;
+                    open_packet(game, 7, OLD);
+                    assert_eq!(game.remote_menu_id(), 7);
+                    assert!(game.screen_state.widgets.focused_id().is_some());
+                    assert!(game.pad.menu.focus.is_some());
+                    let generation = game.remote.as_ref().unwrap().menu.generation;
+                    assert_eq!(
+                        game.screen_state.observed.as_ref().unwrap().menu_generation,
+                        Some(generation)
+                    );
+
+                    open_packet(game, 8, NEW);
+                    assert_eq!(*events.lock().unwrap(), ["opening", "closing", "init"]);
+                    assert_eq!(game.remote_menu_id(), 8);
+                    let new_generation = game.remote.as_ref().unwrap().menu.generation;
+                    assert_ne!(new_generation, generation);
+                    assert_eq!(
+                        game.screen_state.observed.as_ref().unwrap().menu_generation,
+                        Some(new_generation)
+                    );
+                    assert!(game.screen_state.widgets.focused_id().is_none());
+                    assert!(game.pad.menu.focus.is_none());
+                    assert!(
+                        !packets_through_pong(game, &mut reader)
+                            .into_iter()
+                            .any(|p| matches!(p, S::ContainerClose(_)))
+                    );
+                });
+            });
+        },
+    );
 }
 
 #[test]
