@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_core::identifier::without_default_namespace;
 
 /// The textures the enabled packs' Custom Item Textures rules draw, beyond those already packed:
 /// item rules' textures and their JSON models', armour and elytra rules' textures, under their
@@ -21,7 +22,7 @@ pub(super) fn cit_sprites(
         // Vanilla's sprites are packed without their namespace, as `sprite_name` looks them up;
         // Sunrise's own (`sunrise/white`, the run-time slots) are added after, and stay its own.
         .filter(|id| {
-            let name = id.strip_prefix("minecraft:").unwrap_or(id);
+            let name = without_default_namespace(id);
             !have.contains(name) && !name.starts_with("sunrise/")
         })
         .collect();
@@ -90,7 +91,7 @@ pub(super) fn cit_sprite(
     root: &ResourceSource,
     id: &str,
 ) -> Option<(PackedImage, Option<TextureFlags>, bool)> {
-    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+    let name = without_default_namespace(id);
     let path = crate::atlas_sources::texture_resource(id, "textures");
     // The limit `pack` keeps every other texture to, for a frame; and from the header first,
     // so an image bigger than 64 such frames is never decoded.

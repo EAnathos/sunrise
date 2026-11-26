@@ -61,6 +61,14 @@ fn validated_parts(text: &str) -> Result<(Option<&str>, &str), IdentifierError> 
     Ok((namespace, path))
 }
 
+/// `text` without a leading `minecraft:`: the default namespace is implicit in vanilla's
+/// `Identifier`, so a vanilla name has one bare spelling. Any other namespace is kept.
+pub fn without_default_namespace(text: &str) -> &str {
+    text.strip_prefix(DEFAULT_NAMESPACE)
+        .and_then(|path| path.strip_prefix(':'))
+        .unwrap_or(text)
+}
+
 /// Validate a borrowed identifier without allocating its name.
 pub fn validate(text: &str) -> Result<(), IdentifierError> {
     validated_parts(text).map(|_| ())
@@ -196,6 +204,20 @@ mod tests {
             Identifier::parse("minecraft:stone").unwrap().hash_code(),
             182_203_480
         );
+    }
+
+    #[test]
+    fn only_the_default_namespace_is_dropped() {
+        assert_eq!(
+            without_default_namespace("minecraft:block/stone"),
+            "block/stone"
+        );
+        assert_eq!(without_default_namespace("block/stone"), "block/stone");
+        assert_eq!(
+            without_default_namespace("demo:block/stone"),
+            "demo:block/stone"
+        );
+        assert_eq!(without_default_namespace("minecraftx:a"), "minecraftx:a");
     }
 
     #[test]

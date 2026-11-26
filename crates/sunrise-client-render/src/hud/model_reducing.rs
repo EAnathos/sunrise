@@ -2,6 +2,7 @@
 use super::{
     HashMap, HashSet, HudAtlas, PackedImage, ResourceSource, Result, bitmap_font_textures,
 };
+use sunrise_core::identifier::without_default_namespace;
 
 /// Only model atlas sprites may lose resolution. Font sheets can also be
 /// model textures, so protect both their file names and renamed sources.
@@ -27,7 +28,7 @@ pub(super) fn reducible_model_sprites(
     let materials = atlas_sources::Materials::new(root);
     for atlas in ["minecraft:blocks", "minecraft:items"] {
         for (id, origin) in materials.listing().sprites(atlas) {
-            let name = id.strip_prefix("minecraft:").unwrap_or(id).to_owned();
+            let name = without_default_namespace(id).to_owned();
             if let SpriteOrigin::File(texture) = origin {
                 if protected(texture) {
                     protected_aliases.insert(name);

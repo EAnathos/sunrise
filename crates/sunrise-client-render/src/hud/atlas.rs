@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_core::identifier::without_default_namespace;
 
 /// Border padding policy recorded for a packed sprite at atlas build time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,7 +359,7 @@ impl HudAtlas {
     /// packed sprite no model or GUI entry owns, in that order; [`GuiSprite::Missing`] for an id the list removed or failed; none for an id the GUI
     /// atlas does not own. The sprite carries the scaling of the entry itself.
     pub fn gui_lookup(&self, id: &str) -> Option<GuiSprite> {
-        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        let id = without_default_namespace(id);
         match self.gui_present(id) {
             Some((rect, scaling)) => Some(GuiSprite::Present {
                 rect: *rect,
@@ -370,7 +371,7 @@ impl HudAtlas {
     /// The rect a GUI draw uses for GUI sprite `id`: [`HudAtlas::gui_lookup`]'s, the missing
     /// sprite for an id the list removed or failed, none for an id the atlas does not own.
     pub fn gui_rect(&self, id: &str) -> Option<&Rect> {
-        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        let id = without_default_namespace(id);
         match self.gui_present(id) {
             Some((rect, _)) => Some(rect),
             None => self
@@ -381,7 +382,7 @@ impl HudAtlas {
         }
     }
     pub(crate) fn gui_atlas_page(&self, name: &str) -> Option<usize> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        let name = without_default_namespace(name);
         if self.gui.contains_key(name) {
             return None;
         }
@@ -391,7 +392,7 @@ impl HudAtlas {
     /// texture the same way): none when the base atlas has a sprite of that name, which draws from
     /// the base atlas.
     pub fn texture_atlas_page(&self, name: &str) -> Option<usize> {
-        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+        let bare = without_default_namespace(name);
         if self.sprites.contains_key(name) || self.sprites.contains_key(bare) {
             return None;
         }
@@ -416,11 +417,19 @@ impl HudAtlas {
     /// spelling with the prefix (`minecraft:optifine/random/...`) is found by that spelling too.
     /// The raw lookup of `Blit` and the camera draw; a GUI id goes through [`HudAtlas::gui_lookup`].
     pub fn texture_rect(&self, name: &str) -> Option<&Rect> {
-        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+        let bare = without_default_namespace(name);
         self.sprites
             .get(name)
             .or_else(|| self.sprites.get(bare))
             .or_else(|| self.registered.get(bare))
+    }
+    /// The sampling flags of a texture by its name, under the rule of [`HudAtlas::texture_rect`]:
+    /// the name as given, then without `minecraft:`. None where the texture sets neither flag.
+    pub fn texture_flags(&self, name: &str) -> Option<TextureFlags> {
+        self.flags
+            .get(name)
+            .or_else(|| self.flags.get(without_default_namespace(name)))
+            .copied()
     }
     /// [`HudAtlas::gui_rect`], or the missing sprite where the atlas has no such GUI sprite (an
     /// effect without its icon).
