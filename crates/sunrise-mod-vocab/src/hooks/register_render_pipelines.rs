@@ -21,7 +21,7 @@ pub trait Hooks {
     /// required pipeline whose shader (or OIT variant when `.order_independent()`) is missing or
     /// doesn't build fails the load: the game does not start, and a reload fails and keeps the
     /// previous resources. An [optional](RenderPipeline::optional()) one is logged and resolves
-    /// to [`RenderPipelineError::Invalid`].
+    /// to [`RenderAssetError::Invalid`].
     #[notes = r#"## Render pipelines
 
 `Hooks::register_render_pipelines` is the client registration-phase counterpart of NeoForge's

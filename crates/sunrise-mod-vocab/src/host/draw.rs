@@ -652,7 +652,7 @@ pub trait WorldDrawContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
         let _ = (pipeline, mesh, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
     /// Draw transient per-frame vertex (and optional index) byte slices with `pipeline`,
     /// uploaded into growing per-view GPU byte pages (bounded only by `max_buffer_size`).
@@ -667,7 +667,7 @@ pub trait WorldDrawContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
         let _ = (pipeline, vertices, indices, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
     /// Draw `draw.max_count` commands a compute shader wrote into a storage buffer
     /// (vanilla's `RenderPass.drawIndexedIndirect(commands, drawCount)` and `drawIndirect`), with
@@ -680,7 +680,7 @@ pub trait WorldDrawContext {
     /// bindings. A `max_count` of zero is a legal no-op.
     fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
         let _ = draw;
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
     /// A label at world position `at`, drawn as vanilla draws a name tag
     /// (`SubmitNodeCollection.submitNameTag`): 0.5 blocks above `at`, facing the camera,
@@ -767,7 +767,7 @@ pub trait WorldDrawContext {
     fn pack_override_state(
         &self,
         pipeline: RenderPipelineRef,
-    ) -> Result<PackOverrideState, RenderPipelineError> {
+    ) -> Result<PackOverrideState, RenderAssetError> {
         let _ = pipeline;
         Ok(PackOverrideState::NoPack)
     }
@@ -794,7 +794,7 @@ pub trait PrepareRenderBuffersContext {
     /// [`PrimitiveTopology`] is not [`PrimitiveTopology::Quads`]
     /// ([`PipelineDrawError::TopologyMismatch`]). At `OitTranslucent`, a pipeline without
     /// [`RenderPipeline::order_independent`] or with [`PipelineBlend::Opaque`] is refused with
-    /// [`PipelineDrawError::Pipeline`] (`RenderPipelineError::Invalid`), logged once per mod and
+    /// [`PipelineDrawError::Pipeline`] (`RenderAssetError::Invalid`), logged once per mod and
     /// pipeline. Individual quads with non-finite coordinates or UVs are skipped.
     fn pipeline_quads(
         &mut self,
@@ -803,7 +803,7 @@ pub trait PrepareRenderBuffersContext {
         quads: &[PipelineQuad],
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         let _ = (stage, pipeline, quads);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Prepare a retained GPU [`MeshRef`] draw for `stage` (standard pass stages or
@@ -817,7 +817,7 @@ pub trait PrepareRenderBuffersContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         let _ = (stage, pipeline, mesh, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Prepare a transient per-frame vertex/index draw for `stage` (standard pass stages or
@@ -832,7 +832,7 @@ pub trait PrepareRenderBuffersContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         let _ = (stage, pipeline, vertices, indices, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Prepare a GPU-driven [`IndirectDraw`] for `stage` (standard pass stages or
@@ -844,7 +844,7 @@ pub trait PrepareRenderBuffersContext {
         draw: &IndirectDraw<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         let _ = (stage, draw);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 }
 
@@ -906,7 +906,7 @@ pub trait OffscreenDrawContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
         let _ = (pipeline, mesh, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Record a transient per-frame vertex/index draw into this offscreen pass.
@@ -919,7 +919,7 @@ pub trait OffscreenDrawContext {
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
         let _ = (pipeline, vertices, indices, draw, bindings);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Record a GPU-driven [`IndirectDraw`] into this offscreen pass, checked as
@@ -927,7 +927,7 @@ pub trait OffscreenDrawContext {
     /// write the commands this pass reads.
     fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
         let _ = draw;
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 
     /// Shorthand for drawing [`PipelineQuad`]s with a `PositionTexColor` quad pipeline into this
@@ -938,7 +938,7 @@ pub trait OffscreenDrawContext {
         quads: &[PipelineQuad],
     ) -> Result<(), PipelineDrawError> {
         let _ = (pipeline, quads);
-        Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
+        Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid))
     }
 }
 

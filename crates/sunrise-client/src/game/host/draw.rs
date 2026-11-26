@@ -660,7 +660,7 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     fn pack_override_state(
         &self,
         pipeline: RenderPipelineRef,
-    ) -> Result<PackOverrideState, RenderPipelineError> {
+    ) -> Result<PackOverrideState, RenderAssetError> {
         let slot = self.game.pack.render.mod_pipelines.slot(pipeline)?;
         Ok(self.game.pack_override_state(slot as usize))
     }
@@ -714,7 +714,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         quads: &[PipelineQuad],
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         let slot = self
             .game
@@ -730,7 +730,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
                 .render
                 .mod_pipelines
                 .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         self.surface.prepare_draw(stage, |surface| {
             self.game
@@ -747,7 +747,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         let slot = self
             .game
@@ -763,7 +763,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
                 .render
                 .mod_pipelines
                 .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         self.surface.prepare_draw(stage, |surface| {
             self.game
@@ -777,7 +777,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         draw: &IndirectDraw<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         let slot = self
             .game
@@ -793,7 +793,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
                 .render
                 .mod_pipelines
                 .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         self.surface.prepare_draw(stage, |surface| {
             self.game.native_world_draw_indirect(surface, draw)
@@ -810,7 +810,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         bindings: &DrawBindings<'_>,
     ) -> Result<PreparedWorldDraw, PipelineDrawError> {
         if !stage.has_render_pass() {
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         let slot = self
             .game
@@ -826,7 +826,7 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
                 .render
                 .mod_pipelines
                 .warn_oit_ineligible(slot);
-            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+            return Err(PipelineDrawError::Pipeline(RenderAssetError::Invalid));
         }
         self.surface.prepare_draw(stage, |surface| {
             self.game

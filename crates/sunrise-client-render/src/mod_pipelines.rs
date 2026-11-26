@@ -10,8 +10,8 @@ use mod_api::{
     BUILTIN_RENDER_TYPE_IDS, BlendFactor, ColorTargetState, DepthCompare, Identifier,
     LayeringTransform, PackGlslInput, PackPassSlot, PackUniformType, PackUniformValue,
     PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
-    PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
-    RenderPipelineRef, RenderTypeError, RenderTypeRef,
+    PipelineTextureError, PrimitiveTopology, RenderAssetError, RenderPipeline, RenderPipelineRef,
+    RenderTypeRef,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -818,18 +818,18 @@ pub fn layering_transform_matrix(
 }
 
 /// Resolve a registered pipeline modifier by id (static across resource reloads).
-pub fn resolve_modifier(id: &Identifier) -> Result<PipelineModifierRef, RenderPipelineError> {
+pub fn resolve_modifier(id: &Identifier) -> Result<PipelineModifierRef, RenderAssetError> {
     resolve_modifier_in(registered_modifiers(), id)
 }
 
 pub(crate) fn resolve_modifier_in(
     modifiers: &[PipelineModifier],
     id: &Identifier,
-) -> Result<PipelineModifierRef, RenderPipelineError> {
+) -> Result<PipelineModifierRef, RenderAssetError> {
     let slot = modifiers
         .iter()
         .position(|m| &m.id == id)
-        .ok_or(RenderPipelineError::Unknown)?;
+        .ok_or(RenderAssetError::Unknown)?;
     Ok(mod_api::__private::built::pipeline_modifier_ref(
         slot as u32,
     ))
@@ -1065,7 +1065,7 @@ pub enum BuiltTexture {
 }
 
 /// The registered pipelines as one resource load built them, by slot. An optional pipeline the
-/// load refused has no shader here and resolves to [`RenderPipelineError::Invalid`].
+/// load refused has no shader here and resolves to [`RenderAssetError::Invalid`].
 #[derive(Clone, Debug, Default)]
 pub struct Pipelines {
     keys: Vec<Identifier>,
@@ -1413,12 +1413,12 @@ impl Pipelines {
     }
 
     /// The handle of the registered pipeline `id` in this load.
-    pub fn resolve(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderPipelineError> {
+    pub fn resolve(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderAssetError> {
         let slot = self
             .keys
             .iter()
             .position(|registered| registered == id)
-            .ok_or(RenderPipelineError::Unknown)?;
+            .ok_or(RenderAssetError::Unknown)?;
         if self.built[slot].is_none()
             || self
                 .invalid
@@ -1426,7 +1426,7 @@ impl Pipelines {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&slot)
         {
-            return Err(RenderPipelineError::Invalid);
+            return Err(RenderAssetError::Invalid);
         }
         Ok(mod_api::__private::built::render_pipeline_ref(
             self.generation,
@@ -1435,11 +1435,11 @@ impl Pipelines {
     }
 
     /// The slot a handle draws with, checked once when a batch is submitted.
-    pub fn slot(&self, pipeline: RenderPipelineRef) -> Result<u32, RenderPipelineError> {
+    pub fn slot(&self, pipeline: RenderPipelineRef) -> Result<u32, RenderAssetError> {
         use mod_api::__private::game::Fields;
         let fields = pipeline.fields();
         if fields.generation != self.generation {
-            return Err(RenderPipelineError::Stale);
+            return Err(RenderAssetError::Stale);
         }
         if self
             .invalid
@@ -1447,22 +1447,22 @@ impl Pipelines {
             .unwrap_or_else(|e| e.into_inner())
             .contains(&(fields.slot as usize))
         {
-            return Err(RenderPipelineError::Invalid);
+            return Err(RenderAssetError::Invalid);
         }
         match self.built.get(fields.slot as usize) {
             Some(Some(_)) => Ok(fields.slot),
-            Some(None) => Err(RenderPipelineError::Invalid),
-            None => Err(RenderPipelineError::Unknown),
+            Some(None) => Err(RenderAssetError::Invalid),
+            None => Err(RenderAssetError::Unknown),
         }
     }
 
     /// Resolve a built-in ([`BUILTIN_RENDER_TYPE_IDS`]) render type into a generational
     /// [`RenderTypeRef`] for this resource load.
-    pub fn resolve_render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    pub fn resolve_render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         if self.generation == 0 {
-            return Err(RenderTypeError::Unknown);
+            return Err(RenderAssetError::Unknown);
         }
-        let slot = builtin_render_type_slot(id).ok_or(RenderTypeError::Unknown)?;
+        let slot = builtin_render_type_slot(id).ok_or(RenderAssetError::Unknown)?;
         Ok(mod_api::__private::built::render_type_ref(
             self.generation,
             slot,
@@ -1471,7 +1471,7 @@ impl Pipelines {
 
     /// The handle of the built-in entity render type `kind` (`EntitySolid`, `EntityCutout` or
     /// `EntityTranslucent`; another built-in takes no texture and is
-    /// [`RenderTypeError::Invalid`]) drawing the dynamic texture `texture`, as vanilla's
+    /// [`RenderAssetError::Invalid`]) drawing the dynamic texture `texture`, as vanilla's
     /// `RenderTypes.entitySolid(Identifier)` and its siblings are memoized per texture
     /// (`RenderTypes.java`): the same texture gives the same handle. It does not ask whether the
     /// texture exists; a draw does.
@@ -1479,7 +1479,7 @@ impl Pipelines {
         &self,
         kind: BuiltinRenderType,
         texture: &Identifier,
-    ) -> Result<RenderTypeRef, RenderTypeError> {
+    ) -> Result<RenderTypeRef, RenderAssetError> {
         self.textured_render_type_in(kind, texture)
     }
 
@@ -1487,23 +1487,23 @@ impl Pipelines {
         &self,
         kind: BuiltinRenderType,
         texture: &Identifier,
-    ) -> Result<RenderTypeRef, RenderTypeError> {
+    ) -> Result<RenderTypeRef, RenderAssetError> {
         let key = match kind {
             BuiltinRenderType::EntitySolid => 3,
             BuiltinRenderType::EntityCutout => 4,
             BuiltinRenderType::EntityTranslucent => 5,
-            _ => return Err(RenderTypeError::Invalid),
+            _ => return Err(RenderAssetError::Invalid),
         };
         // An unpublished set has no generation to name a handle in.
         if self.generation == 0 {
-            return Err(RenderTypeError::Unknown);
+            return Err(RenderAssetError::Unknown);
         }
         let mut table = self.textured.lock().unwrap_or_else(|e| e.into_inner());
         let index = match table.by_texture.get(&(key, texture.clone())) {
             Some(&index) => index,
             None => {
                 let index =
-                    u32::try_from(table.made.len()).map_err(|_| RenderTypeError::Invalid)?;
+                    u32::try_from(table.made.len()).map_err(|_| RenderAssetError::Invalid)?;
                 table.made.push((kind, texture.clone()));
                 table.by_texture.insert((key, texture.clone()), index);
                 index
@@ -1513,7 +1513,7 @@ impl Pipelines {
             .len()
             .checked_add(index as usize)
             .and_then(|slot| u32::try_from(slot).ok())
-            .ok_or(RenderTypeError::Invalid)?;
+            .ok_or(RenderAssetError::Invalid)?;
         Ok(mod_api::__private::built::render_type_ref(
             self.generation,
             slot,
@@ -1525,29 +1525,29 @@ impl Pipelines {
     pub fn textured_render_type_of(
         &self,
         handle: RenderTypeRef,
-    ) -> Result<(BuiltinRenderType, Identifier), RenderTypeError> {
+    ) -> Result<(BuiltinRenderType, Identifier), RenderAssetError> {
         self.textured_render_type_of_in(handle)
     }
 
     pub(crate) fn textured_render_type_of_in(
         &self,
         handle: RenderTypeRef,
-    ) -> Result<(BuiltinRenderType, Identifier), RenderTypeError> {
+    ) -> Result<(BuiltinRenderType, Identifier), RenderAssetError> {
         use mod_api::__private::game::Fields;
         let fields = handle.fields();
         if fields.generation != self.generation {
-            return Err(RenderTypeError::Stale);
+            return Err(RenderAssetError::Stale);
         }
         let index = (fields.slot as usize)
             .checked_sub(BUILTIN_RENDER_TYPE_IDS.len())
-            .ok_or(RenderTypeError::Unknown)?;
+            .ok_or(RenderAssetError::Unknown)?;
         self.textured
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .made
             .get(index)
             .cloned()
-            .ok_or(RenderTypeError::Unknown)
+            .ok_or(RenderAssetError::Unknown)
     }
 }
 
@@ -2033,15 +2033,15 @@ void main() {
         );
         assert_eq!(
             set.resolve(&id("example:broken")),
-            Err(RenderPipelineError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
         assert_eq!(
             set.resolve(&id("example:missing")),
-            Err(RenderPipelineError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
         assert_eq!(
             set.resolve(&id("example:never")),
-            Err(RenderPipelineError::Unknown)
+            Err(RenderAssetError::Unknown)
         );
 
         // The GPU turns down a pipeline the load built: it is reported once, a handle taken
@@ -2049,10 +2049,10 @@ void main() {
         let driver = set.resolve(&id("example:driver")).unwrap();
         assert!(set.invalidate(3));
         assert!(!set.invalidate(3));
-        assert_eq!(set.slot(driver), Err(RenderPipelineError::Invalid));
+        assert_eq!(set.slot(driver), Err(RenderAssetError::Invalid));
         assert_eq!(
             set.resolve(&id("example:driver")),
-            Err(RenderPipelineError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
         assert_eq!(set.slot(glow), Ok(0));
     }
@@ -2122,18 +2122,18 @@ void main() {
         );
         assert_eq!(
             set.textured_render_type_in(BuiltinRenderType::Lightning, &a),
-            Err(RenderTypeError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
         // A plain built-in handle names no texture, and a handle of another load is stale.
         let plain = mod_api::__private::built::render_type_ref(7, 0);
         assert_eq!(
             set.textured_render_type_of_in(plain),
-            Err(RenderTypeError::Unknown)
+            Err(RenderAssetError::Unknown)
         );
         let earlier = mod_api::__private::built::render_type_ref(6, 40);
         assert_eq!(
             set.textured_render_type_of_in(earlier),
-            Err(RenderTypeError::Stale)
+            Err(RenderAssetError::Stale)
         );
     }
 
@@ -2174,14 +2174,14 @@ void main() {
             }
         })
         .unwrap();
-        assert_eq!(broken.slot(handle), Err(RenderPipelineError::Stale));
+        assert_eq!(broken.slot(handle), Err(RenderAssetError::Stale));
         assert_eq!(
             broken.resolve(&id("example:glow")),
-            Err(RenderPipelineError::Invalid)
+            Err(RenderAssetError::Invalid)
         );
 
         let fixed = Pipelines::build(&registered, 9, good).unwrap();
-        assert_eq!(fixed.slot(handle), Err(RenderPipelineError::Stale));
+        assert_eq!(fixed.slot(handle), Err(RenderAssetError::Stale));
         let again = fixed.resolve(&id("example:glow")).unwrap();
         assert_eq!(fixed.slot(again), Ok(0));
     }
@@ -2957,15 +2957,15 @@ void main() {
             .unwrap();
         assert_eq!(
             gen1.textured_render_type_of_in(cutout),
-            Err(RenderTypeError::Unknown)
+            Err(RenderAssetError::Unknown)
         );
         assert_eq!(
             gen2.textured_render_type_of_in(cutout),
-            Err(RenderTypeError::Stale)
+            Err(RenderAssetError::Stale)
         );
         assert_eq!(
             gen1.resolve_render_type(&id("example:glow_rt")),
-            Err(RenderTypeError::Unknown)
+            Err(RenderAssetError::Unknown)
         );
     }
 

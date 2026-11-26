@@ -96,7 +96,7 @@
   "crate::item::recipe_book::RecipeTransferResult",
   "crate::entity::types::RemovalReason",
   "crate::client::world_draw::RenderLevelStage",
-  "crate::client::render_pipeline::RenderPipelineError",
+  "crate::client::render_pipeline::RenderAssetError",
   "crate::content::content_declarations::RenderShape",
   "crate::client::types::ScreenOpening",
   "crate::entity::types::Sentiment",

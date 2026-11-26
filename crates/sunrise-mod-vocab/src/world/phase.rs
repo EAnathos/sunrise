@@ -211,32 +211,32 @@ impl crate::RenderAssets for EmptyClientReloadServices {
     fn render_pipeline(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::RenderPipelineRef, crate::RenderPipelineError> {
-        Err(crate::RenderPipelineError::Unknown)
+    ) -> Result<crate::RenderPipelineRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn render_type(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::RenderTypeRef, crate::RenderTypeError> {
-        Err(crate::RenderTypeError::Unknown)
+    ) -> Result<crate::RenderTypeRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn entity_solid(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::RenderTypeRef, crate::RenderTypeError> {
-        Err(crate::RenderTypeError::Unknown)
+    ) -> Result<crate::RenderTypeRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn entity_cutout(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::RenderTypeRef, crate::RenderTypeError> {
-        Err(crate::RenderTypeError::Unknown)
+    ) -> Result<crate::RenderTypeRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn entity_translucent(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::RenderTypeRef, crate::RenderTypeError> {
-        Err(crate::RenderTypeError::Unknown)
+    ) -> Result<crate::RenderTypeRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn compute_pipeline(
         &self,
@@ -247,8 +247,8 @@ impl crate::RenderAssets for EmptyClientReloadServices {
     fn pipeline_modifier(
         &self,
         _: &crate::Identifier,
-    ) -> Result<crate::PipelineModifierRef, crate::RenderPipelineError> {
-        Err(crate::RenderPipelineError::Unknown)
+    ) -> Result<crate::PipelineModifierRef, crate::RenderAssetError> {
+        Err(crate::RenderAssetError::Unknown)
     }
     fn animation(&self, _: &crate::Identifier) -> Option<crate::AnimationHolder> {
         None

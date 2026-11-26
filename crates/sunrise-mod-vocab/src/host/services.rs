@@ -368,7 +368,7 @@ pub trait RenderAssets {
     /// again in `client_resources_reloaded`, not each frame. `Unknown` for an ID
     /// no mod registered, `Invalid` for one whose shader the current resources don't give or that
     /// didn't compile. Nothing is read or compiled here.
-    fn render_pipeline(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderPipelineError> {
+    fn render_pipeline(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderAssetError> {
         let _ = id;
         unimplemented!("RenderAssets::render_pipeline")
     }
@@ -376,8 +376,8 @@ pub trait RenderAssets {
     /// Published asset/data read: available in Setup, Reloading and World.
     /// Resolve the handle of a built-in ([`BUILTIN_RENDER_TYPE_IDS`]) render type by ID once in
     /// `client_setup` and again in `client_resources_reloaded`, not each frame. Returns
-    /// [`RenderTypeError::Unknown`] for an ID that is not built in.
-    fn render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    /// [`RenderAssetError::Unknown`] for an ID that is not built in.
+    fn render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         let _ = id;
         unimplemented!("RenderAssets::render_type")
     }
@@ -389,8 +389,8 @@ pub trait RenderAssets {
     /// resource load; resolve it once in `client_setup` and again in
     /// `client_resources_reloaded`, not each frame. The texture need not exist yet: a draw asks
     /// whether it does. Only `textured_quad` takes this handle; any other draw refuses it as
-    /// [`RenderTypeError::Unknown`].
-    fn entity_solid(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    /// [`RenderAssetError::Unknown`].
+    fn entity_solid(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         let _ = texture;
         unimplemented!("RenderAssets::entity_solid")
     }
@@ -398,7 +398,7 @@ pub trait RenderAssets {
     /// Published asset/data read: available in Setup, Reloading and World.
     /// As [`Self::entity_solid`] for `RenderTypes.entityCutout(texture)`: texels under alpha 0.1
     /// are discarded.
-    fn entity_cutout(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn entity_cutout(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         let _ = texture;
         unimplemented!("RenderAssets::entity_cutout")
     }
@@ -406,7 +406,7 @@ pub trait RenderAssets {
     /// Published asset/data read: available in Setup, Reloading and World.
     /// As [`Self::entity_solid`] for `RenderTypes.entityTranslucent(texture)`: alpha blended,
     /// depth written, quads sorted far to near.
-    fn entity_translucent(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn entity_translucent(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         let _ = texture;
         unimplemented!("RenderAssets::entity_translucent")
     }
@@ -430,10 +430,7 @@ pub trait RenderAssets {
     /// Resolve the handle of a registered pipeline modifier by ID once in `client_setup`
     /// (also valid in `client_resources_reloaded`). `Unknown` for an ID no mod registered.
     /// Modifiers are static across resource reloads.
-    fn pipeline_modifier(
-        &self,
-        id: &Identifier,
-    ) -> Result<PipelineModifierRef, RenderPipelineError> {
+    fn pipeline_modifier(&self, id: &Identifier) -> Result<PipelineModifierRef, RenderAssetError> {
         let _ = id;
         unimplemented!("RenderAssets::pipeline_modifier")
     }

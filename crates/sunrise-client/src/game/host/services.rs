@@ -190,27 +190,27 @@ impl RenderAssets for Game<'_> {
     ) -> Result<AtlasSpritePixels, AtlasSpriteError> {
         CallbackOwner::call_host(|| self.native_atlas_sprite_pixels(sprite))
     }
-    fn render_pipeline(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderPipelineError> {
+    fn render_pipeline(&self, id: &Identifier) -> Result<RenderPipelineRef, RenderAssetError> {
         CallbackOwner::call_host(|| self.pack.render.render_pipeline(id))
     }
-    fn render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         CallbackOwner::call_host(|| self.pack.render.render_type(id))
     }
-    fn entity_solid(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn entity_solid(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         CallbackOwner::call_host(|| {
             self.pack
                 .render
                 .textured_render_type(BuiltinRenderType::EntitySolid, texture)
         })
     }
-    fn entity_cutout(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn entity_cutout(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         CallbackOwner::call_host(|| {
             self.pack
                 .render
                 .textured_render_type(BuiltinRenderType::EntityCutout, texture)
         })
     }
-    fn entity_translucent(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
+    fn entity_translucent(&self, texture: &Identifier) -> Result<RenderTypeRef, RenderAssetError> {
         CallbackOwner::call_host(|| {
             self.pack
                 .render
@@ -223,10 +223,7 @@ impl RenderAssets for Game<'_> {
     ) -> Result<ComputePipelineRef, ComputePipelineError> {
         CallbackOwner::call_host(|| self.pack.render.compute_pipeline(id))
     }
-    fn pipeline_modifier(
-        &self,
-        id: &Identifier,
-    ) -> Result<PipelineModifierRef, RenderPipelineError> {
+    fn pipeline_modifier(&self, id: &Identifier) -> Result<PipelineModifierRef, RenderAssetError> {
         CallbackOwner::call_host(|| self.pack.render.pipeline_modifier(id))
     }
     fn animation(&self, id: &Identifier) -> Option<AnimationHolder> {

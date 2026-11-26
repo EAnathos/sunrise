@@ -28,8 +28,8 @@ pub use client::render_pipeline::{
     PipelineQuad, PipelineState,
 };
 pub use client::render_pipeline::{
-    PipelineTexture, PipelineTextureError, PolygonMode, PrimitiveTopology, RenderPipeline,
-    RenderPipelineError, RenderPipelineRef, RenderTypeError, RenderTypeRef,
+    PipelineTexture, PipelineTextureError, PolygonMode, PrimitiveTopology, RenderAssetError,
+    RenderPipeline, RenderPipelineRef, RenderTypeRef,
 };
 pub use client::render_pipeline::{RenderCapabilities, StorageImageAccess, StorageImageBinding};
 pub use client::render_pipeline::{

@@ -59,7 +59,7 @@ pub struct RenderPipeline {
     /// `registerOptionalPipeline`). A required pipeline (NeoForge's `registerPipeline`, the
     /// default) that a load cannot build fails the load: the game does not start, and a reload
     /// fails and keeps the previous resources. An optional one is logged once by id and resolves
-    /// to [`RenderPipelineError::Invalid`] while the other pipelines draw.
+    /// to [`RenderAssetError::Invalid`] while the other pipelines draw.
     pub optional: bool,
     /// What the shader samples via `Sampler0` / `<sunrise:pipeline_sprite.glsl>`'s
     /// `sampleSprite(uv)`, if anything ([`Self::textured`]). `None`, the default, binds no
@@ -396,7 +396,7 @@ impl RenderPipeline {
     /// `sampleSprite(uv)` (vanilla's `RenderPipeline.withSampler("Sampler0")`). A texture the
     /// load refuses ([`PipelineTextureError`]) refuses the pipeline as a missing shader does: a
     /// required one fails the load, an optional one is logged with the named cause and resolves
-    /// to [`RenderPipelineError::Invalid`].
+    /// to [`RenderAssetError::Invalid`].
     pub fn textured(mut self, texture: PipelineTexture) -> Self {
         self.texture = Some(texture);
         self
@@ -4268,15 +4268,16 @@ impl RenderPipelineRef {
     }
 }
 
-/// Why a pipeline could not be resolved or drawn with.
+/// Why a render asset (a pipeline or a render type) could not be resolved or drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-// no wire: refusal of a local client render-pipeline lookup or draw.
-pub enum RenderPipelineError {
-    /// No mod registered a pipeline of this id.
+// no wire: refusal of a local client render-asset lookup or draw.
+pub enum RenderAssetError {
+    /// No pipeline or built-in render type has this id.
     Unknown,
-    /// The pipeline is registered, but the current resources give it no usable shader. The log
-    /// names the pipeline and the reason.
+    /// The asset exists, but cannot be used: a pipeline's shader is missing or was refused in the
+    /// current resources (the log names the pipeline and the reason), or a render type takes no
+    /// texture and a draw asked for one.
     Invalid,
     /// A successful resource reload superseded the handle's generation.
     Stale,
@@ -4321,7 +4322,7 @@ impl PipelineQuad {
 // no wire: refusal of a local client render-pipeline draw submission.
 pub enum PipelineDrawError {
     /// The handle is stale, or names no usable pipeline.
-    Pipeline(RenderPipelineError),
+    Pipeline(RenderAssetError),
     /// The pipeline's effective [`PrimitiveTopology`] does not match the draw call (for example,
     /// submitting a non-[`PrimitiveTopology::Quads`] pipeline to `pipeline_quads`, or a
     /// `Quads`, `Lines` or `TriangleFan` pipeline to a non-indexed [`IndirectDraw`](crate::IndirectDraw)).
@@ -4406,21 +4407,6 @@ impl RenderTypeRef {
     pub(crate) fn from_parts(generation: u64, slot: u32) -> Option<Self> {
         (generation != 0).then_some(Self(generation, slot))
     }
-}
-
-/// Why [`RenderAssets::render_type`](crate::RenderAssets::render_type) could not resolve an
-/// identifier, or why a draw rejected a [`RenderTypeRef`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-// no wire: local client render-type error.
-pub enum RenderTypeError {
-    /// No built-in render type has that identifier.
-    Unknown,
-    /// The render type takes no texture, but a draw asked for one.
-    Invalid,
-    /// The handle came from an earlier resource load; resolve it again in
-    /// `client_resources_reloaded`.
-    Stale,
 }
 
 impl crate::RegisterRenderPipelinesEvent<'_> {

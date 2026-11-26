@@ -242,7 +242,7 @@ impl RenderAssets {
     pub fn render_pipeline(
         &self,
         id: &mod_api::Identifier,
-    ) -> std::result::Result<mod_api::RenderPipelineRef, mod_api::RenderPipelineError> {
+    ) -> std::result::Result<mod_api::RenderPipelineRef, mod_api::RenderAssetError> {
         self.mod_pipelines.resolve(id)
     }
 
@@ -250,7 +250,7 @@ impl RenderAssets {
     pub fn render_type(
         &self,
         id: &mod_api::Identifier,
-    ) -> std::result::Result<mod_api::RenderTypeRef, mod_api::RenderTypeError> {
+    ) -> std::result::Result<mod_api::RenderTypeRef, mod_api::RenderAssetError> {
         self.mod_pipelines.resolve_render_type(id)
     }
 
@@ -260,7 +260,7 @@ impl RenderAssets {
         &self,
         kind: crate::mod_pipelines::BuiltinRenderType,
         texture: &mod_api::Identifier,
-    ) -> std::result::Result<mod_api::RenderTypeRef, mod_api::RenderTypeError> {
+    ) -> std::result::Result<mod_api::RenderTypeRef, mod_api::RenderAssetError> {
         self.mod_pipelines.textured_render_type(kind, texture)
     }
 
@@ -271,7 +271,7 @@ impl RenderAssets {
         handle: mod_api::RenderTypeRef,
     ) -> std::result::Result<
         (crate::mod_pipelines::BuiltinRenderType, mod_api::Identifier),
-        mod_api::RenderTypeError,
+        mod_api::RenderAssetError,
     > {
         self.mod_pipelines.textured_render_type_of(handle)
     }
@@ -288,7 +288,7 @@ impl RenderAssets {
     pub fn pipeline_modifier(
         &self,
         id: &mod_api::Identifier,
-    ) -> std::result::Result<mod_api::PipelineModifierRef, mod_api::RenderPipelineError> {
+    ) -> std::result::Result<mod_api::PipelineModifierRef, mod_api::RenderAssetError> {
         crate::mod_pipelines::resolve_modifier(id)
     }
 

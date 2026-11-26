@@ -122,7 +122,7 @@ event.register(
 | Policy | When a resource load cannot build it |
 | --- | --- |
 | Required (`RenderPipeline::new`) | The load fails with a message naming each required pipeline and why. Startup cannot finish with a broken required pipeline. A failed resource reload keeps the previous resources, so handles from before it still draw. |
-| Optional (`.optional()`) | The log has one line naming the pipeline and why. It resolves to `RenderPipelineError::Invalid`, and every other pipeline builds and draws. |
+| Optional (`.optional()`) | The log has one line naming the pipeline and why. It resolves to `RenderAssetError::Invalid`, and every other pipeline builds and draws. |
 
 Client resource pack recovery only runs if an optional pack was selected. It clears and saves the
 failing selection before reloading the required packs and mod content. If recovery fails, the
@@ -175,9 +175,9 @@ from before the reload answers `Stale`.
 
 | Error | When |
 | --- | --- |
-| `RenderPipelineError::Unknown` | No mod registered that id. |
-| `RenderPipelineError::Invalid` | The pipeline is optional and its shader file is missing, was refused or was rejected by the GPU. The log has a line `render pipeline <id> from mod <owner> refused: <file>: <reason>` or `render pipeline <id> from mod <owner> refused by the GPU: <reason>`. |
-| `RenderPipelineError::Stale` | The handle is from before a resource reload. |
+| `RenderAssetError::Unknown` | No mod registered that id. |
+| `RenderAssetError::Invalid` | The pipeline is optional and its shader file is missing, was refused or was rejected by the GPU. The log has a line `render pipeline <id> from mod <owner> refused: <file>: <reason>` or `render pipeline <id> from mod <owner> refused by the GPU: <reason>`. |
+| `RenderAssetError::Stale` | The handle is from before a resource reload. |
 
 `pipeline_quads` returns `PipelineDrawError::Pipeline(...)` when the handle is invalid or stale,
 drawing nothing for that call. Any quad with a non-finite corner, camera-relative `f32` overflow,
@@ -594,7 +594,7 @@ At resource load the engine translates three OIT variants (`OIT_ALPHA_ONLY` + `O
 for `RenderLevelStage::OitTranslucent(stage)` via `PrepareRenderBuffersContext::pipeline_quads`
 and draw the returned `PreparedWorldDraw` in `render_level_stage`. Submitting an `Opaque` pipeline
 or one without `.order_independent()` to `OitTranslucent` returns
-`PipelineDrawError::Pipeline(RenderPipelineError::Invalid)` and logs once per mod and pipeline.
+`PipelineDrawError::Pipeline(RenderAssetError::Invalid)` and logs once per mod and pipeline.
 `cargo sunrise-mod check` validates all three OIT variants using prepared resources or Sunrise's
 interface-only `oit.glsl` stub.
 

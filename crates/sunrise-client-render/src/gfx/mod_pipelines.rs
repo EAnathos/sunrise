@@ -4807,8 +4807,8 @@ void main() {
         ));
         assert!(renderer.pipeline(&device, &broken, None).is_err());
         assert!(set.invalidate(0));
-        assert_eq!(set.resolve(&id), Err(mod_api::RenderPipelineError::Invalid));
-        assert_eq!(set.slot(handle), Err(mod_api::RenderPipelineError::Invalid));
+        assert_eq!(set.resolve(&id), Err(mod_api::RenderAssetError::Invalid));
+        assert_eq!(set.slot(handle), Err(mod_api::RenderAssetError::Invalid));
     }
 
     #[test]
@@ -4830,7 +4830,7 @@ void main() {
             .unwrap();
         assert_eq!(renderer.generation, 41);
         assert!(renderer.pipelines[0].is_none());
-        assert_eq!(set.slot(handle), Err(mod_api::RenderPipelineError::Invalid));
+        assert_eq!(set.slot(handle), Err(mod_api::RenderAssetError::Invalid));
         assert!(!set.invalidate(0));
         renderer
             .build_with(&set, |_, _| panic!("already compiled"))
@@ -4854,7 +4854,7 @@ void main() {
         refusing
             .build_with(&set, |_, _| Err("injected refusal".into()))
             .unwrap();
-        assert_eq!(set.slot(handle), Err(mod_api::RenderPipelineError::Invalid));
+        assert_eq!(set.slot(handle), Err(mod_api::RenderAssetError::Invalid));
         let mut recovered = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
         recovered.build(&device, &set, None).unwrap();
         assert!(recovered.pipelines[0].is_some());
@@ -5273,7 +5273,7 @@ void main() {
             .unwrap();
         assert_eq!(
             set.resolve(&id(2)),
-            Err(mod_api::RenderPipelineError::Invalid),
+            Err(mod_api::RenderAssetError::Invalid),
             "a sprite the atlas lacks"
         );
         assert!(primitives.pipelines.pipelines[0].as_ref().unwrap().textured);

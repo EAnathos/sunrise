@@ -592,10 +592,10 @@
       "canonical_path": "crate::client::world_draw::RenderLevelStage"
     },
     {
-      "name": "RenderPipelineError",
-      "path": "crate::client::render_pipeline::RenderPipelineError",
+      "name": "RenderAssetError",
+      "path": "crate::client::render_pipeline::RenderAssetError",
       "hash": "4239660a490c9e70",
-      "canonical_path": "crate::client::render_pipeline::RenderPipelineError"
+      "canonical_path": "crate::client::render_pipeline::RenderAssetError"
     },
     {
       "name": "RenderShape",

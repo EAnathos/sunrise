@@ -601,7 +601,7 @@ impl Game<'_> {
             .mod_pipelines
             .bind_group_layout(slot)
             .ok_or(PipelineDrawError::Pipeline(
-                mod_api::RenderPipelineError::Invalid,
+                mod_api::RenderAssetError::Invalid,
             ))?;
         let writes_depth = self.pack.render.mod_pipelines.writes_depth(slot);
         self.resolve_bindings_against(
@@ -1136,7 +1136,7 @@ impl Game<'_> {
             .slot(pipeline)
             .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
-            PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
+            PipelineDrawError::Pipeline(mod_api::RenderAssetError::Invalid),
         )?;
         let base_topology = self
             .pack
@@ -1179,7 +1179,7 @@ impl Game<'_> {
         draw: &mod_api::IndirectDraw<'_>,
     ) -> Result<sunrise_client::gfx::mod_pipelines::IndirectSource, PipelineDrawError> {
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
-            PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
+            PipelineDrawError::Pipeline(mod_api::RenderAssetError::Invalid),
         )?;
         let gpu = self
             .mod_gpu()
@@ -1244,7 +1244,7 @@ impl Game<'_> {
             .slot(pipeline)
             .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
-            PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
+            PipelineDrawError::Pipeline(mod_api::RenderAssetError::Invalid),
         )?;
         let base_topology = self
             .pack
@@ -1450,7 +1450,7 @@ impl Game<'_> {
             .slot(pipeline)
             .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
-            PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
+            PipelineDrawError::Pipeline(mod_api::RenderAssetError::Invalid),
         )?;
         let topology = self
             .pack
@@ -1578,7 +1578,7 @@ impl Game<'_> {
             .slot(pipeline)
             .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self.pack.render.mod_pipelines.vertex_bindings(slot).ok_or(
-            PipelineDrawError::Pipeline(mod_api::RenderPipelineError::Invalid),
+            PipelineDrawError::Pipeline(mod_api::RenderAssetError::Invalid),
         )?;
         let topology = self
             .pack
