@@ -1652,31 +1652,38 @@ mod attribute_boundary_tests {
 }
 
 #[cfg(test)]
+pub(super) struct Note;
+
+#[cfg(test)]
+impl mod_api::Component for Note {
+    type Value = i32;
+
+    fn id(&self) -> &str {
+        "test:note"
+    }
+
+    fn decode(&self, value: &Tag) -> Option<i32> {
+        match value {
+            Tag::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: i32) -> Tag {
+        Tag::Int(value)
+    }
+}
+
+#[cfg(test)]
 mod enchantment_boundary_tests {
-    use super::EngineStack as ItemStack;
+    use super::{EngineStack as ItemStack, Note};
     use crate::enchantment_levels::get_enchantment_level;
-    use mod_api::{Component, GetEnchantmentLevelEvent, Hooks, Identifier, ModEntry, Tag};
+    use mod_api::{GetEnchantmentLevelEvent, Hooks, Identifier, ModEntry, Tag};
     use mod_platform::testing::with_mods;
     use std::borrow::Cow;
     use std::sync::Arc;
     fn id(text: &str) -> Identifier {
         Identifier::parse(text).unwrap()
-    }
-    struct Note;
-    impl Component for Note {
-        type Value = i32;
-        fn id(&self) -> &str {
-            "test:note"
-        }
-        fn decode(&self, value: &Tag) -> Option<i32> {
-            match value {
-                Tag::Int(value) => Some(*value),
-                _ => None,
-            }
-        }
-        fn encode(&self, value: i32) -> Tag {
-            Tag::Int(value)
-        }
     }
 
     /// An iron sword fights as if it had Looting II and no Sharpness.

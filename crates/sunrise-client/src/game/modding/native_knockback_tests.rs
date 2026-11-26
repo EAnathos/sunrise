@@ -1,5 +1,6 @@
 //! `living_knockback` heard by a trait mod through the game's own bridge: who the hook names
 //! as the attacker, what the attacker holds, what a mod may cancel, and thorns' wearer.
+use super::api_values::Note;
 use super::entity::damage_level_of;
 use super::native_entity_refs::tests::with_game;
 use mod_api::{
@@ -14,27 +15,6 @@ use sunrise_core::{geometry::Vec3, random::RandomSource};
 
 /// What a knockback heard: the attacker and the stacks it holds (by item id).
 type Held = (i32, Option<String>, Option<String>);
-
-struct Note;
-
-impl Component for Note {
-    type Value = i32;
-
-    fn id(&self) -> &str {
-        "test:note"
-    }
-
-    fn decode(&self, value: &Tag) -> Option<i32> {
-        match value {
-            Tag::Int(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn encode(&self, value: i32) -> Tag {
-        Tag::Int(value)
-    }
-}
 
 #[derive(Default)]
 pub(in crate::game) struct Heard {
