@@ -3,6 +3,7 @@
 //! These use the mob in hand or the disjoint live loan; a snapshot does not
 //! carry these fields and must not be mistaken for a live entity.
 use super::super::{
+    native_entity_data::api_mob_category,
     native_entity_moves::facing,
     native_entity_sounds::hostile_species,
     native_entity_state::{POSES, max_air},
@@ -81,16 +82,7 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_entity_classification(&self, entity: EntityRef) -> Option<MobCategory> {
-        Some(match self.entity_mob(entity)?.category() {
-            "monster" => MobCategory::Monster,
-            "creature" => MobCategory::Creature,
-            "ambient" => MobCategory::Ambient,
-            "axolotls" => MobCategory::Axolotls,
-            "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-            "water_creature" => MobCategory::WaterCreature,
-            "water_ambient" => MobCategory::WaterAmbient,
-            _ => MobCategory::Misc,
-        })
+        Some(api_mob_category(self.entity_mob(entity)?.category()))
     }
 
     pub(super) fn r_entity_permanently_invulnerable(&self, entity: EntityRef) -> Option<bool> {

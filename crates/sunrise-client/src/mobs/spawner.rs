@@ -290,10 +290,8 @@ impl SpawnerTypeFacts {
                 .ok_or_else(|| format!("{}: missing entity type row", entry()))?;
             let row: ExportedType =
                 serde_json::from_str(row.get()).map_err(|error| format!("{}: {error}", entry()))?;
-            let category = Category::ALL
-                .into_iter()
-                .find(|category| category.name() == row.category)
-                .ok_or_else(|| format!("{}: unknown category {}", entry(), row.category))?;
+            let category = Category::from_name(&row.category)
+                .map_err(|error| format!("{}: {error}", entry()))?;
             let base = row.template.as_deref().unwrap_or(id);
             let def = base
                 .strip_prefix("minecraft:")
@@ -319,6 +317,11 @@ impl SpawnerTypeFacts {
             );
         }
         Ok(facts)
+    }
+
+    /// `EntityType.getCategory`, including registered types without a `MobType`.
+    pub fn category(self) -> Category {
+        self.category
     }
 
     pub(super) fn placement_type(self, id: &str) -> SpawnEntityType<'_> {

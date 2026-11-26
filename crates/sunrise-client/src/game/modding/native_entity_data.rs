@@ -5,8 +5,10 @@
 //! stale handle or on a client, which the server sends no saved data or tags;
 //! only the name reads there.
 use super::{Game, commands::Target};
-use mod_api::{EntityRef, EntityTags, MobCategory};
-use sunrise_client::{entity_nbt::flag, scoreboard::json_to_tag, text::Text};
+use mod_api::{EntityRef, EntityTags, EntityTypeKey, MobCategory};
+use sunrise_client::{
+    entity_nbt::flag, mobs::spawn_selection::Category, scoreboard::json_to_tag, text::Text,
+};
 use sunrise_core::nbt::{Compound, Tag};
 
 /// The most tags an entity holds (`Entity.addTag`).
@@ -262,28 +264,16 @@ impl Game<'_> {
         self.put_saved(id, "CustomNameVisible", flag);
         true
     }
-    /// The category of the entity's type (`EntityType.getCategory`): a mob's
-    /// from its type, `Monster` for the dragon, `Misc` for every other kind.
+    /// The category of the entity's type (`EntityType.getCategory`).
     pub(super) fn entity_classification(&self, entity: EntityRef) -> Option<MobCategory> {
-        Some(match self.native_entity_target(entity)? {
-            Target::Mob(id) => mob_category(self.mobs.iter().find(|m| m.id == id)?.category()),
-            Target::Dragon(_) => MobCategory::Monster,
-            _ => MobCategory::Misc,
-        })
+        let key = self.native_entity_kind_key(self.native_entity_target(entity)?)?;
+        self.entity_type_category(key)
     }
-    /// `EntityType.getCategory()` of a registered type with no entity: a mob type's declared
-    /// category (the mob table holds vanilla's and the mods' mob types), `Monster` for the
-    /// dragon, `Misc` for every other registered type.
-    pub(super) fn entity_type_category(&self, key: mod_api::EntityTypeKey) -> Option<MobCategory> {
+    /// `EntityType.getCategory()` of any type in the completed registry.
+    pub(super) fn entity_type_category(&self, key: EntityTypeKey) -> Option<MobCategory> {
         let name = mod_api::__private::entity_type_key_id(key)?;
-        Some(match &*name {
-            "minecraft:ender_dragon" => MobCategory::Monster,
-            name => self
-                .res
-                .mob_types()
-                .get(name)
-                .map_or(MobCategory::Misc, |kind| mob_category(&kind.category)),
-        })
+        let facts = self.res.rest.get()?.spawner_types.get(name.as_str())?;
+        Some(api_mob_category(facts.category()))
     }
     /// Whether the entity is in its level: from when `entity_join_level` let
     /// it in (false while that hook runs for it and before) until it
@@ -366,17 +356,16 @@ fn named_id(t: Target) -> Option<u32> {
     }
 }
 
-/// A mob type's `MobCategory` from its table name (`monster`); an unknown name is `Misc`.
-fn mob_category(name: &str) -> MobCategory {
-    match name {
-        "monster" => MobCategory::Monster,
-        "creature" => MobCategory::Creature,
-        "ambient" => MobCategory::Ambient,
-        "axolotls" => MobCategory::Axolotls,
-        "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-        "water_creature" => MobCategory::WaterCreature,
-        "water_ambient" => MobCategory::WaterAmbient,
-        _ => MobCategory::Misc,
+pub(super) fn api_mob_category(category: Category) -> MobCategory {
+    match category {
+        Category::Monster => MobCategory::Monster,
+        Category::Creature => MobCategory::Creature,
+        Category::Ambient => MobCategory::Ambient,
+        Category::Axolotls => MobCategory::Axolotls,
+        Category::UndergroundWaterCreature => MobCategory::UndergroundWaterCreature,
+        Category::WaterCreature => MobCategory::WaterCreature,
+        Category::WaterAmbient => MobCategory::WaterAmbient,
+        Category::Misc => MobCategory::Misc,
     }
 }
 

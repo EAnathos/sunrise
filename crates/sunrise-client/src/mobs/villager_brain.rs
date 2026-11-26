@@ -17,6 +17,7 @@ use super::{
     Mob, MobEvent, MobWorld, Species, Who,
     brain::{Timed, living_near},
     path::{Path, PathNode},
+    spawn_selection::Category,
 };
 use crate::health::DamageLevel;
 use sunrise_core::{
@@ -615,7 +616,7 @@ impl Gate {
 enum LookAt {
     Species(Species),
     Player,
-    Category(&'static str),
+    Category(Category),
 }
 /// `InteractWith`'s targets.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1102,12 +1103,15 @@ fn look_full(seed: i64) -> B {
             (look_at(LookAt::Species(Species::Cat)), 8),
             (look_at(LookAt::Species(Species::Villager)), 2),
             (look_at(LookAt::Player), 2),
-            (look_at(LookAt::Category("creature")), 1),
-            (look_at(LookAt::Category("water_creature")), 1),
-            (look_at(LookAt::Category("axolotls")), 1),
-            (look_at(LookAt::Category("underground_water_creature")), 1),
-            (look_at(LookAt::Category("water_ambient")), 1),
-            (look_at(LookAt::Category("monster")), 1),
+            (look_at(LookAt::Category(Category::Creature)), 1),
+            (look_at(LookAt::Category(Category::WaterCreature)), 1),
+            (look_at(LookAt::Category(Category::Axolotls)), 1),
+            (
+                look_at(LookAt::Category(Category::UndergroundWaterCreature)),
+                1,
+            ),
+            (look_at(LookAt::Category(Category::WaterAmbient)), 1),
+            (look_at(LookAt::Category(Category::Monster)), 1),
             (B::DoNothing(timed(30, 60)), 2),
         ],
     )

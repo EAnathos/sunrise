@@ -100,11 +100,12 @@ impl Category {
             Self::Misc => "misc",
         }
     }
-    pub fn from_name(name: &str) -> Self {
+    /// Decode a `MobCategory.CODEC` name, with no default for unknown names.
+    pub fn from_name(name: &str) -> Result<Self, String> {
         Self::ALL
             .into_iter()
             .find(|c| c.name() == name)
-            .unwrap_or(Self::Misc)
+            .ok_or_else(|| format!("unknown category {name}"))
     }
     fn index(self) -> usize {
         self as usize
@@ -1519,9 +1520,7 @@ impl SpawnCluster {
                     continue;
                 };
                 self.max = sample_count(&entry, random) as i32;
-                let type_category = l
-                    .mob_type(&entry.entity)
-                    .map(|t| Category::from_name(&t.category));
+                let type_category = l.mob_type(&entry.entity).map(|t| t.category);
                 self.current = Some((entry, type_category, [x, y, z]));
             }
             let (entry, type_category, picked_at) =

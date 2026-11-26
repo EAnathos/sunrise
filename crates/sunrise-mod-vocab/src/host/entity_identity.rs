@@ -29,8 +29,8 @@ pub trait EntityIdentityBackend {
     /// (`Entity.DATA_CUSTOM_NAME_VISIBLE`) for a general row.
     fn entity_custom_name_visible(&self, entity: EntityRef) -> Option<bool>;
     /// Side: server.
-    /// The category of the entity's type (`EntityType.getCategory`): a mob's
-    /// from its type, `Monster` for the dragon, `Misc` for every other kind.
+    /// The declared category of the entity's type (`EntityType.getCategory`).
+    /// `None` for a stale handle or if the entity or its type is unavailable.
     fn entity_classification(&self, entity: EntityRef) -> Option<MobCategory>;
     /// Side: server.
     /// The players this entity is sent to (`ChunkMap.TrackedEntity.seenBy`), in the order the

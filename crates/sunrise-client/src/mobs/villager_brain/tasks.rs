@@ -956,7 +956,7 @@ impl B {
                             w.seen(id).is_some_and(|s| s.species == sp)
                         }
                         (LookAt::Category(c), Who::Mob(id)) => {
-                            w.seen(id).is_some_and(|s| s.category == c)
+                            w.seen(id).is_some_and(|s| s.kind.category == c)
                         }
                         _ => false,
                     };

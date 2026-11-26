@@ -133,10 +133,8 @@ pub trait KeysBackend {
     /// Returns `None` if the host has no backend or no name for the slot.
     fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName>;
     /// Side: both.
-    /// The category of a registered entity type with no entity spawned
-    /// (`EntityType.getCategory`): a mob type's declared category, a mod mob's included,
-    /// `Monster` for the ender dragon and `Misc` for every other type. `None` if the host has
-    /// no backend or no name for the slot.
+    /// The registered entity type's declared category (`EntityType.getCategory`), even if no
+    /// entity has spawned or the type is not a mob. `None` if the type is unavailable.
     fn entity_type_category(&self, key: EntityTypeKey) -> Option<MobCategory>;
     /// Side: both.
     /// Pins the canonical menu type id without borrowing the host.
