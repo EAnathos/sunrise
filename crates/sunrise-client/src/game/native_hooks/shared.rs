@@ -1064,6 +1064,47 @@ pub(super) struct OpenNativeScreen {
     detached: bool,
 }
 
+#[cfg(test)]
+impl OpenNativeScreen {
+    /// A shown screen of mod menu `name` for the open window `window` of `generation`, keyed to
+    /// `key`, with one slot at `(8, 18)`.
+    pub(in crate::game) fn shown_for_test(
+        name: &str,
+        window: i32,
+        generation: u64,
+        key: Pos,
+    ) -> Self {
+        Self {
+            menu: OpenNativeMenu {
+                key,
+                window,
+                generation,
+                name: name.into(),
+                title: None,
+                block: None,
+                pos: None,
+                mod_type: None,
+                data: Vec::new(),
+            },
+            slot_moves: Default::default(),
+            layout_revision: 0,
+            screen: mod_api::__private::OwnedMenuScreen::new(
+                "sub_screen_test",
+                0,
+                mod_api::MenuScreen::new(mod_api::MenuScreenLayout {
+                    slots: vec![Some(mod_api::ScreenSlot {
+                        position: [8.0, 18.0],
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }),
+            ),
+            shown: true,
+            detached: false,
+        }
+    }
+}
+
 /// The menu the screen presents: where its slots are stored, the opener,
 /// and the window's live data.
 struct OpenNativeMenu {
@@ -1598,7 +1639,13 @@ impl Game<'_> {
                 .filter(|_| menu_shown)
                 .or_else(|| shown_native.and_then(|s| s.menu.title.as_ref())),
             rect,
-            slots: self.slot_count(),
+            // A mod's screen over a kept menu shows none of the covered container screen's
+            // slots (they stay in the menu, as the covered screen's `screen_slot` answers say).
+            slots: if screen == Screen::Mod && self.mod_screen_menu().is_some() {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.clock.fraction() as f32,
             regions: self.screen_regions(screen),
