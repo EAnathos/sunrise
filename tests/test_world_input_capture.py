@@ -74,9 +74,9 @@ class WorldInputCaptureTests(unittest.TestCase):
         level = method(tick, "tick_remote_player")
         self.assertLess(level.index("self.tick_client_load()"),
                         level.index("self.tick_remote_own_player()"))
-        self.assertIn("self.tick_local_player(", method(tick, "tick_remote_own_player"))
+        self.assertIn("self.tick_local_player_inner(", method(tick, "tick_remote_own_player"))
         # The extracted local-player pass owns the movement input now.
-        self.assertIn("let stick = self.pad_move()", method(tick, "tick_local_player"))
+        self.assertIn("let stick = self.pad_move()", method(tick, "tick_local_player_inner"))
 
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_capture_lifecycle(self):

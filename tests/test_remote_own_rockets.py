@@ -88,6 +88,13 @@ struct Particles { added: Vec<([f64; 3], [f64; 3])> }
 impl Particles {
     fn add(&mut self, _: &ParticleOptions, at: [f64; 3], v: [f64; 3]) { self.added.push((at, v)); }
 }
+// The game's own side-of-the-level bundle is not the subject of this physics fixture.
+struct Side;
+struct Motion;
+macro_rules! game_side { ($s:expr) => {{ let _ = &$s; Side }}; }
+// The tick hooks are unsubscribed here: each round is untold, so no entity hears a Pre or Post.
+struct TickRound;
+impl TickRound { fn told_listening(&self) -> bool { false } }
 struct Clock { runs: bool }
 impl Clock {
     fn runs_normally(&self) -> bool { self.runs }
@@ -96,7 +103,11 @@ impl Clock {
 struct Settings { main_hand_left: bool }
 struct Player { position: Vec3, velocity: Vec3, fall_flying: bool }
 #[derive(Default)]
-struct Rocket { id: u32, attached_to: Option<u32>, position: Vec3, velocity: Vec3 }
+struct Rocket { id: u32, attached_to: Option<u32>, position: Vec3, previous: Vec3, velocity: Vec3 }
+impl Rocket {
+    // `FireworkRocketEntity.tick`'s setOldPosAndRot; an attached rocket has no free flight.
+    fn remote_step(&mut self, _: Motion) { self.previous = self.position; }
+}
 struct Game {
     remote: Option<Remote>, clock: Clock, player: Option<Player>, settings: Settings,
     hotbar: Option<ItemStack>, offhand: Option<ItemStack>, selected: usize,
@@ -106,6 +117,10 @@ impl Game {
 fn stack_in(&self, slot: usize) -> Option<&ItemStack> { self.hotbar.as_ref().filter(|_| slot == 3) }
 // The pick-section index is not the subject of this physics fixture.
 fn pick_section_move(&mut self, _: u32, _: [f64; 3]) {}
+fn body_motion(&self, _: &Side) -> Motion { Motion }
+fn native_tick_round(&mut self) -> TickRound { TickRound }
+fn client_tick_pre_one(&mut self, _: &mut TickRound, _: u32, _: &str) -> bool { panic!("untold round") }
+fn native_tick_post_one(&mut self, _: &TickRound, _: u32, _: &str) { panic!("untold round") }
 METHODS
 }
 fn rocket() -> Option<ItemStack> { Some(ItemStack { item: "minecraft:firework_rocket".into() }) }
@@ -122,7 +137,7 @@ fn game(runs: bool) -> Game {
         settings: Settings { main_hand_left: false },
         hotbar: rocket(), offhand: None, selected: 3,
         rockets: vec![
-            Rocket { attached_to: Some(7), ..Rocket::default() },
+            Rocket { attached_to: Some(7), position: Vec3::new(9.0, 9.0, 9.0), ..Rocket::default() },
             Rocket { attached_to: Some(8), position: Vec3::new(1.0, 2.0, 3.0), ..Rocket::default() },
             Rocket { attached_to: None, position: Vec3::new(4.0, 5.0, 6.0), ..Rocket::default() },
         ],
@@ -153,6 +168,8 @@ fn main() {
     let right = [10.0 - 0.0868, 70.0, 20.0 - 0.4924];
     assert!(near(at(g.rockets[0].position), right), "{:?}", g.rockets[0].position);
     assert!(near(at(g.rockets[0].velocity), boosted));
+    // Its step ran first: the old position is the one it had before following the player.
+    assert_eq!(g.rockets[0].previous, Vec3::new(9.0, 9.0, 9.0));
     // One firework spark at the rocket, drifting against the boosted motion
     // with a gaussian spread of 0.05 across it.
     let sparks = &g.particles.added;
