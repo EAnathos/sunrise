@@ -252,7 +252,7 @@ pub struct Appearance {
 
 impl Appearance {
     /// New.
-    pub const fn new(state: BlockState, faces: u8) -> Self {
+    pub fn new(state: BlockState, faces: u8) -> Self {
         Self { state, faces }
     }
 }
