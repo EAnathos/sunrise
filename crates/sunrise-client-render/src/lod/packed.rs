@@ -324,28 +324,27 @@ mod tests {
         }
     }
 
-    /// The widest and the most distant rectangle a record claims to hold comes
-    /// back exactly, so the bit fields are wide enough for what they say.
+    /// A maximum-size face at the edges of the accepted coordinate range
+    /// packs and comes back bit for bit.
     #[test]
     fn the_extremes_a_record_claims_come_back() {
-        let want = Face {
-            du: MAX_EXTENT as u32,
-            dv: MAX_EXTENT as u32,
-            plane: i32::from(i16::MAX),
-            u0: -8_000_000,
-            v0: 8_000_000,
+        let max_coordinate = i32::from(i16::MAX) * 16;
+        let extent = 2047;
+        let quad = Face {
+            du: extent,
+            dv: extent,
+            plane: max_coordinate,
+            u0: i32::from(i16::MIN) * 16,
+            v0: max_coordinate - extent as i32,
             layer: u16::MAX,
             light: u16::MAX,
             color: u32::MAX,
             ..face()
-        };
-        let got = Face::from_words(want.words()).expect("a record names a face");
-        assert_eq!((got.du, got.dv), (want.du, want.dv));
-        assert_eq!((got.plane, got.u0, got.v0), (want.plane, want.u0, want.v0));
-        assert_eq!(
-            (got.layer, got.light, got.color),
-            (want.layer, want.light, want.color)
-        );
+        }
+        .vertices();
+        let words = pack(&quad).expect("the boundary quad packs");
+        let back = corners(words).expect("a record names a face");
+        assert_eq!(words_of(back), words_of(quad));
     }
 
     /// Any quad the mesher could have emitted packs, and unpacks to the very
