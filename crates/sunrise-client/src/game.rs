@@ -4357,6 +4357,10 @@ struct Game<'a> {
     /// The open mod screen came from the Mods screen's Config (`IConfigScreenFactory`'s
     /// `parent`): closing it returns to Options > Mods.
     native_mod_screen_parent: bool,
+    /// The server menu (its window id and `ClientMenu` generation) the open mod screen was
+    /// opened over with `mod_screen_open_over_menu`: the menu stays open under it, and closing
+    /// it returns to that menu's container screen (`Minecraft.setScreen(parent)`).
+    native_mod_screen_menu: Option<(i32, u64)>,
     /// Meshed sections waiting for an upload budget (Sunrise settings).
     pending_uploads: Vec<sunrise_client::streaming::MeshUpload>,
     /// Empty between updates. Reuses storage for merging two sorted runs.
@@ -15038,6 +15042,7 @@ impl<'a> Game<'a> {
             native_net: Default::default(),
             native_mod_screen: None,
             native_mod_screen_parent: false,
+            native_mod_screen_menu: None,
             sky_darken_memo: Default::default(),
             vehicle_mobs: Default::default(),
             persist: Default::default(),
