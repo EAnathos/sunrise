@@ -138,6 +138,27 @@ with `LevelRef::connection_group(host, pos)`):
   aborting restores the previous group quietly, and committing publishes the final block and group per position
   (including a clear caused by an intermediate replacement).
 
+## Presenting another block's look to neighbours
+
+A copycat or facade block draws its material, and its neighbours' connected textures should treat it as that
+material. Publish an appearance from the server with
+`LevelRef::set_appearance(host, pos, Some(Appearance { state, faces }))` (`None` clears it; read on either side with
+`LevelRef::appearance(host, pos)`). `faces` has one bit per `Direction` ordinal (down 0, up 1, north 2, south 3,
+west 4, east 5): the sides the block is presented toward.
+
+- **What reads it.** A connected-texture rule that looks at the block as a neighbour reads `state` in place of the
+  block's own state when a side of the block that faces the drawn block is in `faces` (a diagonal neighbour has two
+  such sides). That is NeoForge's `BlockState.getAppearance`, with its directional part as data; no mod code runs
+  while meshing.
+- **Connected textures only.** Culling, light, collision, selection and the block's own model never read it.
+- **Same cell as the group.** An appearance follows the connection group's rules exactly: derived visual state,
+  never saved, synced with the cell, cleared when the block is replaced by another, part of Host transactions, and
+  counted in the same per-client cell limit. A change remeshes the cell's section and its borders; a block with
+  none costs nothing.
+- **Known residual.** Create's copycat steps present only to another step, and between two panels or steps it also
+  compares the neighbour's offset along the facing axis. One face mask cannot say either, so those cases stay a
+  residual of this form.
+
 ## What it joins, and what it does not
 
 - Only faces that are drawn are looked at: a face vanilla culls has no connection to work out.
@@ -148,8 +169,8 @@ with `LevelRef::connection_group(host, pos)`):
   marks the section below for remeshing if that section exists.
 - A rule that also names a block the pack formats (OptiFine's connected textures) name is ordered with them:
   by weight, then by path. Tile rules (a rule with `sprites`) come before block rules.
-- There is no hook that decides a connection with code, and a block cannot present another block's look to its
-  neighbours (a facade). Blocks that must look like what they cover are outside this form.
+- There is no hook that decides a connection with code. A block presents another block's look to its
+  neighbours' connected textures only through a published appearance (above), never to culling or light.
 
 The rules, the table and the neighbour geometry live in `sunrise-connected`; OptiFine's `.properties` files are
 turned into the same rules by `sunrise-optifine`, so the two formats render through one path.

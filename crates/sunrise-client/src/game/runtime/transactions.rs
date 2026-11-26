@@ -43,6 +43,7 @@ use mod_api::{
 use std::collections::{BTreeMap, HashMap};
 use sunrise_client::{
     block_entities::BlockEntityIdentity,
+    chunk::{CellEdit, ConnectionCell},
     effects::EffectInstance,
     fast_hash::FxHashSet,
     items::ItemStack,
@@ -467,9 +468,10 @@ pub(super) struct Level {
     blocks: HashMap<Pos, KeptBlock>,
     /// The writes of a chosen placement before its veto are visible in this savepoint.
     capture_placement: bool,
-    /// Each cell's original connection group before this transaction first changed it, used for
-    /// silent rollback on abort and pre-replay restoration on root commit.
-    connection_groups: HashMap<Pos, Option<u64>>,
+    /// Each position's original connection cell (group and appearance) before this transaction
+    /// first changed it, used for silent rollback on abort and pre-replay restoration on root
+    /// commit.
+    connection_groups: HashMap<Pos, ConnectionCell>,
     /// Level.random in this frame's own dimension before its first draw.
     level_random: Option<LegacyRandom>,
     /// Other levels drawn from at this depth. Only those draws allocate a map entry.
@@ -807,9 +809,10 @@ pub(super) enum After {
         Vec<[i32; 3]>,
         StrictBlockSteps,
     ),
-    /// An explicit `LevelRef::set_connection_group` write, replayed in order with block writes at
-    /// the root commit so cross-position cascades (e.g. popping a supported block) clear it.
-    ConnectionGroup(Pos, Option<u64>),
+    /// An explicit `LevelRef::set_connection_group` or `set_appearance` write, replayed in order
+    /// with block writes at the root commit so cross-position cascades (e.g. popping a supported
+    /// block) clear it.
+    ConnectionCell(Pos, CellEdit),
     /// A validated level write host effect; never published on abort.
     LevelWrite(Box<super::journal_level_write::PendingWrite>),
     /// `Block.setPlacedBy` effects after its writes have been accepted.
@@ -892,7 +895,7 @@ impl After {
             self,
             Self::Block(_)
                 | Self::BulkBlocks(..)
-                | Self::ConnectionGroup(..)
+                | Self::ConnectionCell(..)
                 | Self::DispenseEvent(..)
                 | Self::Changed(_)
                 | Self::ChangedWithoutHook(_)
@@ -982,8 +985,8 @@ impl Level {
             });
     }
 
-    pub(super) fn keep_connection_group(&mut self, pos: Pos, group: Option<u64>) {
-        self.connection_groups.entry(pos).or_insert(group);
+    pub(super) fn keep_connection_cell(&mut self, pos: Pos, cell: ConnectionCell) {
+        self.connection_groups.entry(pos).or_insert(cell);
     }
 
     fn merge_level_writes(&mut self, child: &mut Self) {
@@ -991,8 +994,8 @@ impl Level {
         for (pos, biome) in std::mem::take(&mut child.biomes) {
             self.biomes.entry(pos).or_insert(biome);
         }
-        for (pos, group) in std::mem::take(&mut child.connection_groups) {
-            self.keep_connection_group(pos, group);
+        for (pos, cell) in std::mem::take(&mut child.connection_groups) {
+            self.keep_connection_cell(pos, cell);
         }
         // Slots before whole entities: a slot the outer transaction already kept the
         // whole entity of is older there, but one kept whole only by this child is not,
@@ -2322,29 +2325,25 @@ impl<'g> Game<'g> {
             }
         }
     }
-    /// Set or clear a connection group at `pos`. Inside an open Host transaction, writes
-    /// storage quietly, records the prior group so abort restores it silently, and defers
+    /// Set or clear a connection group or appearance at `pos`. Inside an open Host transaction,
+    /// writes storage quietly, records the prior cell so abort restores it silently, and defers
     /// remesh + client sync to root commit. Returns `false` if unloaded, out of height, or
     /// unchanged.
-    pub(super) fn journal_set_connection_group(
-        &mut self,
-        pos: [i32; 3],
-        group: Option<u64>,
-    ) -> bool {
+    pub(super) fn journal_edit_connection_cell(&mut self, pos: [i32; 3], edit: CellEdit) -> bool {
         let dim = self.dim;
         let Some(level) = entities::open_in(&mut self.transactions, dim) else {
             return self
                 .world
-                .set_connection_group(pos[0], pos[1], pos[2], group, true);
+                .edit_connection_cell(pos[0], pos[1], pos[2], edit, true);
         };
         let key = (pos[0], pos[1], pos[2]);
-        let old = self.world.connection_group(pos[0], pos[1], pos[2]);
+        let old = self.world.connection_cell(pos[0], pos[1], pos[2]);
         let changed = self
             .world
-            .set_connection_group_stored(pos[0], pos[1], pos[2], group);
+            .edit_connection_cell_stored(pos[0], pos[1], pos[2], edit);
         if changed {
-            level.keep_connection_group(key, old);
-            level.after.push(After::ConnectionGroup(key, group));
+            level.keep_connection_cell(key, old);
+            level.after.push(After::ConnectionCell(key, edit));
         }
         changed
     }
@@ -2376,12 +2375,15 @@ impl<'g> Game<'g> {
         // connection groups clears any tentative group at `pos`, while compatible state changes
         // preserve it.
         let old_group = clears_group
-            .then(|| self.world.connection_group(pos[0], pos[1], pos[2]))
-            .flatten();
+            .then(|| self.world.connection_cell(pos[0], pos[1], pos[2]))
+            .filter(|cell| !cell.is_empty());
         if old_group.is_some() {
-            let _ = self
-                .world
-                .set_connection_group_stored(pos[0], pos[1], pos[2], None);
+            let _ = self.world.set_connection_cell_stored(
+                pos[0],
+                pos[1],
+                pos[2],
+                ConnectionCell::default(),
+            );
         }
         let block = level.blocks.entry(key).or_insert(KeptBlock {
             state: old,
@@ -2399,8 +2401,8 @@ impl<'g> Game<'g> {
         replay.flags = merge_block_update_flags(replay.flags, flags);
         replay.level_host = level_host;
         replay.clear_connection_group |= clears_group;
-        if old_group.is_some() {
-            level.keep_connection_group(key, old_group);
+        if let Some(cell) = old_group {
+            level.keep_connection_cell(key, cell);
         }
         level.after.push(After::Block(BlockStep {
             pos: key,
@@ -2839,7 +2841,7 @@ impl<'g> Game<'g> {
                 }
             },
             // Only reached through a root commit, which replays blocks and connection groups in order.
-            After::Block(_) | After::BulkBlocks(..) | After::ConnectionGroup(..) => {}
+            After::Block(_) | After::BulkBlocks(..) | After::ConnectionCell(..) => {}
             After::Drop(pos, stack) => {
                 self.spawn_item(stack, pos.map(|p| f64::from(p) + 0.5), [0.0; 3], 10);
             }
@@ -3058,7 +3060,7 @@ impl<'g> Game<'g> {
         // publication entry survives only if the final group differs from that baseline.
         let mut clean_groups = Vec::new();
         for (pos @ (x, y, z), was) in level.connection_groups {
-            self.world.set_connection_group_stored(x, y, z, was);
+            self.world.set_connection_cell_stored(x, y, z, was);
             if self
                 .world
                 .connection_group_log
@@ -3154,8 +3156,8 @@ impl<'g> Game<'g> {
                 After::ChangedWithoutHook(pos) if !told_silent.insert(pos) => {}
                 After::ChangedHolder { holder, silent }
                     if !told_holders.insert((holder, silent)) => {}
-                After::ConnectionGroup(pos @ (x, y, z), group) => {
-                    self.world.set_connection_group(x, y, z, group, true);
+                After::ConnectionCell(pos @ (x, y, z), edit) => {
+                    self.world.edit_connection_cell(x, y, z, edit, true);
                     explicit_group_since_block.insert(pos);
                 }
                 After::Block(step) if ordered.contains_key(&step.pos) => {
@@ -3274,7 +3276,7 @@ impl<'g> Game<'g> {
             }
         }
         for (pos @ (x, y, z), was) in clean_groups {
-            if self.world.connection_group(x, y, z) == was
+            if self.world.connection_cell(x, y, z) == was
                 && let Some(log) = self.world.connection_group_log.as_mut()
             {
                 log.remove(&pos);
@@ -3515,8 +3517,8 @@ impl<'g> Game<'g> {
         for (pos, block) in level.blocks {
             self.world.set_stored(pos.0, pos.1, pos.2, block.state);
         }
-        for ((x, y, z), group) in level.connection_groups {
-            self.world.set_connection_group_stored(x, y, z, group);
+        for ((x, y, z), cell) in level.connection_groups {
+            self.world.set_connection_cell_stored(x, y, z, cell);
         }
         if let Some(random) = level.level_random {
             *self.world.random = random;

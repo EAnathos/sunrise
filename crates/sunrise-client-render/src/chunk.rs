@@ -696,6 +696,56 @@ impl StoredLight {
     }
 }
 
+/// A published appearance (`LevelRef::set_appearance`): the block state a connected texture
+/// reads in place of the cell's own, and the sides (one `Direction` ordinal bit each) it is
+/// presented toward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellAppearance {
+    pub state: u32,
+    pub faces: u8,
+}
+
+/// What a mod published at one position for connected textures: a group, an appearance, or
+/// both. The empty cell is never stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionCell {
+    pub group: Option<u64>,
+    pub appearance: Option<CellAppearance>,
+}
+
+impl ConnectionCell {
+    /// A cell holding only `group`.
+    pub const fn of_group(group: Option<u64>) -> Self {
+        Self {
+            group,
+            appearance: None,
+        }
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.group.is_none() && self.appearance.is_none()
+    }
+}
+
+/// One change of a [`ConnectionCell`]: its group or its appearance (the other kept), or all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellEdit {
+    Group(Option<u64>),
+    Appearance(Option<CellAppearance>),
+    Cell(ConnectionCell),
+}
+
+impl CellEdit {
+    pub fn apply(self, mut cell: ConnectionCell) -> ConnectionCell {
+        match self {
+            Self::Group(group) => cell.group = group,
+            Self::Appearance(appearance) => cell.appearance = appearance,
+            Self::Cell(cell) => return cell,
+        }
+        cell
+    }
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
@@ -761,11 +811,12 @@ pub struct Chunk {
     /// The chunk came in holding a `dynamic_light` state and its cells are not asked yet: no light
     /// job reads it until they are (`streaming::light_region_ready`).
     pub dynamic_pending: bool,
-    /// Mod-published per-position connection groups (`LevelRef::set_connection_group`), by
-    /// [`Self::dynamic_cell`]. Read by the mesher when evaluating rules with `connect_group`;
-    /// synced to Sunrise clients over `sunrise:connection_groups`; dropped with the chunk and
-    /// never saved to disk.
-    pub connection_groups: crate::fast_hash::FxHashMap<u32, u64>,
+    /// Mod-published per-position connection cells (`LevelRef::set_connection_group` and
+    /// `set_appearance`), by [`Self::dynamic_cell`]. An entry holds at least one of the two, so
+    /// the map's length is the cell count the per-client limit charges. Read by the mesher when
+    /// evaluating connected-texture rules; synced to Sunrise clients over
+    /// `sunrise:connection_groups`; dropped with the chunk and never saved to disk.
+    pub connection_groups: crate::fast_hash::FxHashMap<u32, ConnectionCell>,
     /// The standalone models a client mod draws as part of a cell's block
     /// (`ClientRenderClientHost::set_block_extra_models`), by [`Self::dynamic_cell`]: the mesher
     /// draws them after the block's own models. A change of the cell's state drops its list;
@@ -827,17 +878,24 @@ impl Chunk {
         let local_y = (idx >> 8) & 15;
         (local_x, self.min_y + s * 16 + local_y, local_z)
     }
+    /// Read the mod-published connection cell at chunk-local `(x, z)` and world `y`; the empty
+    /// cell when none is published or `y` is outside the column.
+    #[inline]
+    pub fn connection_cell(&self, x: i32, y: i32, z: i32) -> ConnectionCell {
+        if self.connection_groups.is_empty() {
+            return ConnectionCell::default();
+        }
+        self.dynamic_cell(x, y, z)
+            .and_then(|cell| self.connection_groups.get(&cell).copied())
+            .unwrap_or_default()
+    }
     /// Read the mod-published connection group at chunk-local `(x, z)` and world `y`.
     #[inline]
     pub fn connection_group(&self, x: i32, y: i32, z: i32) -> Option<u64> {
-        if self.connection_groups.is_empty() {
-            return None;
-        }
-        let cell = self.dynamic_cell(x, y, z)?;
-        self.connection_groups.get(&cell).copied()
+        self.connection_cell(x, y, z).group
     }
-    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`.
-    /// Returns `None` if `y` is outside the column, else `Some(changed)`.
+    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`, keeping the
+    /// cell's appearance. Returns `None` if `y` is outside the column, else `Some(changed)`.
     pub fn set_connection_group(
         &mut self,
         x: i32,
@@ -846,12 +904,30 @@ impl Chunk {
         group: Option<u64>,
     ) -> Option<bool> {
         let cell = self.dynamic_cell(x, y, z)?;
-        Some(self.write_group(cell, group))
+        let mut next = self
+            .connection_groups
+            .get(&cell)
+            .copied()
+            .unwrap_or_default();
+        next.group = group;
+        Some(self.write_group(cell, next))
+    }
+    /// Set or clear the whole connection cell at chunk-local `(x, z)` and world `y`. Returns
+    /// `None` if `y` is outside the column, else `Some(changed)`.
+    pub fn set_connection_cell(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        value: ConnectionCell,
+    ) -> Option<bool> {
+        let cell = self.dynamic_cell(x, y, z)?;
+        Some(self.write_group(cell, value))
     }
 
-    pub(crate) fn write_group(&mut self, cell: u32, group: Option<u64>) -> bool {
-        if let Some(group) = group {
-            self.connection_groups.insert(cell, group) != Some(group)
+    pub(crate) fn write_group(&mut self, cell: u32, value: ConnectionCell) -> bool {
+        if !value.is_empty() {
+            self.connection_groups.insert(cell, value) != Some(value)
         } else if self.connection_groups.remove(&cell).is_some() {
             if self.connection_groups.is_empty() {
                 self.connection_groups = Default::default();

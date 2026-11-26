@@ -2,7 +2,7 @@
 //! (docs/modding/src/how-to/native-mods.md, "Entity and level handles", #7387). Server reads
 //! reach any loaded level; both-side reads also reach the client's current level.
 //! A handle of an earlier open or an unloaded block reads `None` (or `false`).
-use super::Game;
+use super::{Game, api_values::TryIntoApi};
 use core::ops::ControlFlow;
 use mod_api::world::mod_chunk_tickets::ModTicket;
 use mod_api::{
@@ -840,6 +840,31 @@ impl Game<'_> {
             }
         })?;
         Ok(world.connection_group(pos[0], pos[1], pos[2]))
+    }
+
+    /// Read the mod-published appearance at `pos` (the connection group's cell), or `Ok(None)`
+    /// when unset, unloaded, or out of height. A state the API cannot name reads as unset.
+    pub(super) fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<mod_api::Appearance>, mod_api::LevelReadError> {
+        let world = self.native_level_view_world(level).ok_or_else(|| {
+            if self.level_handle_current(level) {
+                mod_api::LevelReadError::Unavailable
+            } else {
+                mod_api::LevelReadError::Stale
+            }
+        })?;
+        Ok(world
+            .connection_cell(pos[0], pos[1], pos[2])
+            .appearance
+            .and_then(|appearance| {
+                Some(mod_api::Appearance {
+                    state: BlockStateId(appearance.state).try_into_api().ok()?,
+                    faces: appearance.faces,
+                })
+            }))
     }
     /// Whether this is the level in place: the one the server ticks now, whose block entities
     /// the game's own capabilities read and write and whose capabilities

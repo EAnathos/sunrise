@@ -493,6 +493,7 @@ fn a_grouped_column_split_across_tcp_reads_is_adopted_as_one_bundle() {
                 entries: vec![Entry {
                     cell: Cell::of([3, 70, 5]),
                     group: Some(78),
+                    appearance: None,
                 }],
             }
             .encode()
@@ -582,6 +583,7 @@ fn a_split_frame_group_bundle_refuses_a_mismatched_companion() {
                 entries: vec![Entry {
                     cell: Cell::of([4, 70, 5]),
                     group: Some(7),
+                    appearance: None,
                 }],
             }
             .encode()

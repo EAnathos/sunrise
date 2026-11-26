@@ -3189,6 +3189,57 @@ fn both_light_pads_survive_full_chunk_save_and_reload() {
 
 #[test]
 #[ignore = "daily"]
+fn a_published_connection_cell_is_not_saved() {
+    let root = PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
+        root,
+    ))
+    .unwrap();
+    let plain = Chunk::empty(0, 0);
+    let mut published = Chunk::empty(0, 0);
+    let stone = assets.registry.default_state("minecraft:stone").unwrap();
+    published.set(1, 64, 2, stone.0);
+    published.set_connection_cell(
+        1,
+        64,
+        2,
+        crate::chunk::ConnectionCell {
+            group: Some(7),
+            appearance: Some(crate::chunk::CellAppearance {
+                state: stone.0,
+                faces: 0b11_1111,
+            }),
+        },
+    );
+    let mut with_stone = Chunk::empty(0, 0);
+    with_stone.set(1, 64, 2, stone.0);
+    assert_ne!(
+        format!(
+            "{:?}",
+            encode(&plain, assets.registry, &biomes, &Default::default())
+        ),
+        format!(
+            "{:?}",
+            encode(&with_stone, assets.registry, &biomes, &Default::default())
+        ),
+        "the control chunk differs from the empty one by its block"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            encode(&published, assets.registry, &biomes, &Default::default())
+        ),
+        format!(
+            "{:?}",
+            encode(&with_stone, assets.registry, &biomes, &Default::default())
+        ),
+        "the saved chunk carries no group or appearance"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn saved_light_matches_reference_for_layers_and_metadata() {
     let section = |y: Tag, sky: Option<Tag>, block: Option<Tag>| {
         let mut entries = vec![("Y", y)];

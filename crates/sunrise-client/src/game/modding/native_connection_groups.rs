@@ -1051,6 +1051,270 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn an_appearance_shares_the_group_cell_and_follows_its_lifetime() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.world.connection_group_log = Some(Default::default());
+
+            let level = game.level("minecraft:overworld").unwrap();
+            let log_y = state(game, "minecraft:oak_log[axis=y]");
+            let log_x = state(game, "minecraft:oak_log[axis=x]");
+            let stone = state(game, "minecraft:stone");
+            let pos = [2, 64, 3];
+            let presented = mod_api::Appearance {
+                state: stone,
+                faces: 0b00_0100,
+            };
+
+            assert_eq!(
+                level.set_block(game, pos, log_y, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(None));
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(false));
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(2, 64, 3)].into_iter().collect()
+            );
+
+            // The group lives in the same cell: neither write disturbs the other, and the
+            // per-client budget counts one cell.
+            assert_eq!(level.set_connection_group(game, pos, Some(4)), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(game.world.chunks[&(0, 0)].connection_groups.len(), 1);
+            assert_eq!(level.set_connection_group(game, pos, None), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.set_connection_group(game, pos, Some(4)), Ok(true));
+
+            // Unloaded and out-of-height positions refuse as groups do; a stale handle errors.
+            assert_eq!(
+                level.set_appearance(game, [32, 64, 0], Some(presented)),
+                Ok(false)
+            );
+            assert_eq!(
+                level.set_appearance(game, [2, 9999, 3], Some(presented)),
+                Ok(false)
+            );
+            assert_eq!(level.appearance(game, [32, 64, 0]), Ok(None));
+            let stale = LevelRef::new(WorldEpoch::new(0), level.dimension());
+            assert_eq!(stale.appearance(game, pos), Err(LevelReadError::Stale));
+            assert_eq!(
+                stale.set_appearance(game, pos, Some(presented)),
+                Err(LevelWriteError::Stale)
+            );
+
+            // A same-block state change keeps the cell; another block clears all of it.
+            game.world.connection_group_log.as_mut().unwrap().clear();
+            assert_eq!(
+                level.set_block(game, pos, log_x, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.connection_group(game, pos), Ok(Some(4)));
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+            assert_eq!(
+                level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(None));
+            assert_eq!(level.connection_group(game, pos), Ok(None));
+            assert!(game.world.chunks[&(0, 0)].connection_groups.is_empty());
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(2, 64, 3)].into_iter().collect()
+            );
+
+            // Clearing an appearance with `None` empties a cell that had only it.
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(true));
+            assert_eq!(level.set_appearance(game, pos, None), Ok(true));
+            assert!(game.world.chunks[&(0, 0)].connection_groups.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn appearance_transactions_abort_silently_and_commit_with_block_writes() {
+        // The fixture's resource load replaces the process's block namespace table.
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::native_connection_groups::tests::appearance_transactions_abort_silently_and_commit_with_block_writes",
+            "SUNRISE_APPEARANCE_TRANSACTIONS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.world.connection_group_log = Some(Default::default());
+            let level = game.level("minecraft:overworld").unwrap();
+            let stone = state(game, "minecraft:stone");
+            let glass = state(game, "minecraft:glass");
+            let pos = [4, 64, 4];
+            let first = mod_api::Appearance {
+                state: glass,
+                faces: 0b11_1111,
+            };
+            let second = mod_api::Appearance {
+                state: stone,
+                faces: 0b00_0001,
+            };
+            assert_eq!(
+                level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.set_appearance(game, pos, Some(first)), Ok(true));
+            game.world.dirty_sections.clear();
+            game.world.connection_group_log.as_mut().unwrap().clear();
+
+            // An aborted write is visible inside and restored silently.
+            game.storage_scope(|game, _| {
+                assert_eq!(level.set_appearance(game, pos, Some(second)), Ok(true));
+                assert_eq!(level.appearance(game, pos), Ok(Some(second)));
+                ((), false)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            assert!(game.world.dirty_sections.is_empty());
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+
+            // An aborted replacement restores the cleared cell silently.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, glass, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                assert_eq!(level.appearance(game, pos), Ok(None));
+                ((), false)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            assert!(game.world.dirty_sections.is_empty());
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+
+            // A committed write syncs and remeshes the cell's section.
+            game.storage_scope(|game, _| {
+                assert_eq!(level.set_appearance(game, pos, Some(second)), Ok(true));
+                ((), true)
+            });
+            let sy = (64 - MIN_Y) >> 4;
+            assert_eq!(level.appearance(game, pos), Ok(Some(second)));
+            assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(4, 64, 4)].into_iter().collect()
+            );
+
+            // A committed replacement followed by a new appearance keeps only the new one.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, glass, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                assert_eq!(level.appearance(game, pos), Ok(None));
+                assert_eq!(level.set_appearance(game, pos, Some(first)), Ok(true));
+                ((), true)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            // A committed replacement alone clears it.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                ((), true)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(None));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn client_applies_appearance_payloads_in_blocks_and_columns() {
+        with_game(|game| {
+            game.options.execution_role = ExecutionRole::Client;
+            game.options.dedicated = None;
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "AppearanceClient").unwrap();
+            game.remote.as_mut().unwrap().logged_in = true;
+            game.native_lifecycle.world_open_ready().unwrap();
+            negotiate(game, true);
+            let level = game.level("minecraft:overworld").unwrap();
+            let stone = state(game, "minecraft:stone");
+            let presented = mod_api::Appearance {
+                state: stone,
+                faces: 0b10_0010,
+            };
+            assert_eq!(
+                level.set_appearance(game, [1, 64, 2], Some(presented)),
+                Err(LevelWriteError::Unavailable)
+            );
+            let id = crate::game::api_values::TryIntoEngine::try_into_engine(&stone, &())
+                .unwrap()
+                .0;
+            let packet = |pos: [i32; 3]| {
+                C::CustomPayload(CustomPayload {
+                    channel: connection_groups::CHANNEL.into(),
+                    data: Section {
+                        pos: pos.map(|coord| coord >> 4),
+                        entries: vec![Entry {
+                            cell: Cell::of(pos),
+                            group: Some(9),
+                            appearance: Some(connection_groups::Appearance {
+                                state: id,
+                                faces: 0b10_0010,
+                            }),
+                        }],
+                    }
+                    .encode()
+                    .unwrap(),
+                })
+            };
+            let sy = (64 - MIN_Y) >> 4;
+            game.world.dirty_sections.clear();
+            deliver_group_bundle(game, vec![viewed_column(0, 0), packet([1, 64, 2])]);
+            assert_eq!(level.appearance(game, [1, 64, 2]), Ok(Some(presented)));
+            assert_eq!(level.connection_group(game, [1, 64, 2]), Ok(Some(9)));
+            assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
+
+            // A block update clears the cell with an empty entry.
+            let clear = C::CustomPayload(CustomPayload {
+                channel: connection_groups::CHANNEL.into(),
+                data: Section {
+                    pos: [0, 64 >> 4, 0],
+                    entries: vec![Entry {
+                        cell: Cell::of([1, 64, 2]),
+                        group: None,
+                        appearance: None,
+                    }],
+                }
+                .encode()
+                .unwrap(),
+            });
+            let block = game.world.block(1, 64, 2);
+            deliver_group_bundle(
+                game,
+                vec![
+                    C::BlockUpdate(play::BlockUpdate {
+                        pos: [1, 64, 2],
+                        state: block.0 as i32,
+                    }),
+                    clear,
+                ],
+            );
+            assert_eq!(level.appearance(game, [1, 64, 2]), Ok(None));
+            assert_eq!(level.connection_group(game, [1, 64, 2]), Ok(None));
+        });
+    }
+
     fn group_packet(pos: [i32; 3], group: Option<u64>) -> C {
         C::CustomPayload(CustomPayload {
             channel: connection_groups::CHANNEL.into(),
@@ -1059,6 +1323,7 @@ mod tests {
                 entries: vec![Entry {
                     cell: Cell::of(pos),
                     group,
+                    appearance: None,
                 }],
             }
             .encode()

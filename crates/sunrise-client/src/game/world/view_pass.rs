@@ -788,7 +788,8 @@ pub(in crate::game) mod tests {
                         pos: AT.map(|v| v >> 4),
                         entries: vec![Entry {
                             cell: Cell::of(AT),
-                            group: Some(729)
+                            group: Some(729),
+                            appearance: None,
                         }],
                     }
                 );
@@ -832,7 +833,8 @@ pub(in crate::game) mod tests {
                         pos: AT.map(|v| v >> 4),
                         entries: vec![Entry {
                             cell: Cell::of(AT),
-                            group: Some(730)
+                            group: Some(730),
+                            appearance: None,
                         }],
                     })
                 );

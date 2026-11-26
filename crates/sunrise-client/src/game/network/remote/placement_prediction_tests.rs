@@ -6,6 +6,7 @@ use mod_api::{
     BlockPart, BlockState, CanSurviveEvent, CanSustainPlantEvent, FenceGateInWallEvent, Hooks,
     LevelSide, MayPlaceOnEvent, Registrar, StateForPlacementEvent,
 };
+use sunrise_client::chunk::ConnectionCell;
 
 /// Every answer below is a client's: the hooks are asked by its placement prediction.
 fn client(level: LevelSide<'_>) {
@@ -728,9 +729,17 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
 
         // A bare verification can supersede the block state, not the last explicit group.
         let cell = [0, 65, 0];
-        game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(Some(23))));
+        game.server_block(
+            cell,
+            spruce.0 as i32,
+            Some(ReceivedGroup(ConnectionCell::of_group(Some(23)))),
+        );
         game.predict_break([1, 65, 0], support, 9);
-        game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(None)));
+        game.server_block(
+            cell,
+            spruce.0 as i32,
+            Some(ReceivedGroup(ConnectionCell::default())),
+        );
         game.server_block(cell, spruce.0 as i32, None);
         assert_eq!(game.world.connection_group(0, 65, 0), Some(23));
         game.end_predictions(9).unwrap();

@@ -24,6 +24,7 @@ mod roll_loot_tests;
 mod save_lending;
 use super::{
     Game,
+    api_values::TryIntoEngine,
     commands::Target,
     entity::Entity,
     pick_entity::{
@@ -40,6 +41,7 @@ use mod_api::{
     EntityRayHit, EntityReadError, EntityRef, LevelReadError, LevelRef, LevelWriteError,
     NeighbourUpdate,
 };
+use sunrise_client::chunk::{CellAppearance, CellEdit};
 use sunrise_client::join_seq::{
     JoinList, JoinSeq, Joined,
     residency::table::{EntityLookup, Location, SectionSearch},
@@ -867,7 +869,33 @@ impl Game<'_> {
         if !self.native_level_write_position(level, pos)? {
             return Ok(false);
         }
-        Ok(self.journal_set_connection_group(pos, group))
+        Ok(self.journal_edit_connection_cell(pos, CellEdit::Group(group)))
+    }
+    /// Set or clear the mod-published appearance at `pos`, in the cell the connection group
+    /// lives in. Returns as [`Self::level_set_connection_group`]; a state the game does not
+    /// know is refused with `Ok(false)`.
+    pub(super) fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<mod_api::Appearance>,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !self.native_level_write_position(level, pos)? {
+            return Ok(false);
+        }
+        let appearance = match appearance {
+            Some(appearance) => {
+                let Ok(state) = appearance.state.try_into_engine(&()) else {
+                    return Ok(false);
+                };
+                Some(CellAppearance {
+                    state: state.0,
+                    faces: appearance.faces,
+                })
+            }
+            None => None,
+        };
+        Ok(self.journal_edit_connection_cell(pos, CellEdit::Appearance(appearance)))
     }
 
     pub(super) fn level_set_block_property(
