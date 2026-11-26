@@ -156,7 +156,10 @@ pub struct FramePassDescriptor {
     /// (default 0), at that level's size, as [`OffscreenPass::mip_level`]. Must be below the
     /// target's [`RenderTargetDescriptor::mip_levels`](crate::RenderTargetDescriptor::mip_levels);
     /// a transient target has one level. A level out of range refuses the pass with
-    /// [`FrameGraphError::InvalidTarget`] of [`RenderTargetError::InvalidMipLevels`].
+    /// [`FrameGraphError::InvalidTarget`] of [`RenderTargetError::InvalidMipLevels`]. A level
+    /// above 0 of a target that has a depth attachment (one full-size level) is refused the same
+    /// way with [`RenderTargetError::AttachmentSizeMismatch`]; a colour-only target accepts any
+    /// level.
     pub mip_level: u32,
 }
 

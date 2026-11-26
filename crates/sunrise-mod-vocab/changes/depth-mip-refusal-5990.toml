@@ -1,0 +1,3 @@
+ids = ["type:RenderTargetError.AttachmentSizeMismatch"]
+why = "A pass into a mip level above 0 of a render target that has a depth attachment paired a smaller colour level view with the depth attachment's single full-size level, an invalid attachment pair. It is now refused before anything is encoded with the new RenderTargetError::AttachmentSizeMismatch, on the direct offscreen path (OffscreenPass::mip_level) and as FrameGraphError::InvalidTarget(AttachmentSizeMismatch) from add_pass (FramePassDescriptor::mip_level). The depth attachment is never dropped, and a colour-only target accepts any level."
+migrate = "Render a pass at level k > 0 into a colour-only target, or at level 0 of the depth-carrying one."
