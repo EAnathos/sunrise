@@ -1,0 +1,18 @@
+ids = [
+    "type:PipelineStateError.OrderIndependentWithoutColorTarget",
+    "type:RenderAssetError.UnsupportedFeature",
+    "type:ComputePipelineError",
+    "type:ComputePipelineError.Unknown",
+    "type:ComputePipelineError.Invalid",
+    "type:ComputePipelineError.UnsupportedFeature",
+    "type:ComputePipelineError.Stale",
+    "type:ComputePipelineValidationError",
+    "type:ComputePipelineValidationError.Define",
+    "type:ComputePipelineValidationError.BindGroupLayout",
+    "type:ComputePipeline.defines",
+    "handle:ComputePipeline::validate",
+    "type:ComputeDispatchError.Pipeline",
+    "method:RenderAssets::compute_pipeline",
+]
+why = """A render pipeline that is `.order_independent()` and leaves colour target 0 unused with `color_target(0, None)` had nothing to accumulate and was silently left out of order-independent transparency; registration now refuses it with `PipelineStateError::OrderIndependentWithoutColorTarget` (#6013). Compute pipelines share the render pipelines' `ShaderDefines`, so `ComputePipeline::defines` is a `ShaderDefines` checked by one rule, and `ComputePipeline::validate` returns the typed `ComputePipelineValidationError` instead of a `String`. `ComputePipelineError` is folded into `RenderAssetError`, which gains `UnsupportedFeature` for a compute shader that needs subgroup operations the adapter lacks."""
+migrate = """Add `color_target(0, Some(..))` back, or drop `.order_independent()`, on a pipeline that uses both `.order_independent()` and `color_target(0, None)`. Match `RenderAssetError` wherever you matched `ComputePipelineError` (`Unknown`, `Invalid` and `Stale` keep their meaning; `UnsupportedFeature` is new on `RenderAssetError`), including in `ComputeDispatchError::Pipeline`. Read `ComputePipeline::defines` through `ShaderDefines::iter`, and match `ComputePipelineValidationError` on the result of `ComputePipeline::validate` instead of reading a message."""

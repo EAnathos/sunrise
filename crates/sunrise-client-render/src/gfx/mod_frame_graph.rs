@@ -822,7 +822,9 @@ impl FrameGraphRunner {
             .is_some_and(|v| !v.is_empty())
     }
 
-    /// Execute all kept passes scheduled for `slot` in topological order.
+    /// Execute all kept passes scheduled for `slot` in topological order. A pass whose target
+    /// cannot be resolved (a stale or foreign mod target, a transient that was not acquired) is
+    /// skipped and the other passes still run; the first such failure is returned.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_slot(
         &mut self,
@@ -833,10 +835,11 @@ impl FrameGraphRunner {
         world_primitives: &mut WorldPrimitives,
         mod_render_targets: &ModRenderTargets,
         transient_pool: &mut TransientTargetPool,
-    ) {
+    ) -> Result<(), FrameGraphError> {
         let Some(positions) = self.compiled.by_slot.get(&slot) else {
-            return;
+            return Ok(());
         };
+        let mut first_failure = None;
         for &order_pos in positions {
             for &id in &self.compiled.acquire_before[order_pos] {
                 if let Some(desc) = self.recorded.transient_desc(id) {
@@ -864,15 +867,16 @@ impl FrameGraphRunner {
                     }),
                 );
             }
-            let resolved_target = match pass.target {
-                Some(FrameTarget::Mod(rt)) => {
-                    mod_render_targets.resolve_target(pass.owner, rt, 0).ok()
-                }
-                Some(FrameTarget::Transient(id)) => {
-                    self.active_transients.get(&id).map(|t| t.as_resolved())
-                }
-                _ => None,
-            };
+            let resolved_target = resolve_pass_target(
+                pass.owner,
+                pass.target,
+                &self.active_transients,
+                mod_render_targets,
+            )
+            .unwrap_or_else(|failure| {
+                first_failure.get_or_insert(failure);
+                None
+            });
 
             if let Some(target) = resolved_target {
                 let resolved_draws =
@@ -905,6 +909,7 @@ impl FrameGraphRunner {
                 }
             }
         }
+        first_failure.map_or(Ok(()), Err)
     }
 
     /// Release any remaining active transient targets (e.g. if a shader pack skipped a stage)
@@ -914,6 +919,28 @@ impl FrameGraphRunner {
             transient_pool.release(target);
         }
         transient_pool.end_frame();
+    }
+}
+
+/// The offscreen target a pass draws into, resolved at mip level 0: `Ok(None)` for a pass with
+/// no target (a compute node), a failure for a target that is stale, foreign to the pass's mod
+/// or a transient that was not acquired.
+fn resolve_pass_target(
+    owner: Option<&'static str>,
+    target: Option<FrameTarget>,
+    active_transients: &HashMap<TransientTargetId, PooledTransientTarget>,
+    mod_render_targets: &ModRenderTargets,
+) -> Result<Option<ResolvedOffscreenTarget>, FrameGraphError> {
+    match target {
+        Some(FrameTarget::Mod(handle)) => mod_render_targets
+            .resolve_target(owner, handle, 0)
+            .map(Some)
+            .map_err(FrameGraphError::InvalidTarget),
+        Some(FrameTarget::Transient(id)) => active_transients
+            .get(&id)
+            .map(|t| Some(t.as_resolved()))
+            .ok_or(FrameGraphError::UnknownTransientTarget(id)),
+        _ => Ok(None),
     }
 }
 
@@ -1047,7 +1074,7 @@ pub fn validate_transient_depth_binding(desc: &RenderTargetDescriptor, filterabl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::RenderTargetRef;
+    use mod_api::{RenderTargetError, RenderTargetRef};
 
     fn rt(generation: u64, slot: u32) -> RenderTargetRef {
         mod_api::__private::built::render_target_ref(generation, slot)
@@ -1186,6 +1213,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_whose_target_cannot_be_resolved_is_a_failure_not_a_silent_skip() {
+        let targets = ModRenderTargets::default();
+        let active = HashMap::new();
+        assert!(matches!(
+            resolve_pass_target(None, Some(FrameTarget::Mod(rt(1, 0))), &active, &targets),
+            Err(FrameGraphError::InvalidTarget(RenderTargetError::Stale))
+        ));
+        let transient = TransientTargetId::from_raw(7);
+        assert_eq!(
+            resolve_pass_target(
+                None,
+                Some(FrameTarget::Transient(transient)),
+                &active,
+                &targets
+            )
+            .err(),
+            Some(FrameGraphError::UnknownTransientTarget(transient))
+        );
+        // A compute node has no target: nothing to resolve, nothing wrong.
+        assert!(matches!(
+            resolve_pass_target(None, None, &active, &targets),
+            Ok(None)
+        ));
+    }
+
+    #[test]
     fn self_dependency_and_unsupported_builtin_write_target_are_refused() {
         let graph = RecordedFrameGraph::default();
         let out = rt(1, 0);
@@ -1213,8 +1266,8 @@ mod tests {
 
         use crate::mod_pipelines::Pipelines;
         use mod_api::{
-            DepthCompare, DepthState, Identifier, MeshDraw, PipelineBlend, RenderPipeline, Sampler,
-            SamplerAddress, SamplerFilter, VertexAttributeFormat, VertexFormat, VertexStepMode,
+            Identifier, MeshDraw, PipelineBlend, RenderPipeline, Sampler, SamplerAddress,
+            SamplerFilter, VertexAttributeFormat, VertexFormat, VertexStepMode,
         };
 
         // Pass A pipeline: writes solid red into transient target.
@@ -1253,29 +1306,20 @@ mod tests {
             .build()
             .unwrap();
 
-        let p_write = RenderPipeline::new(
-            write_id.clone(),
-            write_id,
-            PipelineBlend::Opaque,
-            Some(DepthState::new(DepthCompare::Always, false)),
-        )
-        .vertex_binding(0, write_fmt);
-        let p_sample = RenderPipeline::new(
-            sample_id.clone(),
-            sample_id,
-            PipelineBlend::Opaque,
-            Some(DepthState::new(DepthCompare::Always, false)),
-        )
-        .vertex_binding(0, sample_fmt)
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .sampler(
-                    "SrcTex",
-                    Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
-                )
-                .build()
-                .unwrap(),
-        );
+        let p_write = RenderPipeline::new(write_id.clone(), write_id, PipelineBlend::Opaque, None)
+            .vertex_binding(0, write_fmt);
+        let p_sample =
+            RenderPipeline::new(sample_id.clone(), sample_id, PipelineBlend::Opaque, None)
+                .vertex_binding(0, sample_fmt)
+                .bind_group_layout(
+                    mod_api::BindGroupLayout::builder()
+                        .sampler(
+                            "SrcTex",
+                            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+                        )
+                        .build()
+                        .unwrap(),
+                );
 
         let set = Pipelines::build(&[p_write, p_sample], 1, |path| {
             if path.contains("fg_write_red") && path.ends_with(".vsh") {
@@ -1403,15 +1447,17 @@ mod tests {
         );
 
         let mut enc = device.create_command_encoder(&Default::default());
-        runner.execute_slot(
-            FrameGraphSlot::BeforeWorld,
-            &device,
-            &queue,
-            &mut enc,
-            &mut primitives,
-            &targets,
-            &mut transient_pool,
-        );
+        runner
+            .execute_slot(
+                FrameGraphSlot::BeforeWorld,
+                &device,
+                &queue,
+                &mut enc,
+                &mut primitives,
+                &targets,
+                &mut transient_pool,
+            )
+            .expect("both passes resolve their targets");
         runner.finish(&mut transient_pool);
 
         // Read back centre pixel of `out_rt` and verify Pass A's red propagated through `tmp`!

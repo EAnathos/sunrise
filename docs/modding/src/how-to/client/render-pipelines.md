@@ -188,6 +188,7 @@ from before the reload answers `Stale`.
 | --- | --- |
 | `RenderAssetError::Unknown` | No mod registered that id. |
 | `RenderAssetError::Invalid` | The pipeline is optional and its shader file is missing, was refused or was rejected by the GPU. The log has a line `render pipeline <id> from mod <owner> refused: <file>: <reason>` or `render pipeline <id> from mod <owner> refused by the GPU: <reason>`. |
+| `RenderAssetError::UnsupportedFeature` | A compute pipeline's shader needs a device feature the adapter lacks (subgroup operations). |
 | `RenderAssetError::Stale` | The handle is from before a resource reload. |
 
 `pipeline_quads` returns `PipelineDrawError::Pipeline(...)` when the handle is invalid or stale,
@@ -454,7 +455,9 @@ settings, and its colour state (blend and write mask) lives only in `RenderPipel
 `RenderPipeline::new` takes the whole depth state from you (`None` for a depthless pipeline,
 `Some(DepthState::DEFAULT)` for vanilla's test-and-write), makes colour target 0 from `blend` and
 `ColorWrite::ALL`, and defaults the rest to `cull: false` (two-sided) and
-`polygon: PolygonMode::Fill`. `.blend` and `.color_write` edit colour target 0. Override any
+`polygon: PolygonMode::Fill`. A pipeline that states a depth state draws only into targets with a
+depth attachment: into a render target made with `RenderTargetDepth::None` it is refused (logged
+once, its draws skipped), so draw into such a target with a depthless pipeline. `.blend` and `.color_write` edit colour target 0. Override any
 field with builder methods:
 
 ```rust,ignore
@@ -589,6 +592,10 @@ event.register(
 );
 ```
 
+An order-independent pipeline needs colour target 0: `.order_independent()` together with
+`color_target(0, None)` is refused when the pipeline is registered
+(`PipelineStateError::OrderIndependentWithoutColorTarget`).
+
 ```glsl
 #version 330
 #include <minecraft:dynamictransforms.glsl>
@@ -667,7 +674,7 @@ same `register_render_pipelines` hook as a draw pipeline.
 
 Everything a mod can get wrong comes back as an `Err`: a workgroup size, workgroup storage or
 binding count over the device's limits makes the pipeline resolve `Invalid`, a shader that needs
-subgroup operations resolves `UnsupportedFeature` when `RenderCapabilities::subgroup` is false,
+subgroup operations resolves `RenderAssetError::UnsupportedFeature` when `RenderCapabilities::subgroup` is false,
 and a dispatch over `max_compute_workgroups_per_dimension` is `TooManyWorkgroups`. Your GPU
 objects survive a resource reload and a world close; free them with `release`.
 

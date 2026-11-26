@@ -171,6 +171,9 @@ impl RenderPipeline {
                 self.color_targets.len(),
             ));
         }
+        if self.order_independent && self.color_targets.first().is_none_or(Option::is_none) {
+            return Err(PipelineStateError::OrderIndependentWithoutColorTarget);
+        }
         let mut last_blend: Option<BlendFunction> = None;
         let blends = self
             .color_targets
@@ -343,7 +346,8 @@ impl RenderPipeline {
     /// NeoForge's `registerOitPipelineSet`). The fragment shader must include
     /// `<minecraft:oit.glsl>`, declare no colour output under `OIT_ALPHA_ONLY` while calling
     /// `executeAlphaOnlyPhase(gl_FragCoord.z, alpha)`, and pass its output colour through
-    /// `sampleColorForAccumulation(color)` under `OIT_ACCUMULATE`.
+    /// `sampleColorForAccumulation(color)` under `OIT_ACCUMULATE`. Registration refuses it
+    /// together with `color_target(0, None)` ([`PipelineStateError::OrderIndependentWithoutColorTarget`]).
     pub fn order_independent(mut self) -> Self {
         self.order_independent = true;
         self
@@ -464,6 +468,10 @@ pub enum PipelineStateError {
     TooManyColorTargets(usize),
     /// A blend uses a `Constant*` factor, which Sunrise sets no constant for.
     ConstantBlendFactor(BlendFactor),
+    /// The pipeline is [`RenderPipeline::order_independent`] but leaves colour target 0 unused
+    /// (`color_target(0, None)`), so it has no blend to accumulate and could never draw at
+    /// `RenderLevelStage::OitTranslucent`.
+    OrderIndependentWithoutColorTarget,
     /// The active colour targets blend with different functions.
     MixedBlendFunctions,
 }
@@ -485,6 +493,9 @@ impl std::fmt::Display for PipelineStateError {
             Self::ConstantBlendFactor(factor) => {
                 write!(f, "blend factor {factor:?} is not supported")
             }
+            Self::OrderIndependentWithoutColorTarget => f.write_str(
+                "an order_independent pipeline needs colour target 0 (color_target(0, None) leaves it unused)",
+            ),
             Self::MixedBlendFunctions => f.write_str(
                 "blend functions must be the same for all active color targets (a pipeline's blend state is one function across its active color targets)",
             ),
@@ -4952,6 +4963,22 @@ mod tests {
         assert_eq!(
             mixed.validate_state(),
             Err(PipelineStateError::MixedBlendFunctions)
+        );
+
+        // An order-independent pipeline with colour target 0 unused is refused, not silently
+        // left out of OIT.
+        let oit_without_target = pipeline("example:oit_no_target")
+            .order_independent()
+            .color_target(0, None);
+        assert_eq!(
+            oit_without_target.validate_state(),
+            Err(PipelineStateError::OrderIndependentWithoutColorTarget)
+        );
+        assert_eq!(
+            pipeline("example:oit_ok")
+                .order_independent()
+                .validate_state(),
+            Ok(())
         );
 
         // Same blend function (including Opaque + unused slots) accepted across 8 targets.

@@ -566,6 +566,10 @@ pub(super) fn execute_pack_fg_slot(
     {
         let targets = mod_render_targets.lock().unwrap_or_else(|e| e.into_inner());
         let mut pool = transient_targets.lock().unwrap_or_else(|e| e.into_inner());
-        runner.execute_slot(slot, device, queue, encoder, wp, &targets, &mut pool);
+        if let Err(error) =
+            runner.execute_slot(slot, device, queue, encoder, wp, &targets, &mut pool)
+        {
+            log::warn!("Sunrise: a mod frame graph pass was skipped: {error}");
+        }
     }
 }

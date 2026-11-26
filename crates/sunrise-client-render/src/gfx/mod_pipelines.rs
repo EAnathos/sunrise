@@ -369,6 +369,8 @@ struct TargetState<'a> {
 enum PipelineBuildError {
     /// `PolygonMode::Line` on a device without `POLYGON_MODE_LINE`.
     PolygonLineUnsupported,
+    /// The pipeline states a depth test or write, and the target has no depth attachment.
+    DepthWithoutDepthTarget,
     /// The device refused the pipeline.
     Gpu(wgpu::Error),
 }
@@ -379,12 +381,17 @@ impl std::fmt::Display for PipelineBuildError {
             Self::PolygonLineUnsupported => {
                 f.write_str("PolygonMode::Line requires the POLYGON_MODE_LINE device feature")
             }
+            Self::DepthWithoutDepthTarget => f.write_str(
+                "the pipeline states a depth test or write, but the target has no depth attachment",
+            ),
             Self::Gpu(error) => write!(f, "{error}"),
         }
     }
 }
 
-/// The depth-stencil state of a pipeline of `state` drawn into `target`.
+/// The depth-stencil state of a pipeline of `state` drawn into `target`. A pipeline that states
+/// depth (`Some`) needs a depth attachment: on a depthless target it is refused instead of
+/// being built without the depth state it declared.
 fn depth_stencil_state(
     target: TargetState<'_>,
     state: PipelineState,
@@ -423,7 +430,8 @@ fn depth_stencil_state(
             stencil: Default::default(),
             bias: Default::default(),
         }),
-        _ => None,
+        (Some(_), None) | (None, None) => None,
+        (None, Some(_)) => return Err(PipelineBuildError::DepthWithoutDepthTarget),
     })
 }
 
@@ -4552,6 +4560,38 @@ mod tests {
             assert_eq!(got.z, orig.w - orig.z);
             assert_eq!(got.w, orig.w);
         }
+    }
+
+    #[test]
+    fn a_pipeline_stating_depth_is_refused_on_a_target_without_depth() {
+        let target = |depth_format, force_depth_attachment| TargetState {
+            color_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+            depth_format,
+            force_depth_attachment,
+            standard_z: false,
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let stating = PipelineState::new(TESTED);
+        let depthless = PipelineState::new(None);
+        let depth = Some(wgpu::TextureFormat::Depth32Float);
+
+        assert!(matches!(
+            depth_stencil_state(target(None, false), stating),
+            Err(PipelineBuildError::DepthWithoutDepthTarget)
+        ));
+        assert!(matches!(
+            depth_stencil_state(target(None, true), stating),
+            Err(PipelineBuildError::DepthWithoutDepthTarget)
+        ));
+        // A depthless pipeline on a depthless target, and a stating one on a depth target, build.
+        assert!(matches!(
+            depth_stencil_state(target(None, false), depthless),
+            Ok(None)
+        ));
+        let compare = depth_stencil_state(target(depth, false), stating)
+            .unwrap()
+            .and_then(|state| state.depth_compare);
+        assert_eq!(compare, Some(wgpu::CompareFunction::GreaterEqual));
     }
 
     const VSH: &str = "\
