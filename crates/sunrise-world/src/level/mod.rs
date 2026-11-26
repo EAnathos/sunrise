@@ -267,7 +267,15 @@ pub fn registered_sea_level(level: LevelKey) -> Option<i32> {
 /// A level's sea level: the one its noise settings give (`registered_sea_level`), else the
 /// built-in level's (`vanilla_sea_level`).
 pub fn sea_level_of(level: LevelKey) -> i32 {
-    registered_sea_level(level).unwrap_or_else(|| vanilla_sea_level(level))
+    sea_level_in(&SEA_LEVELS.read().unwrap_or_else(|e| e.into_inner()), level)
+}
+
+/// `sea_level_of` over a given table of registered sea levels.
+fn sea_level_in(registered: &HashMap<LevelKey, i32>, level: LevelKey) -> i32 {
+    registered
+        .get(&level)
+        .copied()
+        .unwrap_or_else(|| vanilla_sea_level(level))
 }
 
 /// Game rules consulted by block behaviour (vanilla defaults).
@@ -2368,59 +2376,27 @@ impl Behaviours {
 mod dimension_key_tests {
     use super::*;
 
-    static SEA_LEVEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct SeaLevelTestGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        previous: HashMap<LevelKey, i32>,
-    }
-
-    impl SeaLevelTestGuard {
-        fn new() -> Self {
-            let lock = SEA_LEVEL_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let previous =
-                std::mem::take(&mut *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()));
-            Self {
-                _lock: lock,
-                previous,
-            }
-        }
-    }
-
-    impl Drop for SeaLevelTestGuard {
-        fn drop(&mut self) {
-            *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) =
-                std::mem::take(&mut self.previous);
-        }
-    }
-
-    /// A registered level has its own sea level; any other has its built-in level's, and the
-    /// table clears.
+    /// A registered level has its own sea level; any other has its built-in level's. Each test
+    /// reads its own table, never the process-wide `SEA_LEVELS`.
     #[test]
     fn a_registered_level_has_its_own_sea_level() {
-        let _guard = SeaLevelTestGuard::new();
         let pocket = LevelKey::parse("test:sea_pocket").unwrap();
-        assert_eq!(sea_level_of(pocket), 63);
-        assert_eq!(registered_sea_level(pocket), None);
-        set_sea_levels(vec![(pocket, 120)]);
-        assert_eq!(sea_level_of(pocket), 120);
-        assert_eq!(registered_sea_level(pocket), Some(120));
-        assert_eq!(sea_level_of(LevelKey::NETHER), 32);
-        set_sea_levels(Vec::new());
-        assert_eq!(sea_level_of(pocket), 63);
+        let mut table = HashMap::new();
+        assert_eq!(sea_level_in(&table, pocket), 63);
+        table.insert(pocket, 120);
+        assert_eq!(sea_level_in(&table, pocket), 120);
+        assert_eq!(sea_level_in(&table, LevelKey::NETHER), 32);
+        table.clear();
+        assert_eq!(sea_level_in(&table, pocket), 63);
     }
 
     #[test]
     fn a_built_in_level_keeps_the_sea_level_its_generator_registered() {
-        let _guard = SeaLevelTestGuard::new();
         // A superflat Overworld builds with -63, not the Overworld's 63.
-        register_sea_level(LevelKey::OVERWORLD, -63);
-        assert_eq!(sea_level_of(LevelKey::OVERWORLD), -63);
-        assert_eq!(sea_level_of(LevelKey::NETHER), 32);
-        set_sea_levels(Vec::new());
-        assert_eq!(sea_level_of(LevelKey::OVERWORLD), 63);
+        let table = HashMap::from([(LevelKey::OVERWORLD, -63)]);
+        assert_eq!(sea_level_in(&table, LevelKey::OVERWORLD), -63);
+        assert_eq!(sea_level_in(&table, LevelKey::NETHER), 32);
+        assert_eq!(sea_level_in(&HashMap::new(), LevelKey::OVERWORLD), 63);
     }
 
     #[test]

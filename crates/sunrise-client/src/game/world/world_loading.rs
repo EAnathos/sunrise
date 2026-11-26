@@ -913,11 +913,11 @@ fn level_shapes(
     #[cfg(not(test))]
     let (shapes, stems) = shapes_of(overrides, stems);
     Dim::set_extra(shapes.extra.iter().map(|level| level.id));
-    set_level_sea_levels(
+    sunrise_world::level::set_sea_levels(level_sea_levels(
         overrides,
         sunrise_world::worldgen::overrides::mod_dimensions(),
         resources,
-    );
+    ));
     (shapes, stems.into_iter().map(Dim::from_id).collect())
 }
 
@@ -926,11 +926,11 @@ fn level_shapes(
 /// the packs' over the game's. The game's spawning, weather and maps then use them. A level of a
 /// generator that reads no noise settings has its built-in level's, and the three built-in levels
 /// too unless the packs replace their stem or their noise settings.
-fn set_level_sea_levels(
+fn level_sea_levels(
     overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
     mods: &[sunrise_world::worldgen::overrides::ModDimension],
     resources: &std::path::Path,
-) {
+) -> Vec<(sunrise_core::LevelKey, i32)> {
     use sunrise_world::worldgen::overrides::{DIMENSIONS, NOISE_SETTINGS, stem_sea_level};
     let read = |id: &str| -> Option<serde_json::Value> {
         if let Some((_, json)) = overrides
@@ -987,7 +987,7 @@ fn set_level_sea_levels(
             levels.push((key, sea));
         }
     }
-    sunrise_world::level::set_sea_levels(levels);
+    levels
 }
 
 /// Resolve shapes in the effective registry's traversal, retaining it for level creation.
@@ -2387,15 +2387,20 @@ mod tests {
             &Default::default(),
             &sunrise_world::conditions::LoadConditions::vanilla(),
         );
-        set_level_sea_levels(&overrides, &mods, std::path::Path::new("."));
+        // The returned table is read directly: nothing is written to the process-wide one.
+        let levels = level_sea_levels(&overrides, &mods, std::path::Path::new("."));
         let sea = |id: &str| {
-            sunrise_world::level::sea_level_of(sunrise_core::LevelKey::parse(id).unwrap())
+            let key = sunrise_core::LevelKey::parse(id).unwrap();
+            levels
+                .iter()
+                .find(|(level, _)| *level == key)
+                .map(|(_, sea)| *sea)
         };
-        assert_eq!(sea("test:own"), 10);
-        assert_eq!(sea("test:inline"), 20);
-        assert_eq!(sea("test:plain"), 63);
-        assert_eq!(sea("minecraft:the_nether"), 32);
-        sunrise_world::level::set_sea_levels(Vec::new());
+        assert_eq!(sea("test:own"), Some(10));
+        assert_eq!(sea("test:inline"), Some(20));
+        // No sea level of their own: `sea_level_of` falls back to the built-in level's.
+        assert_eq!(sea("test:plain"), None);
+        assert_eq!(sea("minecraft:the_nether"), None);
     }
 
     #[test]
