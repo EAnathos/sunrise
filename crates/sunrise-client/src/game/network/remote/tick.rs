@@ -37,7 +37,6 @@ impl Game<'_> {
         self.tick_end_flash();
         self.player_border();
         self.tick_remote_entities(running);
-        self.tick_remote_arm_poses();
         self.tick_random_textures();
         // Breeze.tick's block dust: drawn by each client for the breezes it sees.
         if running {
@@ -92,8 +91,6 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// ClientLevel.tickEntities; a frozen level only ticks the players
-    /// (`TickRateManager.isEntityFrozen`).
     /// `GuardianRenderer.getEntityToLookAt`: a guardian's eye follows its
     /// synched attack target, else the camera.
     pub(in crate::game) fn tick_remote_guardian_eyes(&mut self, running: bool) {
@@ -129,7 +126,9 @@ impl Game<'_> {
         self.guardian_look_scratch = looks;
     }
 
-    /// `ClientLevel.tickEntities`: the section index takes each crossing at its entity's turn.
+    /// `ClientLevel.tickEntities`: a frozen level only ticks the players
+    /// (`TickRateManager.isEntityFrozen`), and the section index takes each crossing at its
+    /// entity's turn.
     pub(in crate::game) fn tick_remote_entities(&mut self, running: bool) {
         self.client_pick.sections.get_mut().begin_entity_ticks();
         self.tick_remote_entity_turns(running);
@@ -1656,8 +1655,9 @@ impl Game<'_> {
         }
     }
 
-    /// Humanoid held arm poses, once the tick has set equipment and use state.
-    pub(in crate::game) fn tick_remote_arm_poses(&mut self) {
+    /// Humanoid held arm poses, selected at the frame's extraction from the equipment and use state
+    /// the tick set (`AvatarRenderer.extractRenderState` → `getArmPose`).
+    pub(in crate::game) fn extract_remote_arm_poses(&mut self) {
         for i in 0..self.mobs.len() {
             let m = &self.mobs[i];
             if !sunrise_client::mobs::anim::extracts_humanoid(m) {
