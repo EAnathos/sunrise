@@ -95,7 +95,7 @@ impl Mob {
                 level,
                 events,
                 pause,
-                sunrise_world::travel::TravelMode::VelocityOnly,
+                Some(sunrise_world::travel::TravelMode::VelocityOnly),
                 |_, _, _, _| {},
             ),
             TravelRoute::Fish => aquatic::travel_in_water(self, w, level, input, events, pause),

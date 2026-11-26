@@ -170,7 +170,7 @@ pub(super) fn travel(
         level,
         events,
         pause,
-        sunrise_world::travel::TravelMode::Water,
+        Some(sunrise_world::travel::TravelMode::Water),
         |m, _, _, _| {
             m.set_velocity(m.velocity.scale(0.9));
             if m.ai.target.is_none() && (!going_home(m) || !close_to_home(m, 20.0)) {

@@ -404,7 +404,8 @@ impl TravelTail {
 /// the move itself overwrites (#5074).
 #[derive(Clone, Copy, Debug)]
 struct TravelStart {
-    mode: sunrise_world::travel::TravelMode,
+    /// The branch's mode; `None` for a goal's own `Entity.move`, which `LivingEntity.travel` never ran.
+    mode: Option<sunrise_world::travel::TravelMode>,
     position: Vec3,
     on_ground: bool,
 }
@@ -2057,7 +2058,7 @@ impl Mob {
             level,
             events,
             pause,
-            sunrise_world::travel::TravelMode::Glide,
+            Some(sunrise_world::travel::TravelMode::Glide),
             TravelTail::FallFlying { before },
         )
     }
@@ -2117,20 +2118,24 @@ impl Mob {
             level,
             events,
             pause,
-            sunrise_world::travel::TravelMode::Flying,
+            Some(sunrise_world::travel::TravelMode::Flying),
             TravelTail::Flying { drag },
         )
     }
 
     /// Continue immediately unless movement needs the owning game. Only a
     /// suspended move retains a tail; ordinary movement does not allocate.
+    /// `mode` is the `LivingEntity.travel` branch the move belongs to; a goal's
+    /// own `moveRelative` and `move` (`BreathAirGoal.tick`,
+    /// `FollowPlayerRiddenEntityGoal.tick`) pass `None` and fire neither
+    /// `living_travel` nor `living_travel_moved`.
     pub(super) fn travel_move(
         &mut self,
         w: &MobWorld,
         level: &mut DamageLevel<'_>,
         events: &mut Vec<MobEvent>,
         pause: bool,
-        mode: sunrise_world::travel::TravelMode,
+        mode: Option<sunrise_world::travel::TravelMode>,
         tail: TravelFinish,
     ) -> ControlFlow<TravelPause> {
         self.travel_move_with(w, level, events, pause, mode, TravelTail::Fixed(tail))
@@ -2142,7 +2147,7 @@ impl Mob {
         level: &mut DamageLevel<'_>,
         events: &mut Vec<MobEvent>,
         pause: bool,
-        mode: sunrise_world::travel::TravelMode,
+        mode: Option<sunrise_world::travel::TravelMode>,
         tail: TravelTail,
     ) -> ControlFlow<TravelPause> {
         let start = TravelStart {
@@ -2165,6 +2170,9 @@ impl Mob {
     /// `living_travel_moved` (movement phase 4, #5074): the branch's own move is done and its
     /// drag and gravity are not. A listener's finite velocity is what they act on.
     fn fire_travel_moved(&mut self, w: &MobWorld, start: TravelStart) {
+        let Some(mode) = start.mode else {
+            return;
+        };
         if self.removed {
             return;
         }
@@ -2173,7 +2181,7 @@ impl Mob {
             w.loop_context,
             self.id,
             &self.kind.id,
-            || start.mode,
+            || mode,
             crate::travel_gate::Moved {
                 moved: self.position.subtract(start.position),
                 on_ground_before: start.on_ground,
@@ -2274,7 +2282,7 @@ impl Mob {
             level,
             events,
             pause,
-            sunrise_world::travel::TravelMode::Air,
+            Some(sunrise_world::travel::TravelMode::Air),
             TravelTail::Air {
                 friction,
                 stop_gliding,
@@ -2360,11 +2368,11 @@ impl Mob {
             level,
             events,
             pause,
-            if water {
+            Some(if water {
                 sunrise_world::travel::TravelMode::Water
             } else {
                 sunrise_world::travel::TravelMode::Lava
-            },
+            }),
             TravelTail::Fluid {
                 falling,
                 old_y,

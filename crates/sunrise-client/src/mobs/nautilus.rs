@@ -172,7 +172,7 @@ pub(super) fn travel(
         level,
         events,
         pause,
-        sunrise_world::travel::TravelMode::Water,
+        Some(sunrise_world::travel::TravelMode::Water),
         |m, _, _, _| {
             m.set_velocity(Vec3::new(
                 m.velocity.x * 0.9,

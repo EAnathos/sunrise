@@ -3,3 +3,4 @@ sunrise-client-lib mobs::living::travel::tests::a_non_finite_lava_moved_edit_is_
 sunrise-client-lib mobs::living::travel::tests::a_vetoed_move_still_fires_moved_with_zero_displacement lib daily resources
 sunrise-client-lib motion::travel::tests::a_moved_velocity_edit_is_what_drag_and_gravity_act_on lib daily resources
 sunrise-client-lib motion::travel::tests::a_non_finite_moved_edit_is_dropped lib daily resources
+sunrise-client-lib mobs::goals::breath_air_tests::a_breath_air_move_hears_neither_travel_hook lib daily resources

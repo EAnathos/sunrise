@@ -1,0 +1,3 @@
+ids = ["hook:living_travel_moved", "hook:living_travel"]
+why = "A goal's own Entity.move no longer fires living_travel_moved (nor living_travel): BreathAirGoal.tick and FollowPlayerRiddenEntityGoal.tick call moveRelative and Entity.move directly and never LivingEntity.travel, so they are not a travel branch. living_travel_moved now fires once per LivingEntity.travel branch, as documented. The entity_move hook still fires for those moves."
+migrate = "Nothing to migrate. A listener that counted the extra living_travel_moved calls for a swimming mob's breath-air or follow-boat goal moves hears fewer calls; use entity_move for a goal's own move."

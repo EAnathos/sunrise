@@ -3316,15 +3316,8 @@ impl BreathAir {
             f64::from(m.ai.zza),
         );
         m.move_relative(0.02, input);
-        m.travel_move(
-            cx.w,
-            cx.level,
-            cx.events,
-            pause,
-            sunrise_world::travel::TravelMode::Water,
-            |_, _, _, _| {},
-        )
-        .break_value()
+        m.travel_move(cx.w, cx.level, cx.events, pause, None, |_, _, _, _| {})
+            .break_value()
     }
 }
 impl Goal for BreathAir {
@@ -5034,7 +5027,68 @@ mod check_and_perform_attack_tests {
 
 #[cfg(test)]
 mod breath_air_tests {
-    use super::BreathAir;
+    use super::{BreathAir, Cx, Goal, Mob};
+    use mod_api::{
+        EntityMoveEvent, Flow, Hooks, LivingTravelEvent, LivingTravelMovedEvent, LoopContext,
+    };
+    use std::sync::{Arc, Mutex};
+    use sunrise_core::geometry::Vec3;
+
+    /// Which hooks one body's moves reached.
+    struct Heard(Arc<Mutex<Vec<&'static str>>>);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for Heard {
+        fn living_travel(&self, _: &dyn LoopContext, _: &mut LivingTravelEvent<'_>) -> Flow {
+            self.0.lock().unwrap().push("living_travel");
+            Flow::Continue
+        }
+        fn living_travel_moved(&self, _: &dyn LoopContext, _: &mut LivingTravelMovedEvent<'_>) {
+            self.0.lock().unwrap().push("living_travel_moved");
+        }
+        fn entity_move(&self, _: &dyn LoopContext, _: &mut EntityMoveEvent<'_>) -> Flow {
+            self.0.lock().unwrap().push("entity_move");
+            Flow::Continue
+        }
+    }
+
+    /// `BreathAirGoal.tick` calls `moveRelative` and `Entity.move` itself, never
+    /// `LivingEntity.travel`: its move reaches `entity_move` and neither travel hook.
+    #[test]
+    #[ignore = "daily"]
+    fn a_breath_air_move_hears_neither_travel_hook() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![mod_api::ModEntry::new(
+            "heard",
+            Box::new(Heard(Arc::clone(&heard))),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            assert!(
+                crate::mobs::world::with_test_world(&[], |w, types| {
+                    let mut mob = Mob::new(
+                        1,
+                        Arc::new(types.types["minecraft:dolphin"].clone()),
+                        Vec3::new(0.5, 80.0, 0.5),
+                        0.0,
+                    );
+                    mob.velocity = Vec3::new(0.5, 0.0, 0.0);
+                    let mut test_level = crate::health::TestLevel::new(0);
+                    let mut events = Vec::new();
+                    BreathAir::default().tick(
+                        &mut mob,
+                        &mut Cx {
+                            w,
+                            level: &mut test_level.level(),
+                            events: &mut events,
+                        },
+                    );
+                }),
+                "prepared resources are required"
+            );
+        });
+        assert_eq!(*heard.lock().unwrap(), vec!["entity_move"]);
+    }
 
     #[test]
     fn searches_neighbor_columns_in_vanilla_order() {

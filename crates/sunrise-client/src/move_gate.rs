@@ -88,6 +88,14 @@ pub fn arm_with<'k>(
     arm_with_controlled(gate, context, entity, kind, cause, delta, false);
 }
 
+/// Whether a movement hook's body is one a client controls: a player, or what
+/// the caller knows is driven by one (`controlled`). The one place the rule
+/// "a player is client-controlled" is written; `side = "server"` movement
+/// listeners are skipped for these bodies.
+pub(crate) fn client_controlled_body(kind: &str, controlled: bool) -> bool {
+    controlled || kind == "minecraft:player"
+}
+
 /// [`arm_with`] with an explicit `client_controlled` flag for a body a client
 /// controls (a player, or a vehicle a player is driving): `side = "server"`
 /// listeners are skipped for those bodies.
@@ -109,7 +117,7 @@ pub fn arm_with_controlled<'k>(
         return;
     }
     let kind = kind();
-    let client_controlled = client_controlled || &*kind == "minecraft:player";
+    let client_controlled = client_controlled_body(&kind, client_controlled);
     let mut replaced = [delta.x, delta.y, delta.z];
     let mut canceled = false;
     let reader = sunrise_client_render::api_context::LoopReader(context);

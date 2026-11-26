@@ -120,7 +120,7 @@ pub fn decide_controlled(
     if !mod_api::__private::listened(mod_api::HookId::LivingTravel) {
         return true;
     }
-    let client_controlled = client_controlled || kind == "minecraft:player";
+    let client_controlled = crate::move_gate::client_controlled_body(kind, client_controlled);
     let mode = mode_of(mode());
     let mut replaced_input = [input.x, input.y, input.z];
     let mut replaced_velocity = [velocity.x, velocity.y, velocity.z];
@@ -188,7 +188,7 @@ pub fn moved_controlled(
     if !mod_api::__private::listened(mod_api::HookId::LivingTravelMoved) {
         return;
     }
-    let client_controlled = client_controlled || kind == "minecraft:player";
+    let client_controlled = crate::move_gate::client_controlled_body(kind, client_controlled);
     let mut replaced = [velocity.x, velocity.y, velocity.z];
     let reader = sunrise_client_render::api_context::LoopReader(context);
     mod_api::dispatch_living_travel_moved_for(
