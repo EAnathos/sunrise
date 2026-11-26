@@ -7,7 +7,8 @@
 //! `SUNRISE_SDK_BASE` (a URL or a folder) replaces the releases' base for a mirror or offline use;
 //! the checks are the same. Other builds (an update's target, a fit test's builds) are fetched the
 //! same way into `.sunrise/cache/<build id>/`, with their build data unpacked there when a command
-//! reads it.
+//! reads it. `hooks` only reads: [`prepared_sdk`] takes the pinned SDK when `.sunrise/sdk/` already
+//! holds it verified, and otherwise refuses without a request or a write.
 use mod_surface::{ReadError as SurfaceError, Surface};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -219,13 +220,43 @@ fn fetch_pinned_from(
     project: &Path,
     build: &str,
 ) -> Result<PinnedSdk, String> {
+    fetch(base, keys, build, &project_sdk_dir(project)?, true)
+}
+
+/// The project's `.sunrise/sdk/`, once neither it nor `.sunrise` is a link: through one the
+/// cache's reads, removal and writes would leave the project.
+fn project_sdk_dir(project: &Path) -> Result<PathBuf, String> {
     let dir = project.join(DIR);
-    // A linked `.sunrise` or `.sunrise/sdk` would send the cache's removal and writes outside
-    // the project.
     for folder in dir.ancestors().take(2) {
         crate::internals::check_output_dir(folder)?;
     }
-    fetch(base, keys, build, &dir, true)
+    Ok(dir)
+}
+
+/// The SDK the project at `project` pins, only when its `.sunrise/sdk/` already holds it, verified
+/// as `fetch` verifies a kept one. A miss or a failed check is refused with nothing fetched,
+/// created, removed or repaired: `check` prepares the folder.
+pub(crate) fn prepared_sdk(project: &Path) -> Result<PinnedSdk, String> {
+    prepared_sdk_from(&keys(), project, &pin(project)?)
+}
+
+fn prepared_sdk_from(keys: &[PublicKey], project: &Path, build: &str) -> Result<PinnedSdk, String> {
+    let dir = project_sdk_dir(project)?;
+    let prepare = "run `cargo sunrise-mod check` to fetch and verify it";
+    if !CacheStamp::new(build, keys).matches(&dir) {
+        return Err(format!(
+            "{} holds no SDK for build {build} under the trusted keys; {prepare}",
+            dir.display()
+        ));
+    }
+    kept(keys, build, &dir)
+        .map(|sdk| sdk.pinned(dir.clone()))
+        .map_err(|e| {
+            format!(
+                "{} does not verify against its signed sums ({e}); {prepare}",
+                dir.display()
+            )
+        })
 }
 
 /// The game checkout the project at `project` builds against, when its `sunrise-mod-api`
@@ -540,24 +571,7 @@ fn fetch_verified(
     let tag = format!("sdk-{build}");
     let stamp = CacheStamp::new(build, keys);
     if stamp.matches(dir) {
-        // The stamp only says which build and keys the folder was made for, and the folder may
-        // come from the checkout: what is read from it is verified again against its signed sums.
-        let read = |name: &str| {
-            crate::bounded::read_bytes(&dir.join(name), SMALL, crate::bounded::Symlinks::Refuse)
-                .map_err(|e| e.to_string())
-        };
-        let kept = (|| {
-            verified(
-                &tag,
-                keys,
-                build,
-                &read(sunrise_release_sign::SUMS)?,
-                &read(sunrise_release_sign::SIGNATURE)?,
-                &read(sdk::INDEX)?,
-                read(SURFACE)?,
-            )
-        })();
-        match kept {
+        match kept(keys, build, dir) {
             Ok(sdk) => return Ok(sdk),
             Err(e) => println!(
                 "{} does not verify against its signed sums ({e}); fetching it again",
@@ -590,6 +604,24 @@ fn fetch_verified(
     write(sdk::INDEX, &bytes)?;
     stamp.write(dir)?;
     Ok(sdk)
+}
+
+/// The SDK kept in `dir`, verified again against its signed sums. The stamp only says which build
+/// and keys the folder was made for, and the folder may come from the checkout.
+fn kept(keys: &[PublicKey], build: &str, dir: &Path) -> Result<VerifiedSdk, String> {
+    let read = |name: &str| {
+        crate::bounded::read_bytes(&dir.join(name), SMALL, crate::bounded::Symlinks::Refuse)
+            .map_err(|e| e.to_string())
+    };
+    verified(
+        &format!("sdk-{build}"),
+        keys,
+        build,
+        &read(sunrise_release_sign::SUMS)?,
+        &read(sunrise_release_sign::SIGNATURE)?,
+        &read(sdk::INDEX)?,
+        read(SURFACE)?,
+    )
 }
 
 /// The SDK index `bytes` and the original surface bytes: the signed sums bind the index,
