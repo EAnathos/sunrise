@@ -366,7 +366,7 @@ struct TargetState<'a> {
 
 /// Why a render pipeline was not built for a target.
 #[derive(Debug)]
-enum PipelineBuildError {
+pub enum PipelineBuildError {
     /// `PolygonMode::Line` on a device without `POLYGON_MODE_LINE`.
     PolygonLineUnsupported,
     /// The pipeline states a depth test or write, and the target has no depth attachment.
@@ -388,6 +388,136 @@ impl std::fmt::Display for PipelineBuildError {
         }
     }
 }
+
+/// Why one pipeline could not be built on the device.
+#[derive(Debug)]
+pub enum PipelineCompileError {
+    /// A textured pipeline was built where no texture can be bound.
+    NoTexture,
+    /// The pipeline's texture sprite is in none of the atlases.
+    NoSuchSprite { name: String },
+    /// A vertex binding index at or above the device's `max_vertex_buffers`.
+    VertexBinding { binding: u8, limit: u32 },
+    /// A set-1 buffer binding whose declared minimum size exceeds the device's binding limit.
+    BindingTooLarge {
+        kind: &'static str,
+        name: String,
+        min_size: u32,
+        limit_name: &'static str,
+        limit: u64,
+    },
+    /// A storage image whose shader declares no texel format a render target can have.
+    StorageImageFormat { name: String },
+    /// A storage image access this engine does not know.
+    StorageImageAccess { name: String },
+    /// A bind-group entry kind this engine does not know.
+    BindEntryKind { name: String },
+    /// More set-1 bindings of one kind than the device allows per stage or layout.
+    Set1Count {
+        what: &'static str,
+        count: u32,
+        limit_name: &'static str,
+        limit: u32,
+    },
+    /// The linear-light variant of the fragment stage did not translate.
+    LinearLightDecode(String),
+    /// The device refused the pipeline's shaders or layouts.
+    Gpu(wgpu::Error),
+    /// The device refused the pipeline's state for its target.
+    Pipeline(PipelineBuildError),
+    /// The device refused an OIT stage's shaders or layouts.
+    OitStageGpu { stage: usize, error: wgpu::Error },
+    /// The device refused an OIT stage's pipeline.
+    OitStagePipeline {
+        stage: usize,
+        error: PipelineBuildError,
+    },
+}
+
+impl std::fmt::Display for PipelineCompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoTexture => f.write_str("no texture can be bound here"),
+            Self::NoSuchSprite { name } => write!(
+                f,
+                "its texture sprite {name}: {}",
+                crate::mod_pipelines::texture_refusal(mod_api::PipelineTextureError::NoSuchSprite)
+            ),
+            Self::VertexBinding { binding, limit } => write!(
+                f,
+                "vertex binding {binding} exceeds adapter limit max_vertex_buffers ({limit})"
+            ),
+            Self::BindingTooLarge {
+                kind,
+                name,
+                min_size,
+                limit_name,
+                limit,
+            } => write!(
+                f,
+                "{kind} buffer `{name}` min_size ({min_size}) exceeds device {limit_name} ({limit})"
+            ),
+            Self::StorageImageFormat { name } => write!(
+                f,
+                "storage image `{name}` needs a `layout(rgba8)`, `layout(rgba16f)` or `layout(r32f)` declaration in its shader"
+            ),
+            Self::StorageImageAccess { name } => {
+                write!(f, "unsupported storage image access for `{name}`")
+            }
+            Self::BindEntryKind { name } => {
+                write!(f, "unsupported bind-group entry kind for `{name}`")
+            }
+            Self::Set1Count {
+                what,
+                count,
+                limit_name,
+                limit,
+            } => write!(
+                f,
+                "set-1 {what} count ({count}) exceeds device {limit_name} ({limit})"
+            ),
+            Self::LinearLightDecode(error) => {
+                write!(f, "linear-light fragment decode failed: {error}")
+            }
+            Self::Gpu(error) => write!(f, "{error}"),
+            Self::Pipeline(error) => write!(f, "{error}"),
+            Self::OitStageGpu { stage, error } => write!(f, "OIT stage {stage}: {error}"),
+            Self::OitStagePipeline { stage, error } => write!(f, "OIT stage {stage}: {error}"),
+        }
+    }
+}
+
+/// A required pipeline the device refused.
+#[derive(Debug)]
+pub struct RefusedBuild {
+    pub id: Identifier,
+    pub owner: String,
+    pub cause: PipelineCompileError,
+}
+
+/// A load whose required pipelines the device refused: every one of them, in slot order.
+#[derive(Debug)]
+pub struct ModPipelinesError {
+    pub refused: Vec<RefusedBuild>,
+}
+
+impl std::fmt::Display for ModPipelinesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, refused) in self.refused.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(
+                f,
+                "required {}",
+                gpu_refusal(&refused.id, &refused.owner, &refused.cause)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ModPipelinesError {}
 
 /// The depth-stencil state of a pipeline of `state` drawn into `target`. A pipeline that states
 /// depth (`Some`) needs a depth attachment: on a depthless target it is refused instead of
@@ -567,14 +697,15 @@ struct OwnedVertexBufferLayout {
 fn build_vertex_layouts(
     bindings: &[(u8, VertexFormat)],
     max_vertex_buffers: u32,
-) -> Result<Vec<OwnedVertexBufferLayout>, String> {
+) -> Result<Vec<OwnedVertexBufferLayout>, PipelineCompileError> {
     let mut out = Vec::with_capacity(bindings.len());
     let mut next_location = 0u32;
     for (binding, fmt) in bindings {
         if u32::from(*binding) >= max_vertex_buffers {
-            return Err(format!(
-                "vertex binding {binding} exceeds adapter limit max_vertex_buffers ({max_vertex_buffers})"
-            ));
+            return Err(PipelineCompileError::VertexBinding {
+                binding: *binding,
+                limit: max_vertex_buffers,
+            });
         }
         let mut attributes = Vec::with_capacity(fmt.attributes.len());
         for attr in &fmt.attributes {
@@ -1051,7 +1182,7 @@ fn build_set1_layout(
         Vec<CompiledSet1Entry>,
         Option<(u32, u32)>,
     ),
-    String,
+    PipelineCompileError,
 > {
     if built.bind_group_layout.is_empty() && built.push_constant_size == 0 {
         return Ok((None, Vec::new(), None));
@@ -1070,10 +1201,13 @@ fn build_set1_layout(
         match entry.kind {
             BindingKind::UniformBuffer { min_size } => {
                 if u64::from(min_size) > limits.max_uniform_buffer_binding_size {
-                    return Err(format!(
-                        "uniform buffer `{}` min_size ({min_size}) exceeds device max_uniform_buffer_binding_size ({})",
-                        entry.name, limits.max_uniform_buffer_binding_size
-                    ));
+                    return Err(PipelineCompileError::BindingTooLarge {
+                        kind: "uniform",
+                        name: entry.name.to_string(),
+                        min_size,
+                        limit_name: "max_uniform_buffer_binding_size",
+                        limit: limits.max_uniform_buffer_binding_size,
+                    });
                 }
                 uniform_count += 1;
                 dynamic_uniform_count += 1;
@@ -1152,10 +1286,13 @@ fn build_set1_layout(
                 min_size,
             } => {
                 if u64::from(min_size) > limits.max_storage_buffer_binding_size {
-                    return Err(format!(
-                        "storage buffer `{}` min_size ({min_size}) exceeds device max_storage_buffer_binding_size ({})",
-                        entry.name, limits.max_storage_buffer_binding_size
-                    ));
+                    return Err(PipelineCompileError::BindingTooLarge {
+                        kind: "storage",
+                        name: entry.name.to_string(),
+                        min_size,
+                        limit_name: "max_storage_buffer_binding_size",
+                        limit: limits.max_storage_buffer_binding_size,
+                    });
                 }
                 storage_count += 1;
                 // wgpu's gate: a writable storage buffer is visible to the vertex stage only on
@@ -1194,10 +1331,9 @@ fn build_set1_layout(
             BindingKind::StorageImage { access } => {
                 storage_image_count += 1;
                 let Some(format) = storage_image_format(built, next_binding) else {
-                    return Err(format!(
-                        "storage image `{}` needs a `layout(rgba8)`, `layout(rgba16f)` or `layout(r32f)` declaration in its shader",
-                        entry.name
-                    ));
+                    return Err(PipelineCompileError::StorageImageFormat {
+                        name: entry.name.to_string(),
+                    });
                 };
                 let (access, read_only) = match access {
                     mod_api::StorageImageAccess::WriteOnly => {
@@ -1210,10 +1346,9 @@ fn build_set1_layout(
                         (wgpu::StorageTextureAccess::ReadWrite, false)
                     }
                     _ => {
-                        return Err(format!(
-                            "unsupported storage image access for `{}`",
-                            entry.name
-                        ));
+                        return Err(PipelineCompileError::StorageImageAccess {
+                            name: entry.name.to_string(),
+                        });
                     }
                 };
                 // As for storage buffers, wgpu lets only a device with
@@ -1246,10 +1381,9 @@ fn build_set1_layout(
                 next_binding += 1;
             }
             _ => {
-                return Err(format!(
-                    "unsupported bind-group entry kind for `{}`",
-                    entry.name
-                ));
+                return Err(PipelineCompileError::BindEntryKind {
+                    name: entry.name.to_string(),
+                });
             }
         }
     }
@@ -1270,41 +1404,52 @@ fn build_set1_layout(
     } else {
         None
     };
-    if dynamic_uniform_count > limits.max_dynamic_uniform_buffers_per_pipeline_layout {
-        return Err(format!(
-            "set-1 uniform buffer count ({dynamic_uniform_count}) exceeds device max_dynamic_uniform_buffers_per_pipeline_layout ({})",
-            limits.max_dynamic_uniform_buffers_per_pipeline_layout
-        ));
-    }
-    if uniform_count > limits.max_uniform_buffers_per_shader_stage {
-        return Err(format!(
-            "set-1 uniform buffer count ({uniform_count}) exceeds device max_uniform_buffers_per_shader_stage ({})",
-            limits.max_uniform_buffers_per_shader_stage
-        ));
-    }
-    if texture_count > limits.max_sampled_textures_per_shader_stage {
-        return Err(format!(
-            "set-1 sampled texture count ({texture_count}) exceeds device max_sampled_textures_per_shader_stage ({})",
-            limits.max_sampled_textures_per_shader_stage
-        ));
-    }
-    if sampler_count > limits.max_samplers_per_shader_stage {
-        return Err(format!(
-            "set-1 sampler count ({sampler_count}) exceeds device max_samplers_per_shader_stage ({})",
-            limits.max_samplers_per_shader_stage
-        ));
-    }
-    if storage_count > limits.max_storage_buffers_per_shader_stage {
-        return Err(format!(
-            "set-1 storage/texel buffer count ({storage_count}) exceeds device max_storage_buffers_per_shader_stage ({})",
-            limits.max_storage_buffers_per_shader_stage
-        ));
-    }
-    if storage_image_count > limits.max_storage_textures_per_shader_stage {
-        return Err(format!(
-            "set-1 storage image count ({storage_image_count}) exceeds device max_storage_textures_per_shader_stage ({})",
-            limits.max_storage_textures_per_shader_stage
-        ));
+    for (what, count, limit_name, limit) in [
+        (
+            "uniform buffer",
+            dynamic_uniform_count,
+            "max_dynamic_uniform_buffers_per_pipeline_layout",
+            limits.max_dynamic_uniform_buffers_per_pipeline_layout,
+        ),
+        (
+            "uniform buffer",
+            uniform_count,
+            "max_uniform_buffers_per_shader_stage",
+            limits.max_uniform_buffers_per_shader_stage,
+        ),
+        (
+            "sampled texture",
+            texture_count,
+            "max_sampled_textures_per_shader_stage",
+            limits.max_sampled_textures_per_shader_stage,
+        ),
+        (
+            "sampler",
+            sampler_count,
+            "max_samplers_per_shader_stage",
+            limits.max_samplers_per_shader_stage,
+        ),
+        (
+            "storage/texel buffer",
+            storage_count,
+            "max_storage_buffers_per_shader_stage",
+            limits.max_storage_buffers_per_shader_stage,
+        ),
+        (
+            "storage image",
+            storage_image_count,
+            "max_storage_textures_per_shader_stage",
+            limits.max_storage_textures_per_shader_stage,
+        ),
+    ] {
+        if count > limit {
+            return Err(PipelineCompileError::Set1Count {
+                what,
+                count,
+                limit_name,
+                limit,
+            });
+        }
     }
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Mod pipeline set-1"),
@@ -1313,16 +1458,310 @@ fn build_set1_layout(
     Ok((Some(layout), compiled_entries, push_constant_slot))
 }
 
-fn align_up_usize(value: usize, align: usize) -> usize {
-    if align <= 1 {
-        return value;
+/// The device limits set-1 staging is checked against.
+struct Set1Limits {
+    ubo_align: usize,
+    storage_align: usize,
+    max_buffer: u64,
+    max_uniform: u64,
+    max_texel: u64,
+}
+
+impl Set1Limits {
+    fn new(device: &wgpu::Device) -> Self {
+        let limits = device.limits();
+        Self {
+            ubo_align: (limits.min_uniform_buffer_offset_alignment as usize).max(16),
+            storage_align: (limits.min_storage_buffer_offset_alignment as usize).max(4),
+            max_buffer: limits.max_buffer_size,
+            max_uniform: limits
+                .max_uniform_buffer_binding_size
+                .min(limits.max_buffer_size),
+            max_texel: limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size),
+        }
     }
-    let rem = value % align;
-    if rem == 0 {
-        value
-    } else {
-        value + (align - rem)
+}
+
+/// Where one draw's inline uniforms (and push constants) and texel buffers were staged: each
+/// span is `(offset, bound size)` within its staging vector.
+struct StagedSet1 {
+    inline_spans: Vec<(u32, u64)>,
+    texel_spans: Vec<(u64, u64)>,
+}
+
+/// Stage one draw's inline uniforms, push constants and texel buffers (read from the pools they
+/// were queued in) at the end of `inline_staging` and `texel_staging`, each span aligned and
+/// within the device's buffer and binding limits. `None` when the pipeline has no set-1 layout,
+/// the draw's `bindings` do not match it, or a range is missing, empty, misaligned or too large:
+/// the draw is skipped.
+fn stage_set1(
+    compiled: &Compiled,
+    bindings: &ResolvedDrawBindings,
+    pools: (&[u8], &[u8]),
+    limits: &Set1Limits,
+    inline_staging: &mut Vec<u8>,
+    texel_staging: &mut Vec<u8>,
+) -> Option<StagedSet1> {
+    let (inline_pool, texel_pool) = pools;
+    compiled.set1_layout.as_ref()?;
+    if bindings.entries.len() != compiled.set1_entries.len() {
+        return None;
     }
+    let mut stage_inline = |slice: &[u8], min_size: usize| {
+        let start = inline_staging.len().next_multiple_of(limits.ubo_align);
+        let padded_len = slice.len().max(min_size).next_multiple_of(16);
+        if padded_len as u64 > limits.max_uniform || (start + padded_len) as u64 > limits.max_buffer
+        {
+            return None;
+        }
+        inline_staging.resize(start, 0);
+        inline_staging.extend_from_slice(slice);
+        inline_staging.resize(start + padded_len, 0);
+        Some((start as u32, padded_len as u64))
+    };
+    let mut inline_spans = Vec::new();
+    let mut texel_spans = Vec::new();
+    for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
+        match (entry, spec.kind) {
+            (
+                ResolvedSet1Entry::InlineUniform { byte_range },
+                BindingKind::UniformBuffer { min_size },
+            ) => {
+                let slice = inline_pool.get(byte_range.clone())?;
+                inline_spans.push(stage_inline(slice, min_size as usize)?);
+            }
+            (ResolvedSet1Entry::TexelBuffer { byte_range }, BindingKind::TexelBuffer { .. }) => {
+                let slice = texel_pool.get(byte_range.clone())?;
+                if slice.is_empty() || !slice.len().is_multiple_of(4) {
+                    return None;
+                }
+                let start = texel_staging.len().next_multiple_of(limits.storage_align);
+                if slice.len() as u64 > limits.max_texel
+                    || (start + slice.len()) as u64 > limits.max_buffer
+                {
+                    return None;
+                }
+                texel_staging.resize(start, 0);
+                texel_staging.extend_from_slice(slice);
+                texel_spans.push((start as u64, slice.len() as u64));
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, pc_size)) = compiled.push_constant_slot {
+        let slice = inline_pool.get(bindings.push_constants.clone()?)?;
+        inline_spans.push(stage_inline(slice, pc_size as usize)?);
+    }
+    Some(StagedSet1 {
+        inline_spans,
+        texel_spans,
+    })
+}
+
+/// The GPU buffers staged inline uniforms and texel buffers were uploaded to, with the byte
+/// offset each staging vector starts at in its buffer.
+struct Set1Buffers<'a> {
+    inline: Option<&'a wgpu::Buffer>,
+    inline_base: u32,
+    texel: Option<&'a wgpu::Buffer>,
+    texel_base: u64,
+}
+
+/// The uses of one pass that make a draw's bindings unusable: `scope` is the pass the draw runs
+/// in as the caller's conflict scans keyed it.
+struct Set1Conflicts<'a> {
+    scope: u32,
+    storage: &'a HashSet<(u32, u64)>,
+    targets: &'a HashSet<TargetLevel>,
+}
+
+/// One draw's set-1 bind group entries in declaration order, with what a cached bind group is
+/// keyed by and the dynamic offsets it is set with.
+struct Set1Bound<'a> {
+    entries: Vec<wgpu::BindGroupEntry<'a>>,
+    dynamic_offsets: Vec<u32>,
+    key: Vec<Set1ResourceKey>,
+}
+
+/// The set-1 bind group entries of a draw staged as `staged`, for the main pass and offscreen
+/// passes alike. `None` when a binding does not match the pipeline's layout, a storage image's
+/// format differs from the shader's, or a storage buffer or render target level is used in
+/// conflicting ways in the pass (`conflicts`): the draw is skipped.
+fn bind_set1<'a>(
+    compiled: &'a Compiled,
+    bindings: &'a ResolvedDrawBindings,
+    staged: &StagedSet1,
+    buffers: &Set1Buffers<'a>,
+    conflicts: &Set1Conflicts<'_>,
+) -> Option<Set1Bound<'a>> {
+    let mut bound = Set1Bound {
+        entries: Vec::new(),
+        dynamic_offsets: Vec::new(),
+        key: Vec::with_capacity(
+            compiled.set1_entries.len() + usize::from(compiled.push_constant_slot.is_some()),
+        ),
+    };
+    let mut inline_cursor = 0usize;
+    let mut texel_cursor = 0usize;
+    for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
+        match (entry, spec.kind) {
+            (
+                ResolvedSet1Entry::UniformBuffer {
+                    id,
+                    buffer,
+                    byte_len,
+                },
+                BindingKind::UniformBuffer { .. },
+            ) => {
+                bound
+                    .key
+                    .push(Set1ResourceKey::RetainedUniform(*id, *byte_len));
+                bound.dynamic_offsets.push(0);
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(*byte_len),
+                    }),
+                });
+            }
+            (ResolvedSet1Entry::InlineUniform { .. }, BindingKind::UniformBuffer { .. }) => {
+                let (offset, size) = staged.inline_spans[inline_cursor];
+                inline_cursor += 1;
+                bound.key.push(Set1ResourceKey::InlineUniform(size));
+                bound.dynamic_offsets.push(buffers.inline_base + offset);
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: buffers.inline?,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size),
+                    }),
+                });
+            }
+            (
+                ResolvedSet1Entry::Texture {
+                    view_id,
+                    view,
+                    mips,
+                },
+                BindingKind::CombinedImageSampler { .. },
+            ) => {
+                if mips
+                    .as_ref()
+                    .is_some_and(|mips| mips_conflict(conflicts.targets, conflicts.scope, mips))
+                {
+                    return None;
+                }
+                bound.key.push(Set1ResourceKey::Texture(*view_id));
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding + 1,
+                    resource: wgpu::BindingResource::Sampler(spec.sampler.as_ref()?),
+                });
+            }
+            (ResolvedSet1Entry::TexelBuffer { .. }, BindingKind::TexelBuffer { .. }) => {
+                let (offset, size) = staged.texel_spans[texel_cursor];
+                texel_cursor += 1;
+                bound.key.push(Set1ResourceKey::TexelBuffer(offset, size));
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: buffers.texel?,
+                        offset: buffers.texel_base + offset,
+                        size: wgpu::BufferSize::new(size),
+                    }),
+                });
+            }
+            (
+                ResolvedSet1Entry::StorageBuffer {
+                    id,
+                    buffer,
+                    offset,
+                    size,
+                },
+                BindingKind::StorageBuffer { .. },
+            ) => {
+                if conflicts.storage.contains(&(conflicts.scope, *id)) {
+                    return None;
+                }
+                bound
+                    .key
+                    .push(Set1ResourceKey::Storage(*id, *offset, *size));
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: *offset,
+                        size: wgpu::BufferSize::new(*size),
+                    }),
+                });
+            }
+            (
+                ResolvedSet1Entry::StorageImage {
+                    view_id,
+                    view,
+                    format,
+                    mips,
+                },
+                BindingKind::StorageImage { .. },
+            ) => {
+                if spec.storage_format != Some(*format)
+                    || mips_conflict(conflicts.targets, conflicts.scope, mips)
+                {
+                    return None;
+                }
+                bound.key.push(Set1ResourceKey::StorageImage(*view_id));
+                bound.entries.push(wgpu::BindGroupEntry {
+                    binding: spec.binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+            }
+            _ => return None,
+        }
+    }
+    if let Some((binding, _)) = compiled.push_constant_slot {
+        let (offset, size) = staged.inline_spans[inline_cursor];
+        bound.key.push(Set1ResourceKey::InlineUniform(size));
+        bound.dynamic_offsets.push(buffers.inline_base + offset);
+        bound.entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: buffers.inline?,
+                offset: 0,
+                size: wgpu::BufferSize::new(size),
+            }),
+        });
+    }
+    Some(bound)
+}
+
+/// The set-1 bind group of `layout` over `entries`, or `None` (logged, as `what`'s) when the
+/// device refuses it.
+fn create_set1_bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    what: &str,
+    layout: &wgpu::BindGroupLayout,
+    entries: &[wgpu::BindGroupEntry<'_>],
+) -> Option<wgpu::BindGroup> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries,
+    });
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        log::warn!("Sunrise: {what}'s set-1 bindings were refused: {error}");
+        return None;
+    }
+    Some(group)
 }
 
 impl ModPipelines {
@@ -1540,7 +1979,7 @@ impl ModPipelines {
         variants: &[sunrise_glsl::Translated; 3],
         sprite_binding: Option<&(wgpu::TextureView, [f32; 4])>,
         set1_layout: Option<&wgpu::BindGroupLayout>,
-    ) -> Result<CompiledOit, String> {
+    ) -> Result<CompiledOit, PipelineCompileError> {
         use wgpu::util::DeviceExt;
         let sprite = sprite_binding.map(|(view, rect)| {
             let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1645,7 +2084,10 @@ impl ModPipelines {
             let internal = pollster::block_on(internal.pop());
             let validation = pollster::block_on(validation.pop());
             if let Some(error) = internal.or(validation) {
-                return Err(format!("OIT stage {stage_idx}: {error}"));
+                return Err(PipelineCompileError::OitStageGpu {
+                    stage: stage_idx,
+                    error,
+                });
             }
             let label = format!("{id}/oit/{stage_idx}");
             let pipeline = Self::build_oit_render_pipeline(
@@ -1658,7 +2100,10 @@ impl ModPipelines {
                 state,
                 stage,
             )
-            .map_err(|e| format!("OIT stage {stage_idx}: {e}"))?;
+            .map_err(|error| PipelineCompileError::OitStagePipeline {
+                stage: stage_idx,
+                error,
+            })?;
             built_stages.push(CompiledOitStage {
                 pipeline,
                 pipeline_layout,
@@ -1687,19 +2132,16 @@ impl ModPipelines {
         device: &wgpu::Device,
         built: &Built,
         textures: Option<TextureSources<'_>>,
-    ) -> Result<Compiled, String> {
+    ) -> Result<Compiled, PipelineCompileError> {
         use wgpu::util::DeviceExt;
         let sprite_binding = match &built.texture {
             None => None,
             Some(BuiltTexture::Sprite(name)) => {
-                let sources = textures.ok_or("no texture can be bound here")?;
+                let sources = textures.ok_or(PipelineCompileError::NoTexture)?;
                 let Some(rect) = (sources.sprite)(name) else {
-                    return Err(format!(
-                        "its texture sprite {name}: {}",
-                        crate::mod_pipelines::texture_refusal(
-                            mod_api::PipelineTextureError::NoSuchSprite
-                        )
-                    ));
+                    return Err(PipelineCompileError::NoSuchSprite {
+                        name: name.to_string(),
+                    });
                 };
                 Some((sources.atlas.clone(), rect))
             }
@@ -1739,7 +2181,7 @@ impl ModPipelines {
                     &built.fragment_expanded,
                     &options,
                 )
-                .map_err(|e| format!("linear-light fragment decode failed: {e}"))?,
+                .map_err(PipelineCompileError::LinearLightDecode)?,
             )
         } else {
             None
@@ -1869,7 +2311,7 @@ impl ModPipelines {
         let internal = pollster::block_on(internal.pop());
         let validation = pollster::block_on(validation.pop());
         if let Some(error) = internal.or(validation) {
-            return Err(error.to_string());
+            return Err(PipelineCompileError::Gpu(error));
         }
         let pipeline = Self::build_render_pipeline(
             device,
@@ -1888,7 +2330,7 @@ impl ModPipelines {
                 write_mask: wgpu::ColorWrites::ALL,
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(PipelineCompileError::Pipeline)?;
         let oit = if let Some(variants) = &built.oit
             && super::oit::supported(device)
         {
@@ -2071,7 +2513,7 @@ impl ModPipelines {
         device: &wgpu::Device,
         set: &Pipelines,
         textures: Option<TextureSources<'_>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModPipelinesError> {
         self.build_with(set, |this, built| this.pipeline(device, built, textures))?;
         self.compute.build(device, set.compute());
         Ok(())
@@ -2080,8 +2522,8 @@ impl ModPipelines {
     fn build_with(
         &mut self,
         set: &Pipelines,
-        compile: impl Fn(&Self, &Built) -> Result<Compiled, String>,
-    ) -> Result<(), String> {
+        compile: impl Fn(&Self, &Built) -> Result<Compiled, PipelineCompileError>,
+    ) -> Result<(), ModPipelinesError> {
         if set.generation() == self.generation {
             return Ok(());
         }
@@ -2097,17 +2539,24 @@ impl ModPipelines {
                     .ok()
             })
             .collect();
-        let required: Vec<_> = refused
-            .iter()
-            .filter(|(_, built, _)| !built.optional)
-            .map(|(_, built, error)| format!("required {}", gpu_refusal(built, error)))
-            .collect();
+        let (required, optional): (Vec<_>, Vec<_>) = refused
+            .into_iter()
+            .partition(|(_, built, _)| !built.optional);
         if !required.is_empty() {
-            return Err(required.join("; "));
+            return Err(ModPipelinesError {
+                refused: required
+                    .into_iter()
+                    .map(|(_, built, cause)| RefusedBuild {
+                        id: built.id.clone(),
+                        owner: built.owner.to_string(),
+                        cause,
+                    })
+                    .collect(),
+            });
         }
-        for (slot, built, error) in refused {
+        for (slot, built, error) in optional {
             if set.invalidate(slot) {
-                log::warn!("Sunrise: {}", gpu_refusal(built, &error));
+                log::warn!("Sunrise: {}", gpu_refusal(&built.id, &built.owner, &error));
             }
         }
         for (slot, pipeline) in pipelines.iter().enumerate() {
@@ -2656,6 +3105,50 @@ impl ModPipelines {
         max_index_quads
     }
 
+    /// Find the storage buffers `draws` bind both read-only and read-write in one pass, as
+    /// `(pass scope, slot, bindings)`, into `storage_conflicts` (their draws are skipped), and
+    /// warn once per buffer. wgpu gives a buffer written by shaders one usage for the whole pass:
+    /// a buffer bound read-write and read-only within one pass is refused before any GPU call,
+    /// and so is one bound twice in a draw with a writable binding. A buffer may be read-only in
+    /// one pass and read-write in another, so the check is scoped to the pass.
+    fn find_storage_conflicts<'b>(
+        &mut self,
+        draws: impl Iterator<Item = (u32, usize, &'b ResolvedDrawBindings)>,
+    ) {
+        self.storage_uses.clear();
+        self.storage_conflicts.clear();
+        for (scope, slot, bindings) in draws {
+            let Some(Some(compiled)) = self.pipelines.get(slot) else {
+                continue;
+            };
+            for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
+                if let (
+                    ResolvedSet1Entry::StorageBuffer { id, .. },
+                    BindingKind::StorageBuffer { read_only, .. },
+                ) = (entry, spec.kind)
+                {
+                    let key = (scope, *id);
+                    let used = self.storage_uses.entry(key).or_default();
+                    if read_only {
+                        used.0 = true;
+                    } else {
+                        used.1 = true;
+                    }
+                    if used.0 && used.1 {
+                        self.storage_conflicts.insert(key);
+                    }
+                }
+            }
+        }
+        for &(_, id) in &self.storage_conflicts {
+            if self.warned_storage_conflicts.insert(id) {
+                log::warn!(
+                    "Sunrise: mod draws binding storage buffer {id} both read-only and read-write in one pass are skipped"
+                );
+            }
+        }
+    }
+
     /// Start a frame's offscreen passes: their persistent buffers are written from the start
     /// again, since the previous frame's passes have been submitted.
     pub fn begin_frame(&mut self) {
@@ -2791,86 +3284,31 @@ impl ModPipelines {
 
         // Stage per-draw set-1 inline uniforms and texel buffers into dedicated offscreen
         // buffers so main-pass buffers are never overwritten before submission.
-        let ubo_align = (device.limits().min_uniform_buffer_offset_alignment as usize).max(16);
-        let storage_align = (device.limits().min_storage_buffer_offset_alignment as usize).max(4);
+        let limits = Set1Limits::new(device);
+        let (ubo_align, storage_align) = (limits.ubo_align, limits.storage_align);
         let mut inline_staging: Vec<u8> = Vec::new();
         let mut texel_staging: Vec<u8> = Vec::new();
-        let mut staged_meta: Vec<Option<(Vec<(u32, u64)>, Vec<(u64, u64)>)>> =
-            Vec::with_capacity(data.draws.len());
-
-        for cmd in data.draws {
-            let Some(Some(compiled)) = self.pipelines.get(cmd.slot as usize) else {
-                staged_meta.push(None);
-                continue;
-            };
-            if compiled.set1_layout.is_none() {
-                staged_meta.push(None);
-                continue;
-            }
-            let Some(bindings) = &cmd.bindings else {
-                staged_meta.push(None);
-                continue;
-            };
-            if bindings.entries.len() != compiled.set1_entries.len() {
-                staged_meta.push(None);
-                continue;
-            }
-            let mut inline_spans = Vec::new();
-            let mut texel_spans = Vec::new();
-            let mut ok = true;
-            for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                match (entry, spec.kind) {
-                    (
-                        ResolvedSet1Entry::InlineUniform { byte_range },
-                        BindingKind::UniformBuffer { min_size },
-                    ) => {
-                        let Some(slice) = data.inline_uniforms.get(byte_range.clone()) else {
-                            ok = false;
-                            break;
-                        };
-                        let start = align_up_usize(inline_staging.len(), ubo_align);
-                        inline_staging.resize(start, 0);
-                        let padded_len = align_up_usize(slice.len().max(min_size as usize), 16);
-                        inline_staging.extend_from_slice(slice);
-                        inline_staging.resize(start + padded_len, 0);
-                        inline_spans.push((start as u32, padded_len as u64));
-                    }
-                    (
-                        ResolvedSet1Entry::TexelBuffer { byte_range },
-                        BindingKind::TexelBuffer { .. },
-                    ) => {
-                        let Some(slice) = data.texel_data.get(byte_range.clone()) else {
-                            ok = false;
-                            break;
-                        };
-                        if slice.is_empty() || !slice.len().is_multiple_of(4) {
-                            ok = false;
-                            break;
-                        }
-                        let start = align_up_usize(texel_staging.len(), storage_align);
-                        texel_staging.resize(start, 0);
-                        texel_staging.extend_from_slice(slice);
-                        texel_spans.push((start as u64, slice.len() as u64));
-                    }
-                    _ => {}
-                }
-            }
-            if ok && let Some((_, pc_size)) = compiled.push_constant_slot {
-                if let Some(ref pc_range) = bindings.push_constants
-                    && let Some(slice) = data.inline_uniforms.get(pc_range.clone())
-                {
-                    let start = align_up_usize(inline_staging.len(), ubo_align);
-                    inline_staging.resize(start, 0);
-                    let padded_len = align_up_usize(slice.len().max(pc_size as usize), 16);
-                    inline_staging.extend_from_slice(slice);
-                    inline_staging.resize(start + padded_len, 0);
-                    inline_spans.push((start as u32, padded_len as u64));
-                } else {
-                    ok = false;
-                }
-            }
-            staged_meta.push(ok.then_some((inline_spans, texel_spans)));
-        }
+        let staged: Vec<Option<StagedSet1>> = data
+            .draws
+            .iter()
+            .map(|cmd| {
+                let compiled = self.pipelines.get(cmd.slot as usize)?.as_ref()?;
+                stage_set1(
+                    compiled,
+                    cmd.bindings.as_ref()?,
+                    (data.inline_uniforms, data.texel_data),
+                    &limits,
+                    &mut inline_staging,
+                    &mut texel_staging,
+                )
+            })
+            .collect();
+        // The pass is one scope: its storage buffers are checked as the main pass's are.
+        self.find_storage_conflicts(data.draws.iter().zip(&staged).filter_map(|(cmd, set1)| {
+            set1.as_ref()?;
+            Some((0, cmd.slot as usize, cmd.bindings.as_ref()?))
+        }));
+        let no_targets = HashSet::new();
 
         let inline_base = stage_offscreen_bytes(
             &mut self.offscreen_buffers[2],
@@ -2898,145 +3336,38 @@ impl ModPipelines {
         let texel_base = texel_base.unwrap_or(0);
 
         let mut prepared_draws: Vec<PreparedDraw> = Vec::with_capacity(data.draws.len());
-        for (cmd, meta) in data.draws.iter().zip(staged_meta) {
+        for (cmd, set1) in data.draws.iter().zip(staged) {
             let Some(Some(compiled)) = self.pipelines.get(cmd.slot as usize) else {
                 continue;
             };
             let set1_bind_group = if let Some(ref set1_layout) = compiled.set1_layout {
-                let (Some(bindings), Some((inline_spans, texel_spans))) = (&cmd.bindings, meta)
-                else {
+                let (Some(bindings), Some(set1)) = (&cmd.bindings, set1) else {
                     continue;
                 };
-                let mut dynamic_offsets: Vec<u32> = Vec::new();
-                let mut bg_entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::new();
-                let mut inline_i = 0usize;
-                let mut texel_i = 0usize;
-                let mut valid = true;
-                for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                    match (entry, spec.kind) {
-                        (
-                            ResolvedSet1Entry::UniformBuffer {
-                                buffer, byte_len, ..
-                            },
-                            BindingKind::UniformBuffer { .. },
-                        ) => {
-                            dynamic_offsets.push(0);
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(*byte_len),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::InlineUniform { .. },
-                            BindingKind::UniformBuffer { .. },
-                        ) => {
-                            let (offset, size) = inline_spans[inline_i];
-                            inline_i += 1;
-                            dynamic_offsets.push(inline_base + offset);
-                            let Some(buf) = inline_buf.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: buf,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(size),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::Texture { view, .. },
-                            BindingKind::CombinedImageSampler { .. },
-                        ) => {
-                            let Some(sampler) = spec.sampler.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::TextureView(view),
-                            });
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding + 1,
-                                resource: wgpu::BindingResource::Sampler(sampler),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::TexelBuffer { .. },
-                            BindingKind::TexelBuffer { .. },
-                        ) => {
-                            let (offset, size) = texel_spans[texel_i];
-                            texel_i += 1;
-                            let Some(buf) = texel_buf.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: buf,
-                                    offset: texel_base + offset,
-                                    size: wgpu::BufferSize::new(size),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::StorageImage { view, format, .. },
-                            BindingKind::StorageImage { .. },
-                        ) => {
-                            if spec.storage_format != Some(*format) {
-                                valid = false;
-                                break;
-                            }
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::TextureView(view),
-                            });
-                        }
-                        _ => {
-                            valid = false;
-                            break;
-                        }
-                    }
-                }
-                if valid && let Some((pc_binding, _)) = compiled.push_constant_slot {
-                    let (offset, size) = inline_spans[inline_i];
-                    dynamic_offsets.push(inline_base + offset);
-                    if let Some(buf) = inline_buf.as_ref() {
-                        bg_entries.push(wgpu::BindGroupEntry {
-                            binding: pc_binding,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: buf,
-                                offset: 0,
-                                size: wgpu::BufferSize::new(size),
-                            }),
-                        });
-                    } else {
-                        valid = false;
-                    }
-                }
-                if !valid {
+                let buffers = Set1Buffers {
+                    inline: inline_buf.as_ref(),
+                    inline_base,
+                    texel: texel_buf.as_ref(),
+                    texel_base,
+                };
+                let conflicts = Set1Conflicts {
+                    scope: 0,
+                    storage: &self.storage_conflicts,
+                    targets: &no_targets,
+                };
+                let Some(bound) = bind_set1(compiled, bindings, &set1, &buffers, &conflicts) else {
                     continue;
-                }
-                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Mod offscreen set-1"),
-                    layout: set1_layout,
-                    entries: &bg_entries,
-                });
-                if let Some(error) = pollster::block_on(validation.pop()) {
-                    log::warn!(
-                        "Sunrise: a mod offscreen draw's set-1 bindings were refused: {error}"
-                    );
+                };
+                let Some(group) = create_set1_bind_group(
+                    device,
+                    "Mod offscreen set-1",
+                    "a mod offscreen draw",
+                    set1_layout,
+                    &bound.entries,
+                ) else {
                     continue;
-                }
-                Some((bg, dynamic_offsets))
+                };
+                Some((group, bound.dynamic_offsets))
             } else {
                 None
             };
@@ -3372,12 +3703,7 @@ impl ModPipelines {
         upload: Upload<'_>,
         batch: &Batch<'b>,
     ) {
-        let ubo_align = (device.limits().min_uniform_buffer_offset_alignment as usize).max(16);
-        let storage_align = (device.limits().min_storage_buffer_offset_alignment as usize).max(4);
-        let limits = device.limits();
-        let max_buffer = limits.max_buffer_size;
-        let max_uniform = limits.max_uniform_buffer_binding_size.min(max_buffer);
-        let max_texel = limits.max_storage_buffer_binding_size.min(max_buffer);
+        let limits = Set1Limits::new(device);
         self.inline_uniform_staging.clear();
         self.texel_staging.clear();
 
@@ -3388,139 +3714,53 @@ impl ModPipelines {
             scope: u32,
             prepared_idx: usize,
             slot: usize,
-            inline_spans: Vec<(u32, u64)>,
-            texel_spans: Vec<(u64, u64)>,
+            staged: StagedSet1,
         }
         let mut staged: Vec<(StagedDraw, &'b ResolvedDrawBindings)> = Vec::new();
 
-        let mut stage_list = |is_oit: bool,
-                              cmds: &'b [PipelineDraw],
-                              inline_pool: &[u8],
-                              texel_pool: &[u8]| {
-            let mut prepared_idx = 0usize;
-            for cmd in cmds {
-                let valid = if is_oit {
-                    cmd.stage < 3
-                        && self
-                            .pipelines
-                            .get(cmd.slot as usize)
-                            .and_then(Option::as_ref)
-                            .is_some_and(|c| c.oit.is_some())
-                } else {
-                    self.pipelines
+        let mut stage_list =
+            |is_oit: bool, cmds: &'b [PipelineDraw], inline_pool: &[u8], texel_pool: &[u8]| {
+                let mut prepared_idx = 0usize;
+                for cmd in cmds {
+                    let compiled = self
+                        .pipelines
                         .get(cmd.slot as usize)
-                        .and_then(Option::as_ref)
-                        .is_some()
-                };
-                if !valid {
-                    continue;
-                }
-                let idx = prepared_idx;
-                prepared_idx += 1;
-                let Some(compiled) = self
-                    .pipelines
-                    .get(cmd.slot as usize)
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                if compiled.set1_layout.is_none() {
-                    continue;
-                }
-                let Some(bindings) = &cmd.bindings else {
-                    continue;
-                };
-                if bindings.entries.len() != compiled.set1_entries.len() {
-                    continue;
-                }
-                let mut inline_spans = Vec::new();
-                let mut texel_spans = Vec::new();
-                let mut ok = true;
-                for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                    match (entry, spec.kind) {
-                        (
-                            ResolvedSet1Entry::InlineUniform { byte_range },
-                            BindingKind::UniformBuffer { min_size },
-                        ) => {
-                            let Some(slice) = inline_pool.get(byte_range.clone()) else {
-                                ok = false;
-                                break;
-                            };
-                            let start =
-                                align_up_usize(self.inline_uniform_staging.len(), ubo_align);
-                            let padded_len = align_up_usize(slice.len().max(min_size as usize), 16);
-                            if padded_len as u64 > max_uniform
-                                || (start + padded_len) as u64 > max_buffer
-                            {
-                                ok = false;
-                                break;
-                            }
-                            self.inline_uniform_staging.resize(start, 0);
-                            self.inline_uniform_staging.extend_from_slice(slice);
-                            self.inline_uniform_staging.resize(start + padded_len, 0);
-                            inline_spans.push((start as u32, padded_len as u64));
-                        }
-                        (
-                            ResolvedSet1Entry::TexelBuffer { byte_range },
-                            BindingKind::TexelBuffer { .. },
-                        ) => {
-                            let Some(slice) = texel_pool.get(byte_range.clone()) else {
-                                ok = false;
-                                break;
-                            };
-                            if slice.is_empty() || !slice.len().is_multiple_of(4) {
-                                ok = false;
-                                break;
-                            }
-                            let start = align_up_usize(self.texel_staging.len(), storage_align);
-                            if slice.len() as u64 > max_texel
-                                || (start + slice.len()) as u64 > max_buffer
-                            {
-                                ok = false;
-                                break;
-                            }
-                            self.texel_staging.resize(start, 0);
-                            self.texel_staging.extend_from_slice(slice);
-                            texel_spans.push((start as u64, slice.len() as u64));
-                        }
-                        _ => {}
-                    }
-                }
-                if ok && let Some((_, pc_size)) = compiled.push_constant_slot {
-                    if let Some(ref pc_range) = bindings.push_constants
-                        && let Some(slice) = inline_pool.get(pc_range.clone())
-                    {
-                        let start = align_up_usize(self.inline_uniform_staging.len(), ubo_align);
-                        let padded_len = align_up_usize(slice.len().max(pc_size as usize), 16);
-                        if padded_len as u64 > max_uniform
-                            || (start + padded_len) as u64 > max_buffer
-                        {
-                            ok = false;
-                        } else {
-                            self.inline_uniform_staging.resize(start, 0);
-                            self.inline_uniform_staging.extend_from_slice(slice);
-                            self.inline_uniform_staging.resize(start + padded_len, 0);
-                            inline_spans.push((start as u32, padded_len as u64));
-                        }
+                        .and_then(Option::as_ref);
+                    let valid = if is_oit {
+                        cmd.stage < 3 && compiled.is_some_and(|c| c.oit.is_some())
                     } else {
-                        ok = false;
+                        compiled.is_some()
+                    };
+                    if !valid {
+                        continue;
                     }
-                }
-                if ok {
+                    let idx = prepared_idx;
+                    prepared_idx += 1;
+                    let (Some(compiled), Some(bindings)) = (compiled, &cmd.bindings) else {
+                        continue;
+                    };
+                    let Some(set1) = stage_set1(
+                        compiled,
+                        bindings,
+                        (inline_pool, texel_pool),
+                        &limits,
+                        &mut self.inline_uniform_staging,
+                        &mut self.texel_staging,
+                    ) else {
+                        continue;
+                    };
                     staged.push((
                         StagedDraw {
                             is_oit,
                             scope: if is_oit { 1 + cmd.stage } else { 0 },
                             prepared_idx: idx,
                             slot: cmd.slot as usize,
-                            inline_spans,
-                            texel_spans,
+                            staged: set1,
                         },
                         bindings,
                     ));
                 }
-            }
-        };
+            };
 
         stage_list(false, batch.draws, batch.inline_uniforms, batch.texel_data);
         stage_list(
@@ -3541,7 +3781,7 @@ impl ModPipelines {
                 .as_ref()
                 .is_none_or(|b| b.size() < need);
             if grew {
-                let cap = need.next_power_of_two().max(4096).min(max_buffer);
+                let cap = need.next_power_of_two().max(4096).min(limits.max_buffer);
                 self.inline_uniform_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Mod pipeline inline uniforms"),
                     size: cap,
@@ -3562,7 +3802,7 @@ impl ModPipelines {
                 .as_ref()
                 .is_none_or(|b| b.size() < need);
             if grew {
-                let cap = need.next_power_of_two().max(4096).min(max_buffer);
+                let cap = need.next_power_of_two().max(4096).min(limits.max_buffer);
                 self.texel_storage_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Mod pipeline texel buffers"),
                     size: cap,
@@ -3576,44 +3816,13 @@ impl ModPipelines {
             }
         }
 
-        // wgpu gives a buffer written by shaders one usage for the whole pass: a buffer bound
-        // read-write and read-only within one pass is refused before any GPU call, and so is
-        // one bound twice in a draw with a writable binding. A buffer may be read-only in one
-        // pass and read-write in another, so the check is scoped to the pass: each OIT stage
-        // is a pass of its own, and the standard stages, which a frame may encode into one
-        // pass, share a scope.
-        self.storage_uses.clear();
-        self.storage_conflicts.clear();
-        for (sd, bindings) in &staged {
-            let Some(Some(compiled)) = self.pipelines.get(sd.slot) else {
-                continue;
-            };
-            for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                if let (
-                    ResolvedSet1Entry::StorageBuffer { id, .. },
-                    BindingKind::StorageBuffer { read_only, .. },
-                ) = (entry, spec.kind)
-                {
-                    let key = (sd.scope, *id);
-                    let used = self.storage_uses.entry(key).or_default();
-                    if read_only {
-                        used.0 = true;
-                    } else {
-                        used.1 = true;
-                    }
-                    if used.0 && used.1 {
-                        self.storage_conflicts.insert(key);
-                    }
-                }
-            }
-        }
-        for &(_, id) in &self.storage_conflicts {
-            if self.warned_storage_conflicts.insert(id) {
-                log::warn!(
-                    "Sunrise: mod draws binding storage buffer {id} both read-only and read-write in one pass are skipped"
-                );
-            }
-        }
+        // Each OIT stage is a pass of its own, and the standard stages, which a frame may
+        // encode into one pass, share a scope.
+        self.find_storage_conflicts(
+            staged
+                .iter()
+                .map(|(sd, bindings)| (sd.scope, sd.slot, *bindings)),
+        );
 
         // The same holds for a render target's mip levels: wgpu gives each one usage for the
         // whole pass, so a level one draw writes as a storage image cannot be sampled, or bound
@@ -3659,96 +3868,25 @@ impl ModPipelines {
             let Some(ref set1_layout) = compiled.set1_layout else {
                 continue;
             };
-            let mut key_resources = Vec::with_capacity(
-                compiled.set1_entries.len() + usize::from(compiled.push_constant_slot.is_some()),
-            );
-            let mut dynamic_offsets: Vec<u32> = Vec::new();
-            let mut inline_cursor = 0usize;
-            let mut texel_cursor = 0usize;
-            let mut valid = true;
-            for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                match (entry, spec.kind) {
-                    (
-                        ResolvedSet1Entry::UniformBuffer { id, byte_len, .. },
-                        BindingKind::UniformBuffer { .. },
-                    ) => {
-                        key_resources.push(Set1ResourceKey::RetainedUniform(*id, *byte_len));
-                        dynamic_offsets.push(0);
-                    }
-                    (
-                        ResolvedSet1Entry::InlineUniform { .. },
-                        BindingKind::UniformBuffer { .. },
-                    ) => {
-                        let (offset, size) = sd.inline_spans[inline_cursor];
-                        inline_cursor += 1;
-                        key_resources.push(Set1ResourceKey::InlineUniform(size));
-                        dynamic_offsets.push(offset);
-                    }
-                    (
-                        ResolvedSet1Entry::Texture { view_id, mips, .. },
-                        BindingKind::CombinedImageSampler { .. },
-                    ) => {
-                        if mips.as_ref().is_some_and(|mips| {
-                            mips_conflict(&self.target_conflicts, sd.scope, mips)
-                        }) {
-                            valid = false;
-                            break;
-                        }
-                        key_resources.push(Set1ResourceKey::Texture(*view_id));
-                    }
-                    (ResolvedSet1Entry::TexelBuffer { .. }, BindingKind::TexelBuffer { .. }) => {
-                        let (offset, size) = sd.texel_spans[texel_cursor];
-                        texel_cursor += 1;
-                        key_resources.push(Set1ResourceKey::TexelBuffer(offset, size));
-                    }
-                    (
-                        ResolvedSet1Entry::StorageBuffer {
-                            id, offset, size, ..
-                        },
-                        BindingKind::StorageBuffer { .. },
-                    ) => {
-                        if self.storage_conflicts.contains(&(sd.scope, *id)) {
-                            valid = false;
-                            break;
-                        }
-                        key_resources.push(Set1ResourceKey::Storage(*id, *offset, *size));
-                    }
-                    (
-                        ResolvedSet1Entry::StorageImage {
-                            view_id,
-                            format,
-                            mips,
-                            ..
-                        },
-                        BindingKind::StorageImage { .. },
-                    ) => {
-                        if spec.storage_format != Some(*format)
-                            || mips_conflict(&self.target_conflicts, sd.scope, mips)
-                        {
-                            valid = false;
-                            break;
-                        }
-                        key_resources.push(Set1ResourceKey::StorageImage(*view_id));
-                    }
-                    _ => {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if !valid {
+            let buffers = Set1Buffers {
+                inline: self.inline_uniform_buf.as_ref(),
+                inline_base: 0,
+                texel: self.texel_storage_buf.as_ref(),
+                texel_base: 0,
+            };
+            let conflicts = Set1Conflicts {
+                scope: sd.scope,
+                storage: &self.storage_conflicts,
+                targets: &self.target_conflicts,
+            };
+            let Some(bound) = bind_set1(compiled, bindings, &sd.staged, &buffers, &conflicts)
+            else {
                 continue;
-            }
-            if compiled.push_constant_slot.is_some() {
-                let (offset, size) = sd.inline_spans[inline_cursor];
-                key_resources.push(Set1ResourceKey::InlineUniform(size));
-                dynamic_offsets.push(offset);
-            }
-
+            };
             let cache_key = Set1CacheKey {
                 slot: sd.slot,
                 generation: self.generation,
-                resources: key_resources,
+                resources: bound.key,
             };
             let bind_group = if let Some(cached) = self.set1_bind_group_cache.get(&cache_key) {
                 cached.clone()
@@ -3756,142 +3894,15 @@ impl ModPipelines {
                 self.set1_bind_group_cache.insert(cache_key, kept.clone());
                 kept
             } else {
-                let mut bg_entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::new();
-                let mut inline_i = 0usize;
-                let mut texel_i = 0usize;
-                for (entry, spec) in bindings.entries.iter().zip(&compiled.set1_entries) {
-                    match (entry, spec.kind) {
-                        (
-                            ResolvedSet1Entry::UniformBuffer {
-                                buffer, byte_len, ..
-                            },
-                            BindingKind::UniformBuffer { .. },
-                        ) => {
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(*byte_len),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::InlineUniform { .. },
-                            BindingKind::UniformBuffer { .. },
-                        ) => {
-                            let (_, size) = sd.inline_spans[inline_i];
-                            inline_i += 1;
-                            let Some(buf) = self.inline_uniform_buf.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: buf,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(size),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::Texture { view, .. },
-                            BindingKind::CombinedImageSampler { .. },
-                        ) => {
-                            let Some(sampler) = spec.sampler.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::TextureView(view),
-                            });
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding + 1,
-                                resource: wgpu::BindingResource::Sampler(sampler),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::TexelBuffer { .. },
-                            BindingKind::TexelBuffer { .. },
-                        ) => {
-                            let (offset, size) = sd.texel_spans[texel_i];
-                            texel_i += 1;
-                            let Some(buf) = self.texel_storage_buf.as_ref() else {
-                                valid = false;
-                                break;
-                            };
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: buf,
-                                    offset,
-                                    size: wgpu::BufferSize::new(size),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::StorageBuffer {
-                                buffer,
-                                offset,
-                                size,
-                                ..
-                            },
-                            BindingKind::StorageBuffer { .. },
-                        ) => {
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer,
-                                    offset: *offset,
-                                    size: wgpu::BufferSize::new(*size),
-                                }),
-                            });
-                        }
-                        (
-                            ResolvedSet1Entry::StorageImage { view, .. },
-                            BindingKind::StorageImage { .. },
-                        ) => {
-                            bg_entries.push(wgpu::BindGroupEntry {
-                                binding: spec.binding,
-                                resource: wgpu::BindingResource::TextureView(view),
-                            });
-                        }
-                        _ => {
-                            valid = false;
-                            break;
-                        }
-                    }
-                }
-                if valid && let Some((pc_binding, _)) = compiled.push_constant_slot {
-                    let (_, size) = sd.inline_spans[inline_i];
-                    if let Some(buf) = self.inline_uniform_buf.as_ref() {
-                        bg_entries.push(wgpu::BindGroupEntry {
-                            binding: pc_binding,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: buf,
-                                offset: 0,
-                                size: wgpu::BufferSize::new(size),
-                            }),
-                        });
-                    } else {
-                        valid = false;
-                    }
-                }
-                if !valid {
+                let Some(created) = create_set1_bind_group(
+                    device,
+                    "Mod pipeline set-1",
+                    "a mod draw",
+                    set1_layout,
+                    &bound.entries,
+                ) else {
                     continue;
-                }
-                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let created = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Mod pipeline set-1"),
-                    layout: set1_layout,
-                    entries: &bg_entries,
-                });
-                if let Some(error) = pollster::block_on(validation.pop()) {
-                    log::warn!("Sunrise: a mod draw's set-1 bindings were refused: {error}");
-                    continue;
-                }
+                };
                 self.set1_bind_group_cache
                     .insert(cache_key, created.clone());
                 created
@@ -3903,7 +3914,7 @@ impl ModPipelines {
                 self.draws.get_mut(sd.prepared_idx)
             };
             if let Some(prepared) = target {
-                prepared.set1_bind_group = Some((bind_group, dynamic_offsets));
+                prepared.set1_bind_group = Some((bind_group, bound.dynamic_offsets));
             }
         }
     }
@@ -4499,11 +4510,12 @@ impl ModPipelines {
     }
 }
 
-fn gpu_refusal(built: &Built, error: &str) -> String {
-    format!(
-        "render pipeline {} from mod {} refused by the GPU: {error}",
-        built.id, built.owner
-    )
+fn gpu_refusal(
+    id: &Identifier,
+    owner: impl std::fmt::Display,
+    error: impl std::fmt::Display,
+) -> String {
+    format!("render pipeline {id} from mod {owner} refused by the GPU: {error}")
 }
 
 impl super::Renderer {
@@ -4515,7 +4527,7 @@ impl super::Renderer {
         &mut self,
         set: &Pipelines,
         sprite: &dyn Fn(&str) -> Option<[f32; 4]>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModPipelinesError> {
         let textures = TextureSources {
             atlas: &self.entity_atlas,
             sprite,
@@ -4856,7 +4868,7 @@ void main() {
         let mut broken = set.built()[0].clone().unwrap();
         broken.owner = "owning_mod".into();
         assert_eq!(
-            gpu_refusal(&broken, "compiler refusal"),
+            gpu_refusal(&broken.id, &broken.owner, "compiler refusal"),
             "render pipeline test:p0 from mod owning_mod refused by the GPU: compiler refusal"
         );
         // An empty naga module has no `main` entry point, so pipeline creation fails cleanly.
@@ -4883,7 +4895,7 @@ void main() {
         let handle = set.resolve(&id).unwrap();
         let mut renderer = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
         renderer
-            .build_with(&set, |_, _| Err("injected refusal".into()))
+            .build_with(&set, |_, _| Err(PipelineCompileError::NoTexture))
             .unwrap();
         assert_eq!(renderer.generation, 41);
         assert!(renderer.pipelines[0].is_none());
@@ -4906,7 +4918,7 @@ void main() {
         let handle = set.resolve(&id).unwrap();
         let mut refusing = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
         refusing
-            .build_with(&set, |_, _| Err("injected refusal".into()))
+            .build_with(&set, |_, _| Err(PipelineCompileError::NoTexture))
             .unwrap();
         assert_eq!(set.slot(handle), Err(mod_api::RenderAssetError::Invalid));
         let mut recovered = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
@@ -4951,11 +4963,11 @@ void main() {
         let id = Identifier::parse("test:p0").unwrap();
         let handle = next.resolve(&id).unwrap();
         let error = renderer
-            .build_with(&next, |_, _| Err("injected refusal".into()))
+            .build_with(&next, |_, _| Err(PipelineCompileError::NoTexture))
             .unwrap_err();
         assert_eq!(
-            error,
-            "required render pipeline test:p0 from mod  refused by the GPU: injected refusal"
+            error.to_string(),
+            "required render pipeline test:p0 from mod  refused by the GPU: no texture can be bound here"
         );
         assert_eq!(renderer.generation, 41);
         assert_eq!(renderer.pipelines.len(), 1);
@@ -7664,6 +7676,206 @@ void main() {
         assert_eq!(
             targets.size(Some("test_mod"), rt),
             Err(mod_api::RenderTargetError::Stale)
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_offscreen_draw_binds_its_storage_buffer() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let (device, queue) = device().expect("a GPU adapter");
+        let vsh = "#version 330\n\
+            in vec3 Position;\n\
+            in vec2 UV0;\n\
+            in vec4 Color;\n\
+            out vec2 vUv;\n\
+            void main() {\n\
+                vec2 ndc = vec2(Position.x / 32.0 - 1.0, 1.0 - Position.y / 32.0);\n\
+                gl_Position = vec4(ndc, 0.5, 1.0);\n\
+                vUv = UV0;\n\
+            }\n";
+        let storage_fsh = "#version 330\n\
+            layout(std430) readonly buffer Tints { vec4 tint[]; };\n\
+            out vec4 fragColor;\n\
+            void main() { fragColor = tint[0]; }\n";
+        let read_fsh = "#version 330\n\
+            in vec2 vUv;\n\
+            uniform sampler2D OffscreenTex;\n\
+            out vec4 fragColor;\n\
+            void main() { fragColor = texture(OffscreenTex, vUv); }\n";
+        let storage_id = Identifier::parse("test:offscreen_storage").unwrap();
+        let read_id = Identifier::parse("test:offscreen_read").unwrap();
+        let p_storage = RenderPipeline::new(
+            storage_id.clone(),
+            storage_id,
+            PipelineBlend::Opaque,
+            THROUGH_WALLS,
+        )
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .entry(mod_api::BindEntry::new(
+                    "Tints",
+                    mod_api::BindingKind::StorageBuffer {
+                        read_only: true,
+                        min_size: 16,
+                    },
+                ))
+                .build()
+                .unwrap(),
+        );
+        let p_read = RenderPipeline::new(
+            read_id.clone(),
+            read_id,
+            PipelineBlend::Opaque,
+            THROUGH_WALLS,
+        )
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .sampler(
+                    "OffscreenTex",
+                    mod_api::Sampler::new(
+                        mod_api::SamplerFilter::Nearest,
+                        mod_api::SamplerAddress::ClampToEdge,
+                    ),
+                )
+                .build()
+                .unwrap(),
+        );
+        let set = Pipelines::build(&[p_storage, p_read], 1, |file| {
+            if file.ends_with(".vsh") {
+                Ok(Some(vsh.to_owned()))
+            } else if file.contains("offscreen_storage") && file.ends_with(".fsh") {
+                Ok(Some(storage_fsh.to_owned()))
+            } else if file.contains("offscreen_read") && file.ends_with(".fsh") {
+                Ok(Some(read_fsh.to_owned()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("offscreen storage and read pipelines must translate");
+
+        let mut storage = crate::gfx::mod_storage::ModStorageBuffers::default();
+        let buffer = storage
+            .create(&device, None, &mod_api::StorageBufferDescriptor::new(512))
+            .unwrap();
+        storage
+            .write_range(
+                None,
+                buffer,
+                0,
+                bytemuck::cast_slice(&[1.0f32, 0.0, 0.0, 1.0]),
+            )
+            .unwrap();
+        storage.flush(&device, &queue);
+        let range = storage
+            .resolve(&device.limits(), None, buffer.slice(0, 16), 16)
+            .unwrap();
+
+        let mut targets = crate::gfx::mod_render_targets::ModRenderTargets::default();
+        let rt = targets
+            .create(
+                &device,
+                Some("test_mod"),
+                &mod_api::RenderTargetDescriptor::rgba8(
+                    [32, 32],
+                    mod_api::RenderTargetDepth::Depth32Float,
+                ),
+            )
+            .unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut primitives = WorldPrimitives::new(&device, (format, false));
+        primitives.pipelines.build(&device, &set, None).unwrap();
+
+        let quad = |size: f32, color: u32| {
+            [[0.0, 0.0], [0.0, size], [size, size], [size, 0.0]].map(|[x, y]| PipelineVertex {
+                pos: [x, y, 0.0],
+                uv: [x / size, y / size],
+                color,
+            })
+        };
+        let draw = |slot: u32, stage: u32, vbytes: &[u8], bindings| PipelineDraw {
+            slot,
+            stage,
+            modifier_stack: 0,
+            draw: MeshDraw::vertices(0..4),
+            source: PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
+                index_range: None,
+            },
+            bindings: Some(bindings),
+        };
+
+        // The storage-buffer pipeline fills the offscreen target with the buffer's first tint.
+        let fill = quad(32.0, 0xFFFF_FFFF);
+        let fill_bytes = bytemuck::cast_slice(&fill);
+        let fill_draw = draw(
+            0,
+            0,
+            fill_bytes,
+            ResolvedDrawBindings {
+                entries: vec![ResolvedSet1Entry::StorageBuffer {
+                    id: range.id,
+                    buffer: range.buffer,
+                    offset: range.offset,
+                    size: range.length,
+                }],
+                push_constants: None,
+            },
+        );
+        let resolved_rt = targets.resolve_target(Some("test_mod"), rt, 0).unwrap();
+        let pass = mod_api::OffscreenPass::new(rt)
+            .clear_color_0([0.0, 0.0, 0.0, 1.0])
+            .clear_depth(0.0);
+        let mut enc = device.create_command_encoder(&Default::default());
+        primitives.execute_offscreen_pass(
+            &device,
+            &queue,
+            &mut enc,
+            &OffscreenPassData {
+                pass: &pass,
+                target: &resolved_rt,
+                draws: std::slice::from_ref(&fill_draw),
+                transient_vertices: fill_bytes,
+                transient_indices: &[],
+                inline_uniforms: &[],
+                texel_data: &[],
+            },
+        );
+        queue.submit([enc.finish()]);
+
+        // Sample the target in a world pass: the tint, not the clear colour, is in it.
+        let (view_id, view, _) = targets
+            .resolve_color(Some("test_mod"), rt, 0, false, false)
+            .unwrap();
+        let sample = quad(64.0, 0xFFFF_FFFF);
+        let sample_bytes = bytemuck::cast_slice(&sample);
+        let read_draw = draw(
+            1,
+            4,
+            sample_bytes,
+            ResolvedDrawBindings {
+                entries: vec![ResolvedSet1Entry::Texture {
+                    view_id,
+                    view,
+                    mips: None,
+                }],
+                push_constants: None,
+            },
+        );
+        let gpu = (device, queue);
+        let batch = Batch {
+            set: Some(&set),
+            draws: std::slice::from_ref(&read_draw),
+            transient_vertices: sample_bytes,
+            time: 0.0,
+            ..Default::default()
+        };
+        let at = render(&gpu, &mut primitives, format, batch, STAGES - 1);
+        assert_near(
+            at(32, 32),
+            [255.0, 0.0, 0.0, 255.0],
+            1.0,
+            "the storage buffer's tint",
         );
     }
 
