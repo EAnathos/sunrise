@@ -161,7 +161,7 @@ class BotFailedJoinTests(unittest.TestCase):
         threading.Thread(target=serve, daemon=True).start()
         made = []
         create = socket.create_connection
-        with mock.patch.object(worlds.socket, 'create_connection', lambda *a, **k: made.append(create(*a, **k)) or made[-1]):
+        with mock.patch.object(worlds, 'socket', SimpleNamespace(create_connection=lambda *a, **k: made.append(create(*a, **k)) or made[-1])):
             with self.assertRaises((RuntimeError, ValueError)) as caught:
                 worlds.Bot(listener.getsockname()[1], protocol, 'x')
         self.addCleanup(made[0].close)
@@ -177,6 +177,26 @@ class BotFailedJoinTests(unittest.TestCase):
         error, sock = self.join_against([(2, b'')], 999)
         self.assertIsInstance(error, ValueError)
         self.assertEqual(sock.fileno(), -1)
+
+
+class LegacyPlayerIdleTests(unittest.TestCase):
+    def idle(self, handle_error):
+        """Run the 1.12 player's idle loop on a connection that delivers one packet whose handling raises `handle_error`."""
+        Player = worlds.scene12.make_player(worlds.Bot, worlds.varint, worlds.parse_varint, worlds.mcstring)
+        player = Player.__new__(Player)
+        player.stop = threading.Event()
+        player.sock = mock.Mock()
+        packets = iter([(0x03, b'')])   # a second receive would mean the loop went on after the failure
+        player.receive = lambda: next(packets)
+        player.handle = mock.Mock(side_effect=handle_error)
+        player.idle()
+
+    def test_a_packet_that_cannot_be_handled_is_not_hidden(self):
+        with self.assertRaises(IndexError):
+            self.idle(IndexError('short spawn mob packet'))
+
+    def test_a_connection_that_fails_while_answering_ends_the_loop(self):
+        self.idle(BrokenPipeError('server closed the connection'))
 
 
 class BuildCleanupTests(unittest.TestCase):

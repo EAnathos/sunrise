@@ -384,7 +384,7 @@ jobs:
             def job(event, head=None):
                 path = home / "event.json"
                 path.write_text(json.dumps({"pull_request": {"head": {"repo": {"full_name": head}}}}))
-                return subprocess.run(["bash", str(hook)], capture_output=True, text=True, env={
+                return subprocess.run([BASH, str(hook)], capture_output=True, text=True, env={
                     "PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(path),
                     "GITHUB_REPOSITORY": "sunrise-org/sunrise"})
 
@@ -405,7 +405,7 @@ jobs:
             du = home / "bin/du"
             du.write_text("#!/bin/sh\nexit 1\n")
             du.chmod(0o755)
-            job = subprocess.run(["bash", str(ROOT / "tools/ci/job-started.sh")], capture_output=True, text=True, env={
+            job = subprocess.run([BASH, str(ROOT / "tools/ci/job-started.sh")], capture_output=True, text=True, env={
                 "PATH": f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
                 "GITHUB_WORKSPACE": str(home / "workspace")})
             self.assertEqual(job.returncode, 0, job.stderr)
