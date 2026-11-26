@@ -322,7 +322,7 @@ fn tracked_waypoint_bytes() {
     let track = Clientbound::TrackedWaypoint(TrackedWaypoint {
         operation: waypoint_operation::TRACK,
         id: WaypointId::Uuid(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10),
-        style: "minecraft:default".into(),
+        style: sunrise_core::identifier::Identifier::parse("minecraft:default").unwrap(),
         color: Some(0xFFFF_5555_u32 as i32),
         target: WaypointTarget::Block([1, -2, 300]),
     });
@@ -343,13 +343,34 @@ fn tracked_waypoint_bytes() {
         let packet = Clientbound::TrackedWaypoint(TrackedWaypoint {
             operation: waypoint_operation::UPDATE,
             id: WaypointId::Name("spawn".into()),
-            style: "minecraft:bowtie".into(),
+            style: sunrise_core::identifier::Identifier::parse("minecraft:bowtie").unwrap(),
             color: None,
             target,
         });
         let bytes = packet.encode();
         assert_eq!(Clientbound::decode(141, &bytes[2..]).unwrap(), packet);
     }
+}
+
+#[test]
+fn tracked_waypoint_style_is_validated_at_decode() {
+    // UNTRACK, a UUID, a style, no colour, an empty target.
+    let body = |style: &[u8]| {
+        let mut bytes = vec![1, 1];
+        bytes.extend(1..=16u8);
+        bytes.push(style.len() as u8);
+        bytes.extend(style);
+        bytes.extend([0, 0]);
+        bytes
+    };
+    assert!(Clientbound::decode(141, &body(b"Minecraft:Default")).is_err());
+    assert!(Clientbound::decode(141, &body(b"a:b:c")).is_err());
+    // An empty namespace is `minecraft`, as `Identifier.parse` reads it.
+    let Clientbound::TrackedWaypoint(packet) = Clientbound::decode(141, &body(b":bowtie")).unwrap()
+    else {
+        panic!("not a tracked waypoint");
+    };
+    assert_eq!(packet.style.as_str(), "minecraft:bowtie");
 }
 
 #[test]

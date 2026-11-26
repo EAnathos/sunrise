@@ -11,6 +11,7 @@
 //! `LivingEntity.onAttributeUpdated` does; joining or leaving a team remakes the
 //! connections with the team's colour (`ServerScoreboard.updatePlayerWaypoint`).
 use crate::fast_hash::FxHashMap as HashMap;
+use sunrise_core::identifier::Identifier;
 use sunrise_protocol::packets::play::{
     Clientbound as C, TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
 };
@@ -50,14 +51,14 @@ pub fn team_rgb(color: &str) -> Option<i32> {
 /// Waypoint.Icon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Icon {
-    pub style: String,
+    pub style: Identifier,
     pub color: Option<i32>,
 }
 
 impl Default for Icon {
     fn default() -> Self {
         Self {
-            style: "minecraft:default".into(),
+            style: Identifier::parse("minecraft:default").expect("a valid identifier"),
             color: None,
         }
     }
@@ -935,7 +936,7 @@ mod tests {
         out.iter()
             .filter(|(c, _)| *c == conn)
             .map(|(_, p)| match p {
-                C::TrackedWaypoint(w) => (w.operation, w.style.clone(), w.color),
+                C::TrackedWaypoint(w) => (w.operation, w.style.to_string(), w.color),
                 other => panic!("{other:?}"),
             })
             .collect()
@@ -957,7 +958,7 @@ mod tests {
         assert!(w.tick(&[a.clone(), b.clone()], &[], true).is_empty());
 
         b.icon = Icon {
-            style: "example:flag".into(),
+            style: Identifier::parse("example:flag").unwrap(),
             color: Some(0x12_34AB),
         };
         let out = w.tick(&[a.clone(), b.clone()], &[], true);
@@ -1003,7 +1004,7 @@ mod tests {
         b.transmitting = false;
         let mut w = Waypoints::default();
         w.tick(&[a.clone(), b.clone()], &[], true);
-        b.icon.style = "example:flag".into();
+        b.icon.style = Identifier::parse("example:flag").unwrap();
         assert!(w.tick(&[a.clone(), b.clone()], &[], true).is_empty());
         // Showing again carries the new style.
         b.transmit_range = PLAYER_RANGE;

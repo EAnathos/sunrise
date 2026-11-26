@@ -292,7 +292,7 @@ impl Game<'_> {
         living: LivingRef,
         style: &Identifier,
     ) -> bool {
-        self.native_edit_waypoint_icon(living, |icon| icon.style = style.to_string())
+        self.native_edit_waypoint_icon(living, |icon| icon.style = style.clone())
     }
     /// `Waypoint.Icon.color` of the waypoint a handle names: the RGB colour,
     /// or none to show a player in their team's colour. False for the dragon.
@@ -1044,7 +1044,7 @@ mod tests {
             // The bits above the colour are dropped.
             assert!(game.living_set_waypoint_color(zombie, Some(0xAB12_34CD)));
             let icon = game.waypoint_icon(Target::Mob(12));
-            assert_eq!(icon.style, "example:flag");
+            assert_eq!(icon.style.as_str(), "example:flag");
             assert_eq!(icon.color, Some(0x12_34CD));
             // The other zombie keeps the default icon, and a colour of none
             // gives the colour back.
@@ -1079,7 +1079,7 @@ mod tests {
             let waypoints = |sent: &[C]| -> Vec<(i32, String, Option<i32>)> {
                 sent.iter()
                     .filter_map(|p| match p {
-                        C::TrackedWaypoint(w) => Some((w.operation, w.style.clone(), w.color)),
+                        C::TrackedWaypoint(w) => Some((w.operation, w.style.to_string(), w.color)),
                         _ => None,
                     })
                     .collect()

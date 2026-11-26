@@ -13,7 +13,10 @@ use sunrise_client::{
     snbt,
     text::{self, ClickEvent, InlineObject, Style, Text},
 };
-use sunrise_core::nbt::{JavaString, Tag};
+use sunrise_core::{
+    identifier::Identifier,
+    nbt::{JavaString, Tag},
+};
 use sunrise_protocol::packets::{
     Empty,
     play::{self, Clientbound as C, DialogHolder},
@@ -494,13 +497,12 @@ impl Game<'_> {
         let mut icon = self.waypoint_icon(t);
         let style_literal = ctx.literals.iter().any(|l| l == "style");
         let message = if style_literal {
-            icon.style = if ctx.literals.iter().any(|l| l == "reset") {
-                "minecraft:default".into()
-            } else {
-                match ctx.get("style") {
-                    Some(Arg::Resource(s)) => s.clone(),
-                    _ => "minecraft:default".into(),
+            icon.style = match ctx.get("style") {
+                // #6098: `Arg::Resource` still carries its validated identifier as text.
+                Some(Arg::Resource(s)) if !ctx.literals.iter().any(|l| l == "reset") => {
+                    Identifier::parse(s).map_err(|_| err("argument.id.invalid", &[]))?
                 }
+                _ => Icon::default().style,
             };
             Text::translate("commands.waypoint.modify.style", &[])
         } else if ctx.literals.iter().any(|l| l == "reset") {
@@ -1347,19 +1349,18 @@ impl Game<'_> {
         let Some(Tag::String(style)) = icon.get("style") else {
             return None;
         };
+        // `ResourceKey.codec`: a style that is not an identifier fails the whole icon.
+        let style = Identifier::parse(&style.to_string_lossy()).ok()?;
         let color = match icon.get("color") {
             Some(Tag::Int(rgb)) => Some(*rgb),
             _ => None,
         };
-        Some(Icon {
-            style: style.to_string_lossy(),
-            color,
-        })
+        Some(Icon { style, color })
     }
     /// `LivingEntity.addAdditionalSaveData`'s `locator_bar_icon`: written only
     /// when the icon `hasData`, so any other icon takes the key out.
     fn save_waypoint_icon(icon: &Icon, entity: &mut Option<Tag>) {
-        if icon.style == "minecraft:default" && icon.color.is_none() {
+        if icon.style.as_str() == "minecraft:default" && icon.color.is_none() {
             if let Some(Tag::Compound(map)) = entity {
                 map.remove(&JavaString::from("locator_bar_icon"));
             }
@@ -1383,7 +1384,7 @@ mod waypoint_icon_save_tests {
 
     fn icon(style: &str, color: Option<i32>) -> Icon {
         Icon {
-            style: style.into(),
+            style: Identifier::parse(style).unwrap(),
             color,
         }
     }
@@ -1469,5 +1470,18 @@ mod waypoint_icon_save_tests {
         let no_style =
             Tag::compound([("locator_bar_icon", Tag::compound([("color", Tag::Int(5))]))]);
         assert_eq!(Game::waypoint_icon_from_saved(Some(&no_style)), None);
+    }
+
+    #[test]
+    fn a_saved_invalid_style_loads_the_default_icon() {
+        // `Waypoint.Icon.CODEC` fails as a whole, so the colour is dropped too.
+        let bad = Tag::compound([(
+            "locator_bar_icon",
+            Tag::compound([
+                ("style", Tag::String("Not A Style".into())),
+                ("color", Tag::Int(5)),
+            ]),
+        )]);
+        assert_eq!(Game::waypoint_icon_from_saved(Some(&bad)), None);
     }
 }

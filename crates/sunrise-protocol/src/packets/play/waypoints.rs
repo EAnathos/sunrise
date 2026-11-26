@@ -4,7 +4,7 @@ use crate::{
     Error, Result,
     buf::{Codec, Ident, Reader},
 };
-use sunrise_core::vanilla_bytes::Writer;
+use sunrise_core::{identifier::Identifier, vanilla_bytes::Writer};
 
 /// ClientboundTrackedWaypointPacket.Operation, by ordinal.
 pub mod waypoint_operation {
@@ -40,7 +40,7 @@ pub struct TrackedWaypoint {
     pub operation: i32,
     pub id: WaypointId,
     /// Waypoint.Icon: the style (a `waypoint_style_asset` key) and an RGB colour.
-    pub style: String,
+    pub style: Identifier,
     pub color: Option<i32>,
     pub target: WaypointTarget,
 }
@@ -56,7 +56,8 @@ impl Codec<TrackedWaypoint> for TrackedWaypoint {
         } else {
             WaypointId::Name(r.string(32767)?)
         };
-        let style = Ident::read(r)?;
+        let style = Identifier::parse(Ident::read_borrowed(r)?)
+            .map_err(|_| Error::new("invalid resource identifier"))?;
         // ByteBufCodecs.RGB_COLOR: three bytes, read back as an opaque ARGB colour.
         let color = if r.bool()? {
             let [red, green, blue] = [r.u8()?, r.u8()?, r.u8()?].map(i32::from);
@@ -91,7 +92,7 @@ impl Codec<TrackedWaypoint> for TrackedWaypoint {
                 w.string(name);
             }
         }
-        w.string(&v.style);
+        w.string(v.style.as_str());
         w.bool(v.color.is_some());
         if let Some(color) = v.color {
             for shift in [16, 8, 0] {

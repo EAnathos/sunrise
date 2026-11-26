@@ -79,6 +79,16 @@ tuple!(A:0,B:1);
 tuple!(A:0,B:1,C:2);
 tuple!(A:0,B:1,C:2,D:3);
 tuple!(A:0,B:1,C:2,D:3,E:4);
+/// An identifier is one shared `Arc` of its data and name, charged in full like any `Arc`.
+impl OwnedHeap for sunrise_core::identifier::Identifier {
+    fn owned_heap_bytes(&self) -> usize {
+        let data = sunrise_core::identifier::IDENTIFIER_DATA_LAYOUT;
+        data.size()
+            .saturating_add(2 * size_of::<usize>())
+            .saturating_add(2 * (data.align().max(align_of::<usize>()) - 1))
+            .saturating_add(self.as_str().len())
+    }
+}
 impl OwnedHeap for sunrise_core::nbt::JavaString {
     #[inline]
     fn owned_heap_bytes(&self) -> usize {
