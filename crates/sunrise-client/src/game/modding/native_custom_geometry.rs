@@ -4715,15 +4715,15 @@ mod tests {
             let gpu = game.mod_gpu().unwrap();
             assert_eq!(
                 gpu.mod_world_depth_texture_view().0,
-                sunrise_client::gfx::mod_uniforms::WORLD_DEPTH_VIEW_ID
+                sunrise_client::gfx::mod_textures::WORLD_DEPTH_VIEW_ID
             );
             assert_eq!(
                 gpu.mod_lightmap_texture_view().0,
-                sunrise_client::gfx::mod_uniforms::LIGHTMAP_VIEW_ID
+                sunrise_client::gfx::mod_textures::LIGHTMAP_VIEW_ID
             );
             assert_eq!(
                 gpu.mod_atlas_texture_view().0,
-                sunrise_client::gfx::mod_uniforms::ATLAS_VIEW_ID
+                sunrise_client::gfx::mod_textures::ATLAS_VIEW_ID
             );
             assert!(gpu.dynamic_texture_view(u64::MAX).is_none());
 

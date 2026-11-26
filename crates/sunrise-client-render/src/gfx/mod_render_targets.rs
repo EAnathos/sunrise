@@ -83,7 +83,7 @@ impl TargetMips {
     }
 }
 
-/// Starting view ID for mod render target views, disjoint from [`super::mod_uniforms`] view IDs
+/// Starting view ID for mod render target views, disjoint from [`super::mod_textures`] view IDs
 /// so `ModPipelines`' set-1 bind-group cache keys never collide.
 const FIRST_TARGET_VIEW_ID: u64 = 1 << 32;
 

@@ -1,5 +1,4 @@
-//! Retained GPU uniform buffers backing [`mod_api::UniformBufferRef`], plus cached standalone
-//! GPU textures backing [`mod_api::TextureSource::StandaloneTexture`].
+//! Retained GPU uniform buffers backing [`mod_api::UniformBufferRef`].
 //!
 //! Uniform buffer sizes are bounded strictly by `device.limits().max_uniform_buffer_binding_size`
 //! and `device.limits().max_buffer_size` (zero uncited per-mod cap). Handles are generational,
@@ -8,44 +7,18 @@
 
 use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
-use mod_api::{BufferError, BufferRangeError, Identifier, PipelineDrawError, UniformBufferRef};
-use std::collections::{BTreeMap, BTreeSet};
-
-/// Reserved view IDs for engine-owned textures (never issued to cached standalone views).
-pub const ATLAS_VIEW_ID: u64 = 1;
-pub const LIGHTMAP_VIEW_ID: u64 = 2;
-pub const WORLD_DEPTH_VIEW_ID: u64 = 3;
-const FIRST_CUSTOM_VIEW_ID: u64 = 16;
-/// Set on the view ID of a dynamic texture, whose ID is its GPU texture's revision from the HUD's
-/// own counter: that keeps it apart from the IDs above, which a bind group's cache key shares.
-pub const DYNAMIC_VIEW_ID_BIT: u64 = 1 << 63;
+use mod_api::{BufferError, BufferRangeError, PipelineDrawError, UniformBufferRef};
+use std::collections::BTreeSet;
 
 struct ModUniformBuffer {
     buffer: wgpu::Buffer,
     byte_len: u64,
 }
 
-struct CachedStandaloneTexture {
-    view_id: u64,
-    view: wgpu::TextureView,
-}
-
-/// Generational store of retained GPU [`UniformBufferRef`] buffers and cached mod pipeline
-/// textures owned by `Renderer`.
+/// Generational store of retained GPU [`UniformBufferRef`] buffers owned by `Renderer`.
+#[derive(Default)]
 pub struct ModUniformBuffers {
     buffers: HandleTable<ModUniformBuffer>,
-    next_view_id: u64,
-    standalone_textures: BTreeMap<Identifier, Option<CachedStandaloneTexture>>,
-}
-
-impl Default for ModUniformBuffers {
-    fn default() -> Self {
-        Self {
-            buffers: HandleTable::default(),
-            next_view_id: FIRST_CUSTOM_VIEW_ID,
-            standalone_textures: BTreeMap::new(),
-        }
-    }
 }
 
 impl ModUniformBuffers {
@@ -125,11 +98,9 @@ impl ModUniformBuffers {
         Ok(())
     }
 
-    /// Retire all retained uniform buffers and clear cached standalone textures (called on
-    /// world close and resource reload).
+    /// Retire all retained uniform buffers (called on world close and resource reload).
     pub fn clear(&mut self) {
         self.buffers.clear();
-        self.standalone_textures.clear();
     }
 
     /// Retire all retained uniform buffers owned by any mod in `disabled`.
@@ -154,56 +125,6 @@ impl ModUniformBuffers {
         Ok((handle.fields().generation, buf.buffer.clone(), buf.byte_len))
     }
 
-    /// Resolve or lazily decode+upload a standalone PNG texture asset (`id`), using `read_png`
-    /// to fetch raw PNG bytes from the active resource stack on a cache miss.
-    pub fn resolve_standalone_texture(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        id: &Identifier,
-        read_png: impl FnOnce() -> Option<Vec<u8>>,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
-        if let Some(cached) = self.standalone_textures.get(id) {
-            return cached
-                .as_ref()
-                .map(|c| (c.view_id, c.view.clone()))
-                .ok_or(PipelineDrawError::InvalidBinding);
-        }
-        let Some(png_bytes) = read_png() else {
-            self.standalone_textures.insert(id.clone(), None);
-            return Err(PipelineDrawError::InvalidBinding);
-        };
-        let Ok((w, h, rgba)) = crate::sprites::decode_rgba(&png_bytes) else {
-            self.standalone_textures.insert(id.clone(), None);
-            return Err(PipelineDrawError::InvalidBinding);
-        };
-        let max_dim = device.limits().max_texture_dimension_2d;
-        if w == 0 || h == 0 || w > max_dim || h > max_dim {
-            self.standalone_textures.insert(id.clone(), None);
-            return Err(PipelineDrawError::InvalidBinding);
-        }
-        let (_texture, view) =
-            create_rgba_texture(device, queue, "Mod standalone texture", [w, h], &rgba);
-        let view_id = self.alloc_view_id();
-        self.standalone_textures.insert(
-            id.clone(),
-            Some(CachedStandaloneTexture {
-                view_id,
-                view: view.clone(),
-            }),
-        );
-        Ok((view_id, view))
-    }
-
-    fn alloc_view_id(&mut self) -> u64 {
-        let id = self.next_view_id;
-        self.next_view_id = self
-            .next_view_id
-            .checked_add(1)
-            .expect("mod texture view id exhausted");
-        id
-    }
-
     fn get_owned(
         &self,
         owner: Option<&'static str>,
@@ -214,54 +135,6 @@ impl ModUniformBuffers {
             .get(owner, fields.generation, fields.slot)
             .map_err(BufferError::Handle)
     }
-}
-
-pub(crate) fn create_rgba_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    size: [u32; 2],
-    rgba: &[u8],
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    upload_rgba_texture(queue, &texture, size, rgba);
-    let view = texture.create_view(&Default::default());
-    (texture, view)
-}
-
-fn upload_rgba_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, size: [u32; 2], rgba: &[u8]) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size[0] * 4),
-            rows_per_image: Some(size[1]),
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
 }
 
 impl super::mod_gpu::ModGpuResources {
@@ -303,8 +176,7 @@ impl super::mod_gpu::ModGpuResources {
             .release(owner, buffer)
     }
 
-    /// Retire all retained uniform buffers and cached standalone textures (called on world
-    /// close and resource reload).
+    /// Retire all retained uniform buffers (called on world close and resource reload).
     pub fn clear_mod_uniforms(&self) {
         self.uniforms
             .lock()
@@ -331,18 +203,6 @@ impl super::mod_gpu::ModGpuResources {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve(owner, handle, min_size)
-    }
-
-    /// Resolve or lazily decode+upload a standalone PNG texture asset.
-    pub fn resolve_mod_standalone_texture(
-        &self,
-        id: &Identifier,
-        read_png: impl FnOnce() -> Option<Vec<u8>>,
-    ) -> Result<(u64, wgpu::TextureView), PipelineDrawError> {
-        self.uniforms
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .resolve_standalone_texture(&self.device, &self.queue, id, read_png)
     }
 }
 

@@ -7116,14 +7116,14 @@ void main() {
         .expect("textured set-1 pipeline must translate");
 
         let rgba: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255];
-        let (_texture, view) = crate::gfx::mod_uniforms::create_rgba_texture(
+        let (_texture, view) = crate::gfx::mod_textures::create_rgba_texture(
             &device,
             &queue,
             "Mod dynamic texture",
             [2, 1],
             &rgba,
         );
-        let view_id = crate::gfx::mod_uniforms::DYNAMIC_VIEW_ID_BIT | 1;
+        let view_id = crate::gfx::mod_textures::DYNAMIC_VIEW_ID_BIT | 1;
 
         let quad = [
             PipelineVertex {
@@ -7273,7 +7273,7 @@ void main() {
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
         let (view, _) = store.view(1).expect("the texture was created");
-        let view_id = crate::gfx::mod_uniforms::DYNAMIC_VIEW_ID_BIT | 1;
+        let view_id = crate::gfx::mod_textures::DYNAMIC_VIEW_ID_BIT | 1;
 
         let quad = [
             PipelineVertex {

@@ -10,9 +10,10 @@ use super::mod_render_targets::{
     ModRenderTargets, ResolvedOffscreenTarget, TargetMips, probe_render_capabilities,
 };
 use super::mod_storage::{ModStorageBuffers, ResolvedStorageRange};
-use super::mod_uniforms::{
-    ATLAS_VIEW_ID, DYNAMIC_VIEW_ID_BIT, LIGHTMAP_VIEW_ID, ModUniformBuffers, WORLD_DEPTH_VIEW_ID,
+use super::mod_textures::{
+    ATLAS_VIEW_ID, DYNAMIC_VIEW_ID_BIT, LIGHTMAP_VIEW_ID, ModTextures, WORLD_DEPTH_VIEW_ID,
 };
+use super::mod_uniforms::ModUniformBuffers;
 use mod_api::{
     BufferError, Identifier, MeshDescriptor, MeshDraw, MeshError, MeshRef, PipelineDrawError,
     PrimitiveTopology, RenderCapabilities, RenderTargetDescriptor, RenderTargetError,
@@ -59,8 +60,10 @@ pub struct ModGpuResources {
     max_buffer_size: u64,
     /// Retained GPU vertex/index buffers backing [`mod_api::MeshRef`].
     pub(crate) meshes: Arc<Mutex<ModMeshes>>,
-    /// Retained GPU uniform buffers backing [`mod_api::UniformBufferRef`] and cached mod textures.
+    /// Retained GPU uniform buffers backing [`mod_api::UniformBufferRef`].
     pub(crate) uniforms: Arc<Mutex<ModUniformBuffers>>,
+    /// Standalone textures decoded for [`mod_api::TextureSource::StandaloneTexture`].
+    pub(crate) textures: Arc<Mutex<ModTextures>>,
     /// Retained GPU storage buffers backing [`mod_api::StorageBufferRef`]; they outlive a resource
     /// reload and a world close.
     pub(crate) storage: Arc<Mutex<ModStorageBuffers>>,
@@ -88,6 +91,7 @@ impl ModGpuResources {
             warned_frame_graph_cycles: Arc::default(),
             meshes: Arc::default(),
             uniforms: Arc::default(),
+            textures: Arc::default(),
             storage: Arc::default(),
             render_targets: Arc::default(),
             dynamic_textures,
@@ -196,6 +200,7 @@ forward! {
     pub fn clear_mod_uniforms(&self);
     pub fn retire_disabled_mod_uniforms(&self, disabled: &BTreeSet<String>);
     pub fn resolve_mod_uniform_buffer(&self, owner: Option<&'static str>, handle: UniformBufferRef, min_size: u32) -> Result<(u64, wgpu::Buffer, u64), PipelineDrawError>;
+    pub fn clear_mod_textures(&self);
     pub fn resolve_mod_standalone_texture(&self, id: &Identifier, read_png: impl FnOnce() -> Option<Vec<u8>>) -> Result<(u64, wgpu::TextureView), PipelineDrawError>;
 
     pub fn create_storage_buffer(&self, owner: Option<&'static str>, desc: &StorageBufferDescriptor) -> Result<StorageBufferRef, BufferError>;

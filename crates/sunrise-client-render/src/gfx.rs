@@ -250,6 +250,7 @@ pub mod mod_meshes;
 pub mod mod_pipelines;
 pub mod mod_render_targets;
 pub mod mod_storage;
+pub mod mod_textures;
 pub mod mod_uniforms;
 use crate::render_slots as native_render;
 mod occlusion;
