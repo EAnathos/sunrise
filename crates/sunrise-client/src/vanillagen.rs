@@ -887,7 +887,8 @@ impl VanillaTerrain {
         <Self as ChunkGenerator>::worker(self)
     }
     /// Exact undecorated surface query using a caller-owned worker (no shared query lock).
-    /// Custom terrain without a noise surface returns `Ok(None)`.
+    /// Custom terrain without a noise surface returns `Ok(None)`; a noise or aquifer error in the
+    /// column scan is returned, unlike [`ChunkGenerator::lod_surface`].
     pub fn detached_surface(
         &self,
         worker: &mut GeneratorWorker,
@@ -1221,7 +1222,10 @@ impl ChunkGenerator for VanillaTerrain {
         x: i32,
         z: i32,
     ) -> Option<crate::columns::Surface> {
-        self.detached_surface(worker, x, z).ok().flatten()
+        if self.mod_terrain {
+            return None;
+        }
+        Some(self.client_surface(worker.surface_sample(x, z)?))
     }
     /// The structure starts a saved chunk references, as vanilla reads them
     /// with the chunk: read from the owning chunk's save (or regenerated for
