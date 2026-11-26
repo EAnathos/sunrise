@@ -580,16 +580,16 @@ impl ConnectedTextures {
             .rules
             .iter()
             .any(|r| r.rule.connect_group != ConnectGroup::Off);
-        out.masks = out.entry_masks_for(&states, |r| &r.rule.entry_tags);
+        out.masks = out.entry_masks_for(&states, None);
         out
     }
 
     /// The masks of the `Connect::Entries` rules over `states` (by id; `None` for an id the
-    /// registry skips), each rule's tags read through `tags`.
+    /// registry skips), each rule's tags read from `synced` when given, else from the rule.
     fn entry_masks_for(
         &self,
         states: &[Option<(&str, &BlockProperties)>],
-        tags: impl Fn(&LoadedRule) -> &BTreeMap<String, BTreeSet<String>>,
+        synced: Option<&BTreeMap<String, BTreeSet<String>>>,
     ) -> ConnectMasks {
         ConnectMasks(
             self.rules
@@ -598,7 +598,7 @@ impl ConnectedTextures {
                     if r.rule.connect != Connect::Entries {
                         return Vec::new();
                     }
-                    let tags = tags(r);
+                    let tags = synced.unwrap_or(&r.rule.entry_tags);
                     states
                         .iter()
                         .map(|state| {
@@ -652,7 +652,7 @@ impl ConnectedTextures {
                     .map(|s| (s.name.as_str(), &s.properties))
             })
             .collect();
-        let masks = self.entry_masks_for(&states, |_| tags);
+        let masks = self.entry_masks_for(&states, Some(tags));
         (masks != *current).then_some(masks)
     }
 
@@ -2668,12 +2668,12 @@ mod tests {
             members(&["demo:shaft", "demo:copper"]),
         )]);
         let states: Vec<_> = states.iter().map(|&s| Some(s)).collect();
-        let after = ctm.entry_masks_for(&states, |_| &synced);
+        let after = ctm.entry_masks_for(&states, Some(&synced));
         assert_ne!(after, loaded);
         assert_eq!(pick_face(&ctm, &after, Face::North, 2, &[]), tile(103));
         // A tag the server doesn't send names nothing.
         let nothing = BTreeMap::new();
-        let emptied = ctm.entry_masks_for(&states, |_| &nothing);
+        let emptied = ctm.entry_masks_for(&states, Some(&nothing));
         assert_eq!(pick_face(&ctm, &emptied, Face::North, 1, &[]), tile(100));
         // The masks a worker holds are not changed by building others.
         assert_eq!(pick_face(&ctm, &loaded, Face::North, 2, &[]), tile(100));
