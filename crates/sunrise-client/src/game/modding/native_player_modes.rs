@@ -105,18 +105,93 @@ impl Game<'_> {
 mod tests {
     use super::super::Game;
     use super::super::api_values::test_snapshot;
-    use super::super::native_guest_turn_tests::with_guests;
+    use super::super::native_guest_turn_tests::{with_guests, with_resident_guests};
     use mod_api::__private::game::*;
-    use mod_api::BlockFace;
+    use mod_api::{BlockFace, GameMode};
     use std::sync::Arc;
-    use sunrise_client::{chunk::Chunk, items::ItemStack};
+    use sunrise_client::{
+        chunk::Chunk,
+        command::vanilla::GAMEMASTERS,
+        command_block::{CommandBlock, Mode},
+        containers::BlockEntity,
+        items::ItemStack,
+    };
     use sunrise_core::nbt::Tag;
+    use sunrise_protocol::packets::play::{Serverbound, SetCommandBlock};
 
     fn set_mode(game: &mut Game<'_>, uuid: u128, mode: i32) {
         game.lan.as_mut().unwrap().hub.guests.update_all(|g| {
             if g.uuid == uuid {
                 g.game_mode = mode;
                 g.abilities.update_for_mode(mode);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn live_instabuild_controls_materials_and_game_master_block_edits() {
+        with_resident_guests(|game| {
+            let pos = (1, 64, 1);
+            let state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:command_block")
+                .unwrap();
+            game.world.set(pos.0, pos.1, pos.2, state).unwrap();
+            game.world.block_entities.insert(
+                pos,
+                BlockEntity::CommandBlock(Box::new(CommandBlock::default())),
+            );
+            assert!(game.command_block(pos).unwrap().track_output);
+
+            for (conn, mode, instabuild, permission, allowed) in [
+                (12, GameMode::Survival, true, GAMEMASTERS, true),
+                (13, GameMode::Creative, false, GAMEMASTERS, false),
+                (12, GameMode::Survival, true, GAMEMASTERS - 1, false),
+            ] {
+                set_mode(game, u128::from(conn), mode.id());
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(conn, |g| g.permission = permission)
+                    .unwrap();
+                let player = game.player(conn).unwrap();
+                let mut abilities = player.abilities(game).unwrap();
+                abilities.instabuild = instabuild;
+                assert!(player.set_abilities(game, abilities));
+
+                let check_handle = |game: &Game<'_>| {
+                    assert_eq!(player.game_mode(game), Some(mode));
+                    assert_eq!(player.abilities(game).unwrap().instabuild, instabuild);
+                    assert_eq!(player.permission_level(game), Some(permission));
+                    assert_eq!(player.has_infinite_materials(game), Some(instabuild));
+                    assert_eq!(player.can_use_game_master_blocks(game), Some(allowed));
+                };
+                check_handle(game);
+                game.as_guest(conn, |game| {
+                    check_handle(game);
+                    assert_eq!(game.can_use_game_master_blocks(), allowed);
+                })
+                .unwrap();
+
+                // The allowed edit turns off output tracking. Neither refused edit may
+                // turn it back on. Leave the command empty and use the existing block mode.
+                game.lan_guest_packet(
+                    conn,
+                    Serverbound::SetCommandBlock(SetCommandBlock {
+                        pos: [pos.0, pos.1, pos.2],
+                        command: String::new(),
+                        mode: Mode::Redstone.ordinal(),
+                        flags: i8::from(!allowed),
+                    }),
+                );
+                assert!(
+                    !game.command_block(pos).unwrap().track_output,
+                    "guest {conn}, permission {permission}"
+                );
             }
         });
     }
