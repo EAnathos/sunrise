@@ -1,0 +1,2 @@
+# A mod's storage buffer and render target are the same handles after a resource reload on the same device (#6397).
+sunrise-client game::native_dynamic_textures_tests::a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device lib daily resources # SUNRISE_TEST_RESOURCES and software Vulkan required.

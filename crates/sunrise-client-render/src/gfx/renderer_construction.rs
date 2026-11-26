@@ -2254,7 +2254,7 @@ impl Renderer {
         let core_particles =
             core_particles::CoreParticles::new(&device, &queue, (frame_format, linear_light));
         let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
-        let mod_gpu = mod_gpu::ModGpuResources::new(
+        let mut mod_gpu = mod_gpu::ModGpuResources::new(
             adapter.clone(),
             device.clone(),
             queue.clone(),
@@ -2270,6 +2270,13 @@ impl Renderer {
                 pack_iris: false,
             },
         );
+        // On the same device the previous renderer's storage buffers, readbacks and render targets
+        // are still valid: the handles mods hold keep resolving through the new renderer.
+        if let Some(previous) = previous {
+            mod_gpu.storage = previous.mod_gpu.storage.clone();
+            mod_gpu.readbacks = previous.mod_gpu.readbacks.clone();
+            mod_gpu.render_targets = previous.mod_gpu.render_targets.clone();
+        }
         Ok(Self {
             display: None,
             reading: display,

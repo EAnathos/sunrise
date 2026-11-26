@@ -218,3 +218,150 @@ fn a_create_the_device_refuses_draws_the_missing_texture() {
         });
     });
 }
+
+/// The bytes of the first `len` bytes of `buffer`, read back from the device.
+fn read_buffer(game: &Game<'_>, buffer: &wgpu::Buffer, len: u64) -> Vec<u8> {
+    let renderer = game.renderer.as_ref().unwrap();
+    let staging = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("reload witness readback"),
+        size: len,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, len);
+    renderer.queue.submit([encoder.finish()]);
+    staging
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    renderer
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let bytes = staging.slice(..).get_mapped_range().unwrap().to_vec();
+    bytes
+}
+
+/// A storage buffer and a render target a mod made before a resource reload, which remakes the
+/// renderer on the same device, are the same handles after it: the buffer holds what the mod
+/// wrote, and the target takes an offscreen pass (`Renderer::new` on `RendererDevice::Reuse`
+/// hands the previous renderer's tables on, as it does the dynamic textures').
+#[test]
+#[ignore = "daily"]
+fn a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device() {
+    let _language =
+        sunrise_client::lang::isolate_publication(sunrise_client::lang::Language::of("en_us", []));
+    let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
+    with_mods(mods.into(), || {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let _event_loop = attach_renderer(game);
+            game.title = None;
+            game.screen = super::Screen::Playing;
+            let written: Vec<u8> = (1..=16).collect();
+            let (buffer, target) = as_mod("api-only", || {
+                let buffer = game
+                    .create_storage_buffer(&mod_api::StorageBufferDescriptor::new(16).copy_src())
+                    .unwrap();
+                game.storage_buffer_write_range(buffer, 0, &written)
+                    .unwrap();
+                let target = game
+                    .create_render_target(
+                        &mod_api::RenderTargetDescriptor::new([4, 4])
+                            .color_target(mod_api::RenderTargetFormat::Rgba8Unorm),
+                    )
+                    .unwrap();
+                (buffer, target)
+            });
+
+            super::model_baking_completed_tests::reload(game);
+
+            // The handles the mod kept before the reload still resolve.
+            assert_eq!(
+                as_mod("api-only", || game.storage_buffer_size(buffer)),
+                Ok(16)
+            );
+            assert_eq!(
+                as_mod("api-only", || game.render_target_size(target)),
+                Ok([4, 4])
+            );
+
+            // The write queued before the reload lands in the first frame of the new renderer.
+            assert!(
+                game.render_with(|renderer, frame| renderer.render(frame, None))
+                    .unwrap()
+            );
+            let source = game
+                .mod_gpu()
+                .unwrap()
+                .resolve_mod_storage_buffer(Some("api-only"), buffer)
+                .unwrap();
+            assert_eq!(read_buffer(game, &source, 16), written);
+
+            // The target takes an offscreen pass, and the colour it was cleared to is in it.
+            let mut renderer = game.renderer.take().unwrap();
+            renderer
+                .execute_mod_offscreen_pass(
+                    Some("api-only"),
+                    &mod_api::OffscreenPass::new(target).clear_color_0([0.0, 1.0, 0.0, 1.0]),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                )
+                .unwrap();
+            game.renderer = Some(renderer);
+            let (_, view, _) = game
+                .mod_gpu()
+                .unwrap()
+                .resolve_mod_render_target_color(Some("api-only"), target, 0)
+                .unwrap();
+            let renderer = game.renderer.as_ref().unwrap();
+            let staging = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reload witness target readback"),
+                size: 256 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                view.texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+            renderer.queue.submit([encoder.finish()]);
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+            renderer
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            let mapped = staging.slice(..).get_mapped_range().unwrap();
+            for row in 0..4 {
+                assert_eq!(
+                    mapped[row * 256..][..16],
+                    GREEN.repeat(4),
+                    "row {row} of the target"
+                );
+            }
+            drop(mapped);
+
+            as_mod("api-only", || {
+                game.storage_buffer_release(buffer).unwrap();
+                game.render_target_release(target).unwrap();
+            });
+        });
+    });
+}
