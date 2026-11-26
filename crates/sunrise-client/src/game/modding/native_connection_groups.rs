@@ -128,8 +128,8 @@ mod tests {
         execution_role::ExecutionRole,
         native_entity_refs::tests::with_game,
         viewed_worlds::tests::{
-            client_with_pipe, close as viewed_close, column as viewed_column, open as viewed_open,
-            run as viewed_run,
+            client_with_pipe, close as viewed_close, column as viewed_column, layered,
+            open as viewed_open, run as viewed_run,
         },
     };
     use mod_api::{
@@ -139,6 +139,7 @@ mod tests {
     use std::sync::Arc;
     use sunrise_client::{
         chunk::{Chunk, MIN_Y},
+        mesher::{MeshScratch, MeshTables, Mesher, SectionMesh},
         ticket_levels::{Sources, ViewedTicket},
     };
     use sunrise_protocol::{
@@ -1316,6 +1317,14 @@ mod tests {
     }
 
     fn group_packet(pos: [i32; 3], group: Option<u64>) -> C {
+        connection_cell_packet(pos, group, None)
+    }
+
+    fn connection_cell_packet(
+        pos: [i32; 3],
+        group: Option<u64>,
+        appearance: Option<connection_groups::Appearance>,
+    ) -> C {
         C::CustomPayload(CustomPayload {
             channel: connection_groups::CHANNEL.into(),
             data: Section {
@@ -1323,7 +1332,7 @@ mod tests {
                 entries: vec![Entry {
                     cell: Cell::of(pos),
                     group,
-                    appearance: None,
+                    appearance,
                 }],
             }
             .encode()
@@ -1516,14 +1525,12 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn received_groups_join_and_unjoin_a_real_mesh_across_the_column_border() {
+    fn with_border_mesher(
+        connect_group: bool,
+        check: impl FnOnce(&mut Game<'_>, &mut Mesher<'_>, &mut MeshScratch),
+    ) {
         use sunrise_assets::resource_source::{Resource, ResourceRoot};
-        use sunrise_client::{
-            graphics::LeafCullingMode,
-            mesher::{MeshScratch, MeshTables, Mesher, SectionMesh},
-        };
+        use sunrise_client::graphics::LeafCullingMode;
         use sunrise_core::biome::BiomeZoom;
 
         let mut resources = None;
@@ -1539,11 +1546,14 @@ mod tests {
                 .write_image_data(&[200, 0, 0, 0, 0, 200])
                 .unwrap();
         }
-        let rule = br#"{
-            "method": "table", "blocks": ["minecraft:stone"], "faces": ["up"],
-            "connect_group": true, "sheet": "test:block/group",
-            "table": {"tests": ["left", "right"], "grid": [2, 1], "tiles": [0, 1, 1, 1]}
-        }"#;
+        // Only the east neighbour (across the column border) can change this tile.
+        let rule = format!(
+            r#"{{
+                "method": "table", "blocks": ["minecraft:stone"], "faces": ["up"],
+                "connect_group": {connect_group}, "sheet": "test:block/group",
+                "table": {{"tests": ["right"], "grid": [2, 1], "tiles": [0, 1]}}
+            }}"#
+        );
         let root = root.with_runtime_textures(
             [
                 (
@@ -1552,7 +1562,7 @@ mod tests {
                 ),
                 (
                     "assets/test/sunrise/connected/group.json".into(),
-                    Resource::bytes(rule.to_vec()),
+                    Resource::bytes(rule.into_bytes()),
                 ),
             ]
             .into_iter()
@@ -1560,7 +1570,8 @@ mod tests {
         );
         let assets = game.pack.assets.clone();
         let render = assets.reload(&root).unwrap();
-        assert!(render.connected.has_group_rules());
+        assert!(!render.connected.is_empty());
+        assert_eq!(render.connected.has_group_rules(), connect_group);
         let visibility =
             sunrise_client::models::load_visibility(root.prepared(), assets.registry).unwrap();
         let tables =
@@ -1587,44 +1598,115 @@ mod tests {
             hidden_states: &[],
             part_tables: Default::default(),
         };
-        let mut scratch = MeshScratch::default();
-        let sy = (79 - MIN_Y) >> 4;
-        let top_layer = |game: &Game<'_>, mesher: &mut Mesher<'_>, scratch: &mut MeshScratch| {
-            let mut region = [[None; 3]; 3];
-            region[1][1] = game.world.chunks.get(&(0, 0)).map(Arc::as_ref);
-            region[1][2] = game.world.chunks.get(&(1, 0)).map(Arc::as_ref);
-            let mesh = mesher.mesh_reusing(&region, sy, SectionMesh::default(), scratch);
-            mesh.solid
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .find(|quad| {
-                    quad.iter().all(|v| v.pos[1] == 16.0)
-                        && quad.iter().any(|v| v.pos[0] == 15.0 && v.pos[2] == 2.0)
-                        && quad.iter().any(|v| v.pos[0] == 16.0 && v.pos[2] == 3.0)
+        check(&mut game, &mut mesher, &mut MeshScratch::default());
+    }
+
+    const BORDER_SECTION: i32 = (79 - MIN_Y) >> 4;
+
+    fn border_top_layer(
+        game: &Game<'_>,
+        mesher: &mut Mesher<'_>,
+        scratch: &mut MeshScratch,
+    ) -> u16 {
+        let mut region = [[None; 3]; 3];
+        region[1][1] = game.world.chunks.get(&(0, 0)).map(Arc::as_ref);
+        region[1][2] = game.world.chunks.get(&(1, 0)).map(Arc::as_ref);
+        let mesh = mesher.mesh_reusing(&region, BORDER_SECTION, SectionMesh::default(), scratch);
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|quad| {
+                quad.iter().all(|v| v.pos[1] == 16.0)
+                    && quad.iter().any(|v| v.pos[0] == 15.0 && v.pos[2] == 2.0)
+                    && quad.iter().any(|v| v.pos[0] == 16.0 && v.pos[2] == 3.0)
+            })
+            .expect("stone top face at the column edge")[0]
+            .layer
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn received_groups_join_and_unjoin_a_real_mesh_across_the_column_border() {
+        with_border_mesher(true, |game, mesher, scratch| {
+            let send_column = |game: &mut Game<'_>, cx, local_x| {
+                deliver_group_bundle(
+                    game,
+                    vec![
+                        layered(cx, 0, 9),
+                        group_packet([(cx << 4) + local_x, 79, 2], Some(7)),
+                    ],
+                );
+            };
+            send_column(game, 0, 15);
+            let alone = border_top_layer(game, mesher, scratch);
+            send_column(game, 1, 0);
+            let joined = border_top_layer(game, mesher, scratch);
+            assert_ne!(alone, joined);
+            game.world.dirty_sections.clear();
+            game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
+                .unwrap();
+            assert!(game.world.dirty_sections.contains(&(0, BORDER_SECTION, 0)));
+            assert_eq!(border_top_layer(game, mesher, scratch), alone);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn received_appearance_joins_a_real_mesh_across_the_column_border() {
+        use mod_api::Direction;
+
+        with_border_mesher(false, |game, mesher, scratch| {
+            game.handle_packet(layered(0, 0, 9)).unwrap();
+            game.handle_packet(layered(1, 0, 9)).unwrap();
+            let stone = game.world.block(15, 79, 2);
+            let registry = game.pack.assets.registry;
+            let dirt = registry.default_state("minecraft:dirt").unwrap();
+            assert_ne!(dirt, stone);
+            let pos = [16, 79, 2];
+            let [x, y, z] = pos;
+            let update = || {
+                C::BlockUpdate(play::BlockUpdate {
+                    pos,
+                    state: dirt.0 as i32,
                 })
-                .expect("stone top face at the column edge")[0]
-                .layer
-        };
-        let send_column = |game: &mut Game<'_>, cx, local_x| {
-            deliver_group_bundle(
-                game,
-                vec![
-                    crate::game::viewed_worlds::tests::layered(cx, 0, 9),
-                    group_packet([(cx << 4) + local_x, 79, 2], Some(7)),
-                ],
+            };
+            game.handle_packet(update()).unwrap();
+            assert_eq!(game.world.block(x, y, z), dirt);
+            let unjoined = border_top_layer(game, mesher, scratch);
+
+            let present = |game: &mut Game<'_>, side: Direction| {
+                deliver_group_bundle(
+                    game,
+                    vec![
+                        update(),
+                        connection_cell_packet(
+                            pos,
+                            None,
+                            Some(connection_groups::Appearance {
+                                state: stone.0,
+                                faces: 1 << side as u8,
+                            }),
+                        ),
+                    ],
+                );
+                assert_eq!(game.world.block(x, y, z), dirt);
+                assert_eq!(game.world.connection_group(x, y, z), None);
+            };
+            // Dirt is east of the drawn stone, so only dirt's west side faces it.
+            present(game, Direction::West);
+            assert_ne!(
+                border_top_layer(game, mesher, scratch),
+                unjoined,
+                "the west-facing appearance joins the stone across the border"
             );
-        };
-        send_column(&mut game, 0, 15);
-        let alone = top_layer(&game, &mut mesher, &mut scratch);
-        send_column(&mut game, 1, 0);
-        let joined = top_layer(&game, &mut mesher, &mut scratch);
-        assert_ne!(alone, joined);
-        game.world.dirty_sections.clear();
-        game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
-            .unwrap();
-        assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
-        assert_eq!(top_layer(&game, &mut mesher, &mut scratch), alone);
+            present(game, Direction::East);
+            assert_eq!(
+                border_top_layer(game, mesher, scratch),
+                unjoined,
+                "the east-facing appearance does not face the stone"
+            );
+        });
     }
 
     #[test]
