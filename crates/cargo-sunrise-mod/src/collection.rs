@@ -171,6 +171,10 @@ fn published_from(
     origin: &str,
     read_index: impl FnOnce() -> Result<Index, String>,
 ) -> Result<Vec<(String, String)>, String> {
+    // A repository's published projects are found by its GitHub ID, so a non-GitHub origin has
+    // none to find; that is not the same as a GitHub repository nobody has registered.
+    author_release::github_name(origin)
+        .ok_or("origin is not a GitHub repository: the projects a collection lists are found by their GitHub repository")?;
     let id = author_release::github_repository_id(fetch, origin)?;
     let index = read_index()?;
     let mut projects: Vec<_> = index
