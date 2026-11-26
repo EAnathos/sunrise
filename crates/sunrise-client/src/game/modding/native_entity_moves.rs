@@ -372,8 +372,9 @@ impl Game<'_> {
     }
     /// `Entity.setPos`: the body's position becomes `pos`, its box and section tracking follow
     /// (the move is told to `entity_entering_section` listeners as any position write is), and
-    /// nothing else changes. No collision, no packet. A server player is refused (a player's
-    /// position is a teleport or its client's report).
+    /// nothing else changes. No collision, no packet. A server player's copy is placed in place and
+    /// its client is told nothing: the hub measures the next report from there, as
+    /// `handleMovePlayer` measures from the server player's position.
     pub(super) fn entity_set_pos(
         &mut self,
         entity: EntityRef,
@@ -387,12 +388,13 @@ impl Game<'_> {
         let to = Vec3::new(x, y, z);
         let from = if matches!(target, Target::Player | Target::Guest(_)) {
             if self.is_logical_server() {
-                return Err(MoveWriteError::NotSimulatedHere);
+                self.place_server_player(target, pos)?
+            } else {
+                let body = self.player.as_mut().ok_or(MoveWriteError::Unavailable)?;
+                let from = body.position.components();
+                body.position = to;
+                from
             }
-            let body = self.player.as_mut().ok_or(MoveWriteError::Unavailable)?;
-            let from = body.position.components();
-            body.position = to;
-            from
         } else {
             let Some(h) = self.native_walk_entity(entity.id()) else {
                 return Err(MoveWriteError::NotSimulatedHere);
@@ -405,7 +407,8 @@ impl Game<'_> {
         Ok(())
     }
     /// `Entity.move(MoverType.SELF, delta)` on a body this side simulates, through the
-    /// `entity_move` hook with `MoveCause::SelfMovement`. The displacement made.
+    /// `entity_move` hook with `MoveCause::SelfMovement`. The displacement made. A server
+    /// player's copy moves in place with the player's own collisions and no packet.
     pub(super) fn entity_move_self(
         &mut self,
         entity: EntityRef,
@@ -418,7 +421,7 @@ impl Game<'_> {
         let [x, y, z] = delta;
         if matches!(target, Target::Player | Target::Guest(_)) {
             if self.is_logical_server() {
-                return Err(MoveWriteError::NotSimulatedHere);
+                return self.move_server_player_self(target, delta);
             }
             if self.sleeping.is_some() {
                 return Err(MoveWriteError::Sleeping);
@@ -444,6 +447,99 @@ impl Game<'_> {
         let moved = self.move_listed_entity(handle, MoverType::SelfMovement, Vec3::new(x, y, z));
         Ok(moved.components())
     }
+    /// Puts the server copy of player `t` at `pos` (`Entity.setPos`) and records it as the hub's
+    /// position for the player, sending nothing. The position it left.
+    fn place_server_player(
+        &mut self,
+        t: Target,
+        pos: [f64; 3],
+    ) -> Result<[f64; 3], MoveWriteError> {
+        let conn = match t {
+            Target::Player => self.lan_acting,
+            Target::Guest(conn) => Some(conn),
+            _ => None,
+        }
+        .ok_or(MoveWriteError::Unavailable)?;
+        let body = self
+            .native_player_body_mut(t)
+            .ok_or(MoveWriteError::Unavailable)?;
+        let from = body.position.components();
+        body.position = Vec3::new(pos[0], pos[1], pos[2]);
+        self.lan
+            .as_mut()
+            .and_then(|host| {
+                host.hub.update_guest(conn, |g| {
+                    g.previous_position = g.position;
+                    g.position = pos;
+                })
+            })
+            .ok_or(MoveWriteError::Unavailable)?;
+        Ok(from)
+    }
+
+    /// `Entity.move(MoverType.SELF, delta)` for the server copy of player `t`, in the player's
+    /// level with its moving colliders and collision exclusions, after the `entity_move` hook has
+    /// heard it. The ground flag and support follow the move as the copy's own moves make them,
+    /// and the hub's position for the player becomes where the copy ends. No packet is sent and
+    /// no report is dropped. Refused for a rider and a sleeper (`handleMovePlayer` leaves their
+    /// position to the vehicle and the bed).
+    fn move_server_player_self(
+        &mut self,
+        t: Target,
+        delta: [f64; 3],
+    ) -> Result<[f64; 3], MoveWriteError> {
+        let conn = match t {
+            Target::Player => self.lan_acting,
+            Target::Guest(conn) => Some(conn),
+            _ => None,
+        }
+        .ok_or(MoveWriteError::Unavailable)?;
+        {
+            let guest = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(conn))
+                .ok_or(MoveWriteError::Unavailable)?;
+            if guest.vehicle.is_some() {
+                return Err(MoveWriteError::Riding);
+            }
+            if guest.sleeping {
+                return Err(MoveWriteError::Sleeping);
+            }
+        }
+        let who = if t == Target::Player {
+            MoveWho::Player
+        } else {
+            MoveWho::Guest(conn)
+        };
+        let moved = self
+            .for_player(t, |game| {
+                game.in_this_levels_colliders(|game| {
+                    let gate = game.entity_move(
+                        who,
+                        MoverType::SelfMovement,
+                        Vec3::new(delta[0], delta[1], delta[2]),
+                    );
+                    if gate.skipped() {
+                        return Some([0.0; 3]);
+                    }
+                    let moved = game
+                        .move_local_player(MoverType::SelfMovement, gate.delta(), false)
+                        .ok()??;
+                    let body = game.player.as_ref()?;
+                    let (at, on_ground) = (body.position.components(), body.ground.on_ground);
+                    game.lan.as_mut()?.hub.update_guest(conn, |g| {
+                        g.previous_position = g.position;
+                        g.position = at;
+                        g.on_ground = on_ground;
+                    })?;
+                    Some(moved.components())
+                })
+            })
+            .flatten();
+        moved.ok_or(MoveWriteError::Unavailable)
+    }
+
     /// Update the resolved player's body, in place for its own turn or in its guest record.
     /// The resolver already excludes displaced outer players. Send to the owning client only.
     pub(super) fn write_player_velocity(

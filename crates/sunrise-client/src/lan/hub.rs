@@ -2163,8 +2163,8 @@ impl Hub {
         if streak == STREAK {
             log::warn!(
                 "{} was moved by a mod on {STREAK} ticks in a row: each pending confirmation drops \
-                 the player's own movement reports, so it cannot walk; use a velocity push \
-                 (`entity_push`) or a client-side write for motion every tick",
+                 the player's own movement reports, so it cannot walk; use `EntityRef::move_self` \
+                 for motion every tick",
                 self.guests[i].name
             );
         }
