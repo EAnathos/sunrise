@@ -2,12 +2,14 @@
 //! block declaring `dynamic_light` is asked, its answer reads the position, `None` keeps the
 //! state's light, an answer above 15 is stored as 15, a bulk replacement and a reload of the
 //! chunk keep or ask again as the cells' states say, and `check_light` and a server's light
-//! update ask again.
+//! update ask again. A client's part answers from its block entity's synced data: asked as a
+//! chunk arrives, after its block entities are in, and again, with a relight, at `check_light`.
 use super::{Dim, Game, LevelDimension};
 use crate::game::{
     execution_role::ExecutionRole,
     native_client_session::tests::logged_client,
     native_entity_refs::tests::{run_fresh_cases, with_game_role},
+    remote::RemoteDimensionEntry,
 };
 use mod_api::*;
 use std::sync::{
@@ -15,12 +17,18 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 use sunrise_client::chunk::Chunk;
+use sunrise_protocol::{
+    chunk::{BlockEntityInfo, ChunkData, LightData, Paletted, Section, Strategy},
+    packets::play::{LevelChunkWithLight, SpawnInfo},
+    registry::Builtin,
+};
 
 const LAMP: &str = "lights:lamp";
 const PLAIN: &str = "lights:plain";
 const FIXED: &str = "lights:fixed";
 const PROXY: &str = "lights:proxy";
 const SILENT: &str = "lights:silent";
+const SYNCED: &str = "lights:synced";
 
 type LightAsk = (LevelDimension, [i32; 3]);
 
@@ -30,6 +38,8 @@ type LightAsk = (LevelDimension, [i32; 3]);
 struct Depth {
     asked: Arc<Mutex<Vec<LightAsk>>>,
     glow: Arc<AtomicU8>,
+    /// What the synced block entity's `glow` held at each ask of a `SYNCED` cell.
+    seen: Arc<Mutex<Vec<Option<i32>>>>,
 }
 impl Depth {
     fn take(&self) -> Vec<[i32; 3]> {
@@ -58,6 +68,35 @@ impl BlockPart for Depth {
         }
     }
 }
+
+/// Answers what its block entity's `glow` says, as a part would from data the client received.
+#[derive(Clone)]
+struct Synced(Depth);
+
+#[mod_api::sunrise_part]
+impl BlockPart for Synced {
+    fn light_emission(&self, host: &dyn Host, event: &mut LightEmissionEvent) -> Option<u8> {
+        let level = host.level(event.dimension.key().id())?;
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let glow = host
+            .block_entity(level, pos)
+            .and_then(|entity| entity.data(host))
+            .and_then(|data| match data.get(&"glow".into()) {
+                Some(Tag::Int(glow)) => Some(*glow),
+                _ => None,
+            });
+        self.0.seen.lock().unwrap().push(glow);
+        glow.map(|glow| glow.clamp(0, 15) as u8)
+    }
+}
+
+/// The block entity of `SYNCED`.
+struct Holder;
+
+#[mod_api::sunrise_part]
+impl BlockPart for Holder {}
+#[mod_api::sunrise_part]
+impl BlockEntityPart for Holder {}
 
 struct Fixed;
 
@@ -104,16 +143,40 @@ impl Hooks for Lights {
         r.block_part(fixed, Fixed);
         let proxy = r.block_key(PROXY);
         r.block_part(proxy, Proxy(self.1.clone()));
+        let synced = r.block_key(SYNCED);
+        r.block_part(synced, Synced(self.0.clone()));
+        let holder = r.block_entity_type("holder").blocks(&[SYNCED]).build();
+        r.block_entity_part(&holder, Holder).unwrap();
     }
 
     fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
-        for id in [LAMP, PLAIN, FIXED, PROXY, SILENT] {
+        for id in [LAMP, PLAIN, FIXED, PROXY, SILENT, SYNCED] {
             let mut block = mod_api::Block::new(id, "minecraft:glass");
             block.properties.light = Some(4);
             block.properties.dynamic_light = (id != PLAIN).then_some(true);
             event.register(block).unwrap();
         }
     }
+}
+
+/// Installs the `lights` mod and returns its `Depth`, the count of `Proxy` asks and the
+/// prepared content root holding its blocks.
+fn install_lights() -> (Depth, Arc<AtomicU8>, std::path::PathBuf) {
+    let depth = Depth::default();
+    let proxy_calls = Arc::new(AtomicU8::new(0));
+    let mods: Mods = vec![ModEntry::new(
+        "lights",
+        Box::new(Lights(depth.clone(), proxy_calls.clone())),
+    )]
+    .into();
+    mod_platform::__private::install(mods.clone());
+    crate::game::api_values::install_parts(&mods).unwrap();
+    let base = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let root = crate::game::mods::content_root(&base, &Default::default())
+        .unwrap()
+        .prepared()
+        .to_path_buf();
+    (depth, proxy_calls, root)
 }
 
 /// The two blocks' default states, and air.
@@ -141,20 +204,7 @@ fn with_lights_sides(
         return;
     }
     let client = std::env::var(CHILD).unwrap() == "client";
-    let depth = Depth::default();
-    let proxy_calls = Arc::new(AtomicU8::new(0));
-    let mods: Mods = vec![ModEntry::new(
-        "lights",
-        Box::new(Lights(depth.clone(), proxy_calls.clone())),
-    )]
-    .into();
-    mod_platform::__private::install(mods.clone());
-    crate::game::api_values::install_parts(&mods).unwrap();
-    let base = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
-    let root = crate::game::mods::content_root(&base, &Default::default())
-        .unwrap()
-        .prepared()
-        .to_path_buf();
+    let (depth, proxy_calls, root) = install_lights();
     let role = if client {
         ExecutionRole::Client
     } else {
@@ -492,9 +542,8 @@ fn a_full_read_prepares_a_saved_columns_dynamic_light() {
 }
 
 /// `check_light` asks a declared block's part again once at the next update however often it
-/// is called, and asks nothing of an undeclared block; it is refused on a client and for another
-/// dimension's handle. A server's light update asks a client's part again, for the changed
-/// sections only.
+/// is called, and asks nothing of an undeclared block; it is refused for another dimension's
+/// handle. A server's light update asks a client's part again, for the changed sections only.
 #[test]
 #[ignore = "daily"]
 fn check_light_and_a_light_update_ask_the_part_again() {
@@ -544,10 +593,6 @@ fn check_light_and_a_light_update_ask_the_part_again() {
                 !game.level_check_light(nether, [1, 70, 2]),
                 "another dimension"
             );
-            let role = game.options.execution_role;
-            game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
-            assert!(!game.level_check_light(level, [1, 70, 2]), "a client");
-            game.options.execution_role = role;
             assert!(game.world.light_edits.is_empty());
 
             // A light update for another section asks nothing; one for the lamp's asks it once.
@@ -565,6 +610,168 @@ fn check_light_and_a_light_update_ask_the_part_again() {
             game.ask_updated_light_emission((0, 0), &[s]);
             assert_eq!(depth.take(), [[1, 70, 2]]);
             assert_eq!(answer(game, 70), Some(3));
+        },
+    );
+}
+
+/// Runs `test` in a fresh process on a client that has entered a remote overworld and has no
+/// chunk yet: columns reach it only as packets, as from a server.
+fn with_arrival(name: &str, test: impl FnOnce(&mut Game<'_>, LevelRef, Depth)) {
+    const CHILD: &str = "SUNRISE_DYNAMIC_LIGHT_ARRIVAL_CHILD";
+    if run_fresh_cases(name, CHILD, &["client"]) {
+        return;
+    }
+    let (depth, _, root) = install_lights();
+    with_game_role(root, ExecutionRole::Client, |game| {
+        game.native_lifecycle = crate::game::native_lifecycle::NativeLifecycle::default();
+        let (client, _server) = sunrise_protocol::connection::Pipe::pair();
+        game.connect_local(client, "LightArrival").unwrap();
+        game.enter_remote_dimension(
+            &SpawnInfo {
+                dimension_type: 0,
+                dimension: "minecraft:overworld".into(),
+                seed: 0,
+                game_type: 1,
+                previous_game_type: None,
+                debug: false,
+                flat: true,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            RemoteDimensionEntry::Login,
+            sunrise_client::level_loading::Reason::Other,
+        );
+        let remote = game.remote.as_mut().unwrap();
+        remote.logged_in = true;
+        let mut builtin = (*remote.builtin).clone();
+        builtin.registries.extend(
+            Builtin::parse(
+                r#"{"minecraft:block_entity_type":{"entries":{"lights:holder":{"protocol_id":0}}}}"#,
+            )
+            .unwrap()
+            .registries,
+        );
+        remote.builtin = Arc::new(builtin);
+        let level = game.level("minecraft:overworld").unwrap();
+        test(game, level, depth);
+    });
+}
+
+/// Column (0, 0) as a server sends it: a `SYNCED` block at (1, 64, 1) and its block entity's
+/// update tag holding `glow`.
+fn synced_column(game: &Game<'_>, glow: i32) -> LevelChunkWithLight {
+    let air = game.res.facts().air.0 as i32;
+    let state = game.pack.assets.registry.default_state(SYNCED).unwrap().0 as i32;
+    let sections: Vec<_> = (0..24)
+        .map(|i| {
+            let mut states = vec![air; 4096];
+            if i == 8 {
+                // Section 8 starts at y 64: index 17 is x 1, y 0, z 1.
+                states[17] = state;
+            }
+            Section {
+                non_empty: if i == 8 { 1 } else { 0 },
+                fluids: 0,
+                states: Paletted::from_values(&states, Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            }
+        })
+        .collect();
+    LevelChunkWithLight {
+        x: 0,
+        z: 0,
+        chunk: ChunkData {
+            heightmaps: vec![],
+            buffer: ChunkData::from_sections(&sections),
+            block_entities: vec![BlockEntityInfo {
+                packed_xz: 0x11,
+                y: 64,
+                kind: 0,
+                tag: Tag::Compound(Compound::from([("glow".into(), Tag::Int(glow))])),
+            }],
+        },
+        light: LightData {
+            sky_mask: vec![],
+            block_mask: vec![],
+            empty_sky_mask: vec![],
+            empty_block_mask: vec![],
+            sky: vec![],
+            block: vec![],
+        },
+    }
+}
+
+/// The stored answer of the `SYNCED` cell at (1, 64, 1).
+fn synced_answer(game: &Game<'_>) -> Option<u8> {
+    let chunk = game.world.chunks.get(&(0, 0)).unwrap();
+    let cell = chunk.dynamic_cell(1, 64, 1).unwrap();
+    chunk.dynamic_emission.get(&cell).copied()
+}
+
+/// A column coming in on a client asks its parts once its block entities are loaded: the
+/// answer read the `glow` of the packet's update tag, and no ask saw the cell without it.
+#[test]
+#[ignore = "daily"]
+fn a_chunk_arriving_on_a_client_asks_the_part_after_its_block_entities_are_in() {
+    with_arrival(
+        "game::dynamic_light_emission_tests::a_chunk_arriving_on_a_client_asks_the_part_after_its_block_entities_are_in",
+        |game, _, depth| {
+            let packet = synced_column(game, 9);
+            game.remote_chunk(&packet, None);
+            let seen = std::mem::take(&mut *depth.seen.lock().unwrap());
+            assert!(!seen.is_empty(), "the arrival asked the part");
+            assert!(
+                seen.iter().all(|glow| *glow == Some(9)),
+                "every ask read the block entity's data: {seen:?}"
+            );
+            assert_eq!(synced_answer(game), Some(9));
+        },
+    );
+}
+
+/// A client part answering from synced block-entity data: new data changes nothing until the
+/// part calls `check_light`, which queues on the client's own light edits, asks the part again
+/// and relights the client's light, the server sent nothing.
+#[test]
+#[ignore = "daily"]
+fn a_client_part_answering_from_synced_data_relights_after_check_light() {
+    with_arrival(
+        "game::dynamic_light_emission_tests::a_client_part_answering_from_synced_data_relights_after_check_light",
+        |game, level, depth| {
+            let pos = [1, 64, 1];
+            let state = game.pack.assets.registry.default_state(SYNCED).unwrap();
+            game.remote_chunk(&synced_column(game, 3), None);
+            assert_eq!(synced_answer(game), Some(3));
+            depth.seen.lock().unwrap().clear();
+            game.world.light_edits.clear();
+
+            // The block entity's data changes: the engine never asks on its own.
+            game.remote_block_entity_data(
+                pos,
+                0,
+                mod_api::BlockEntityDataSource::UpdatePacket,
+                &Tag::Compound(Compound::from([("glow".into(), Tag::Int(11))])),
+            );
+            assert!(depth.seen.lock().unwrap().is_empty());
+            assert_eq!(synced_answer(game), Some(3));
+
+            assert!(level.check_light(game, pos));
+            assert_eq!(game.world.light_edits, [((1, 64, 1), state.0, state.0)]);
+            game.ask_edited_light_emission(game.dim);
+            assert_eq!(*depth.seen.lock().unwrap(), [Some(11)]);
+            assert_eq!(synced_answer(game), Some(11));
+
+            game.streaming.paused = false;
+            game.streaming.update_light(&mut game.world);
+            assert!(game.world.light_edits.is_empty());
+            assert_eq!(game.world.light(1, 64, 1) & 15, 11);
+            let away = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
+            assert!(!level.check_light(game, [200, 64, 200]), "not loaded");
+            assert!(
+                !away.check_light(game, pos),
+                "a level the client doesn't show"
+            );
         },
     );
 }
