@@ -80,6 +80,9 @@ pub struct DamageHooks {
     pub knockback: Option<fn(DamageLevel<'_>, Hurting<'_>, &mut Knock) -> bool>,
     /// `LivingUseTotemEvent` for one eligible stack. True refuses this hand only.
     pub totem: Option<fn(DamageLevel<'_>, Hurting<'_>, mod_api::Hand, &ItemStack) -> bool>,
+    /// `native_living_death_protection`: a protector a mod keeps outside the hands, asked once
+    /// neither hand protected. The game takes the stack from nowhere.
+    pub protector: Option<fn(DamageLevel<'_>, Hurting<'_>) -> Option<ItemStack>>,
     /// `native_living_shield_block`: `LivingEntity.applyItemBlocking` of a hit with damage,
     /// for what it hurts, the damage and whether vanilla blocks. It may change the
     /// [`ShieldBlock`].
@@ -97,6 +100,7 @@ impl DamageHooks {
         owner_post_listened: None,
         knockback: None,
         totem: None,
+        protector: None,
         shield: None,
         accepted: None,
     };
@@ -406,6 +410,23 @@ pub struct PlayerBody<'a> {
     pub attachments: Option<&'a sunrise_mod_runtime::attachments::Attachments>,
 }
 impl<'a> PlayerBody<'a> {
+    /// The player in place's body: the floats and attributes its holder lends, and the effects,
+    /// stacks and UUID the game keeps beside it (`reads`).
+    pub fn in_place(
+        id: i32,
+        body: PlayerBodyRead<'a, Attributes>,
+        reads: Option<&HitReads<'a>>,
+    ) -> Self {
+        Self {
+            id,
+            uuid: reads.and_then(|reads| reads.player_uuid),
+            health: PlayerHealthRead::Synced(body.data, body.ids),
+            attributes: Some(body.attributes),
+            effects: reads.and_then(|reads| reads.player_effects),
+            equipment: reads.map_or([None; 8], |reads| reads.player_equipment),
+            attachments: None,
+        }
+    }
     /// A guest's body as its hub record keeps it while the guest is not in place: its stored
     /// health, the attributes of its body, its effects, stacks and attachments.
     pub fn of_record(g: &'a crate::lan::guest::Guest) -> Self {
@@ -489,6 +510,87 @@ pub struct HitReads<'a> {
     pub player_attachments: Option<&'a sunrise_mod_runtime::attachments::Attachments>,
     pub entity_attachments:
         Option<&'a crate::fast_hash::FxHashMap<u32, sunrise_mod_runtime::attachments::Attachments>>,
+}
+/// The body a heal or movement hook lends: a mob, or the player in place, whose effects, stacks
+/// and UUID come from the reads (as a hit's player victim's do, [`PlayerBody::in_place`]).
+#[derive(Clone, Copy)]
+pub enum LendBody<'a> {
+    Mob(&'a crate::mobs::Mob),
+    Player {
+        id: i32,
+        attributes: &'a Attributes,
+        data: &'a SyncedFloats,
+        ids: PlayerFloatIds,
+    },
+}
+/// A living entity a heal or movement hook lends its listeners for reading
+/// ([`LivingView`](mod_api::LivingView)): the body the site holds, and what naming and reading it
+/// needs beyond the body, which the game builds only once a listener is subscribed.
+#[derive(Clone, Copy)]
+pub struct LivingLend<'a> {
+    pub body: LendBody<'a>,
+    pub reads: &'a dyn Fn() -> Option<HitReads<'a>>,
+}
+impl<'a> LivingLend<'a> {
+    /// A mob's lend.
+    pub fn mob(mob: &'a crate::mobs::Mob, reads: &'a dyn Fn() -> Option<HitReads<'a>>) -> Self {
+        Self {
+            body: LendBody::Mob(mob),
+            reads,
+        }
+    }
+    /// The player in place's lend: its floats and attributes as the site holds them.
+    pub fn player(
+        id: i32,
+        attributes: &'a Attributes,
+        data: &'a SyncedFloats,
+        ids: PlayerFloatIds,
+        reads: &'a dyn Fn() -> Option<HitReads<'a>>,
+    ) -> Self {
+        Self {
+            body: LendBody::Player {
+                id,
+                attributes,
+                data,
+                ids,
+            },
+            reads,
+        }
+    }
+    /// The entity's id (`Entity.getId`).
+    pub fn id(&self) -> u32 {
+        match self.body {
+            LendBody::Mob(m) => m.id,
+            LendBody::Player { id, .. } => id as u32,
+        }
+    }
+    /// The entity's type name.
+    pub fn kind(&self) -> &'a str {
+        match self.body {
+            LendBody::Mob(m) => &m.kind.id,
+            LendBody::Player { .. } => "minecraft:player",
+        }
+    }
+    /// The body its reads read, completed from `reads`.
+    pub fn living_body(&self, reads: &HitReads<'a>) -> LivingBody<'a> {
+        match self.body {
+            LendBody::Mob(m) => LivingBody::Mob(m),
+            LendBody::Player {
+                id,
+                attributes,
+                data,
+                ids,
+            } => LivingBody::Player(PlayerBody::in_place(
+                id,
+                PlayerBodyRead {
+                    attributes,
+                    data,
+                    ids,
+                },
+                Some(reads),
+            )),
+        }
+    }
 }
 /// Inputs to `Entity.isInvulnerableToBase` for a mob or a nonliving body.
 pub struct BodyImmunity<T> {
@@ -579,6 +681,9 @@ pub struct DamageLevel<'a> {
     /// The entity id the hook's source names as its causing entity (`DamageSource.getEntity`),
     /// 0 for none: the lent attacker is the hit's causer only when it is that entity.
     causing: i32,
+    /// The world's frozen mob variant tables, for variant-backed hurt and death sounds
+    /// (`Wolf.getHurtSound`/`getDeathSound`, `Cat.getHurtSound`/`getDeathSound`).
+    variants: Option<&'a crate::mobs::variants::VariantTables>,
 }
 impl<'a> DamageLevel<'a> {
     /// The level of `world`, whose blocks `registry` names.
@@ -622,6 +727,7 @@ impl<'a> DamageLevel<'a> {
             reads: None,
             victim: None,
             causing: 0,
+            variants: None,
         }
     }
     /// The level of `world`, with the random and attachments `lent` took out of it.
@@ -656,6 +762,7 @@ impl<'a> DamageLevel<'a> {
             reads: None,
             victim: None,
             causing: 0,
+            variants: None,
         }
     }
     /// The same level, whose hit lends `lend` (its causing entity) to its listeners, where the
@@ -673,6 +780,14 @@ impl<'a> DamageLevel<'a> {
     }
     pub(crate) fn mob_uuid(&self, id: u32) -> Option<[i32; 4]> {
         self.mob_uuids?.get(&id).copied()
+    }
+    /// Attach the world's frozen mob variant tables for variant-backed hurt and death sounds.
+    pub fn with_variants(mut self, variants: &'a crate::mobs::variants::VariantTables) -> Self {
+        self.variants = Some(variants);
+        self
+    }
+    pub(crate) fn variants(&self) -> Option<&crate::mobs::variants::VariantTables> {
+        self.variants
     }
     /// The same level, for a shorter borrow.
     pub fn reborrow(&mut self) -> DamageLevel<'_> {
@@ -702,6 +817,7 @@ impl<'a> DamageLevel<'a> {
             reads: self.reads,
             victim: self.victim,
             causing: self.causing,
+            variants: self.variants,
         }
     }
     /// The owner's slot for a hit that must release its borrows before resuming.
@@ -1080,6 +1196,7 @@ impl<'a> DamageLevel<'a> {
                     damage_type: source.damage_type.to_owned(),
                     causing: source.causing,
                     direct: source.direct,
+                    direct_type: source.direct_type.map(str::to_owned),
                     position: source.position,
                     lent_entity: self
                         .effects
@@ -1110,7 +1227,9 @@ pub struct DamageCompletion {
 /// The hand and original stack accepted by `checkTotemDeathProtection`.
 #[derive(Clone, Debug)]
 pub struct PlayerProtection {
-    pub hand: mod_api::Hand,
+    /// The hand it is used up from; None for a mod's protector from outside the hands
+    /// (`living_death_protection`), which the game takes from nowhere.
+    pub hand: Option<mod_api::Hand>,
     pub stack: ItemStack,
 }
 
@@ -1126,6 +1245,7 @@ pub struct DamagePost {
     damage_type: String,
     causing: i32,
     direct: i32,
+    direct_type: Option<String>,
     position: Option<[f64; 3]>,
     lent_entity: Option<i32>,
     state: DamageState,
@@ -1138,6 +1258,7 @@ impl DamagePost {
             damage_type: &self.damage_type,
             causing: self.causing,
             direct: self.direct,
+            direct_type: self.direct_type.as_deref(),
             position: self.position,
         };
         (source, &self.state, self.lent_entity)
@@ -1347,6 +1468,15 @@ impl<'a> DamageLevel<'a> {
         self.hooks
             .totem
             .is_some_and(|hook| hook(self.without_views(), hurting, hand, stack))
+    }
+    /// [`DamageHooks::protector`]'s answer once neither hand protected `hurting`: a stack with
+    /// `death_protection`, else nothing.
+    pub(crate) fn mod_protector(&mut self, hurting: Hurting<'_>) -> Option<ItemStack> {
+        let stack = self
+            .hooks
+            .protector
+            .and_then(|hook| hook(self.without_views(), hurting))?;
+        self.death_protection(&stack).is_some().then_some(stack)
     }
     /// Whether this level belongs to a logical server `Game` whose hooks
     /// apply mob death-protection and effect additions through the owning loop.
@@ -2473,6 +2603,7 @@ impl Environment<'_> {
 }
 impl Observer for Environment<'_> {
     type Error = io::Error;
+    #[inline]
     fn updated(&mut self, data: &mut SyncedFloats, id: u8) -> io::Result<()> {
         Updates(self.events).updated(data, id)
     }
@@ -2481,15 +2612,18 @@ impl<'a> ArmorWorld for Environment<'a> {
     type Error = io::Error;
     type Weapon = &'a ArmorWeapon;
     type ServerLevel = ();
+    #[inline]
     fn weapon(&mut self) -> io::Result<Option<&'a ArmorWeapon>> {
         Ok(self.weapon)
     }
+    #[inline]
     fn server_level(&mut self) -> io::Result<Option<()>> {
         Ok(Some(()))
     }
     /// `EnchantmentHelper.modifyArmorEffectiveness`: the weapon's
     /// `armor_effectiveness` effects over the fraction the armour, toughness
     /// and damage left.
+    #[inline]
     fn modify_armor_effectiveness(
         &mut self,
         _: (),
@@ -2512,12 +2646,15 @@ impl<'a> ArmorWorld for Environment<'a> {
 }
 impl ServerDamageEnvironment<Attributes> for Environment<'_> {
     type Attacker = ();
+    #[inline]
     fn invulnerable(&mut self) -> io::Result<bool> {
         damage_immunity::server_player_immunity(self)
     }
+    #[inline]
     fn bypasses(&mut self, kind: Bypass) -> io::Result<bool> {
         Ok(self.source.bypasses(kind))
     }
+    #[inline]
     fn hurt_armor(&mut self, _: &mut Attributes, damage: f32) -> io::Result<()> {
         // The worn armor lives in the game, which wears it from this event.
         let hit = self
@@ -2533,23 +2670,29 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
         });
         Ok(())
     }
+    #[inline]
     fn has_resistance(&mut self) -> io::Result<bool> {
         Ok(self.status.resistance.is_some())
     }
+    #[inline]
     fn resistance_amplifier(&mut self) -> io::Result<i32> {
         self.status
             .resistance
             .ok_or_else(|| io::Error::other("no resistance effect"))
     }
+    #[inline]
     fn award_resisted(&mut self, value: i32) -> io::Result<()> {
         self.stat("resisted", value)
     }
+    #[inline]
     fn attacker(&mut self) -> io::Result<Option<()>> {
         Ok(None)
     }
+    #[inline]
     fn award_dealt_resisted(&mut self, _: i32) -> io::Result<()> {
         Err(io::Error::other("no damage attacker"))
     }
+    #[inline]
     fn damage_protection(&mut self, _: ()) -> io::Result<f32> {
         let Some(items) = self.level.tags() else {
             return Ok(self.status.protection(&self.source.definition().name));
@@ -2577,6 +2720,7 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
         }
         Ok(protection)
     }
+    #[inline]
     fn award_self(&mut self, stat: DamageStat, value: i32) -> io::Result<()> {
         self.stat(
             match stat {
@@ -2587,18 +2731,23 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
             value,
         )
     }
+    #[inline]
     fn award_attacker(&mut self, _: (), _: DamageStat, _: i32) -> io::Result<()> {
         Err(io::Error::other("no damage attacker"))
     }
+    #[inline]
     fn source_food_exhaustion(&mut self) -> io::Result<f32> {
         Ok(self.source.definition().exhaustion)
     }
+    #[inline]
     fn ability_invulnerable(&self) -> bool {
         self.invulnerable
     }
+    #[inline]
     fn level_is_client(&mut self) -> io::Result<bool> {
         Ok(false)
     }
+    #[inline]
     fn record_damage(&mut self, amount: f32) -> io::Result<()> {
         self.event(HealthEvent::RecordedDamage {
             source: self.source.type_id(),
@@ -2606,12 +2755,15 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
         });
         Ok(())
     }
+    #[inline]
     fn damage_event(&mut self) -> io::Result<()> {
         self.phase("entity-damage")
     }
+    #[inline]
     fn damage_pre(&mut self, container: &mut DamageContainer) -> io::Result<()> {
         self.pre(container, None)
     }
+    #[inline]
     fn damage_pre_with(
         &mut self,
         container: &mut DamageContainer,
@@ -2621,9 +2773,11 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
     }
 }
 impl CombatEnvironment<Attributes> for Environment<'_> {
+    #[inline]
     fn dead_flag(&self) -> bool {
         *self.dead
     }
+    #[inline]
     fn hurt_start_with(
         &mut self,
         _: &mut State,
@@ -2632,6 +2786,7 @@ impl CombatEnvironment<Attributes> for Environment<'_> {
     ) -> io::Result<bool> {
         self.incoming(container, Some(body))
     }
+    #[inline]
     fn damage_post_with(
         &mut self,
         _: &mut State,
@@ -2649,17 +2804,8 @@ fn player_hook_level<'b>(
     body: Option<PlayerBodyRead<'b, Attributes>>,
 ) -> DamageLevel<'b> {
     let reads = level.reads();
-    let victim = body.map(|body| {
-        LivingBody::Player(PlayerBody {
-            id: entity,
-            uuid: reads.and_then(|reads| reads.player_uuid),
-            health: PlayerHealthRead::Synced(body.data, body.ids),
-            attributes: Some(body.attributes),
-            effects: reads.and_then(|reads| reads.player_effects),
-            equipment: reads.map_or([None; 8], |reads| reads.player_equipment),
-            attachments: None,
-        })
-    });
+    let victim =
+        body.map(|body| LivingBody::Player(PlayerBody::in_place(entity, body, reads.as_ref())));
     let level = level.reborrow();
     match victim {
         Some(victim) => level.with_victim(victim),
@@ -2723,24 +2869,31 @@ impl Environment<'_> {
 }
 impl EntityImmunityWorld for Environment<'_> {
     type Error = io::Error;
+    #[inline]
     fn removed(&self) -> bool {
         false
     }
+    #[inline]
     fn permanently_invulnerable(&mut self) -> io::Result<bool> {
         Ok(self.permanently_invulnerable)
     }
+    #[inline]
     fn temporarily_invulnerable(&mut self) -> io::Result<bool> {
         Ok(self.invulnerable_time)
     }
+    #[inline]
     fn tag(&mut self, tag: ImmunityTag) -> io::Result<bool> {
         Ok(self.source.immunity_tag(tag))
     }
+    #[inline]
     fn creative_source(&mut self) -> io::Result<bool> {
         Ok(self.creative_source)
     }
+    #[inline]
     fn fire_immune(&mut self) -> io::Result<bool> {
         Ok(self.fire_immune)
     }
+    #[inline]
     fn fall_immune(&mut self) -> io::Result<bool> {
         Ok(self.level.tags().is_some_and(|items| {
             items.entity_type_tags.has_flag(
@@ -2749,11 +2902,13 @@ impl EntityImmunityWorld for Environment<'_> {
             )
         }))
     }
+    #[inline]
     fn invulnerability_check(&mut self, vanilla: bool) -> io::Result<bool> {
         Ok(self.observe_hit_invulnerability(vanilla))
     }
 }
 impl ImmunityWorld for Environment<'_> {
+    #[inline]
     fn enchantment_immunity(&mut self) -> io::Result<bool> {
         let Some(items) = self.level.tags() else {
             return Ok(false);
@@ -2778,6 +2933,7 @@ impl ImmunityWorld for Environment<'_> {
             self.level.random(),
         ))
     }
+    #[inline]
     fn damage_rule(&mut self, rule: DamageRule) -> io::Result<bool> {
         Ok(match rule {
             DamageRule::Drowning => self.rules.drowning_damage,
@@ -2786,12 +2942,15 @@ impl ImmunityWorld for Environment<'_> {
             DamageRule::Freeze => self.rules.freeze_damage,
         })
     }
+    #[inline]
     fn changing_dimension(&mut self) -> io::Result<bool> {
         Ok(false)
     }
+    #[inline]
     fn ender_pearl(&mut self) -> io::Result<bool> {
         Ok(self.source.is_type("minecraft:ender_pearl"))
     }
+    #[inline]
     fn client_loaded(&mut self) -> io::Result<bool> {
         Ok(self.client_loaded)
     }
@@ -2802,36 +2961,47 @@ impl HurtWorld for Environment<'_> {
     type UseItem = ();
     type Blocking = ();
     type Sound = ();
+    #[inline]
     fn source(&self) -> DamageTypeId {
         self.source.type_id()
     }
+    #[inline]
     fn is_server_player(&self) -> bool {
         true
     }
+    #[inline]
     fn invulnerable(&mut self, _: &mut State) -> io::Result<bool> {
         damage_immunity::server_player_immunity(self)
     }
+    #[inline]
     fn dead_or_dying(&mut self, _: &mut State) -> io::Result<bool> {
         Err(io::Error::other("combat binding supplies health predicate"))
     }
+    #[inline]
     fn tag(&mut self, _: &mut State, tag: HurtTag) -> io::Result<bool> {
         Ok(self.source.hurt_tag(tag))
     }
+    #[inline]
     fn fire_resistance(&mut self, _: &mut State) -> io::Result<bool> {
         Ok(self.status.fire_resistance)
     }
+    #[inline]
     fn hurt_start(&mut self, _: &mut State, container: &mut DamageContainer) -> io::Result<bool> {
         self.incoming(container, None)
     }
+    #[inline]
     fn sleeping(&mut self, _: &mut State) -> io::Result<bool> {
         Ok(false)
     }
+    #[inline]
     fn stop_sleeping(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn use_item(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn apply_blocking(&mut self, _: &mut State, damage: f32) -> io::Result<f32> {
         if damage <= 0.0 {
             return Ok(0.0);
@@ -2895,47 +3065,59 @@ impl HurtWorld for Environment<'_> {
         self.fully_blocked = self.blocked >= damage;
         Ok(self.blocked)
     }
+    #[inline]
     fn freeze_hurts_extra(&mut self, _: &mut State) -> io::Result<bool> {
         Ok(false)
     }
+    #[inline]
     fn helmet_empty(&mut self, _: &mut State) -> io::Result<bool> {
         Ok(!self.helmet)
     }
     /// The game wears it between the hit's halves ([`PlayerMotion::start_hurt`]).
+    #[inline]
     fn hurt_helmet(&mut self, _: &mut State, _: f32) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn actually_hurt(&mut self, _: &mut State, _: &mut DamageContainer, _: f32) -> io::Result<()> {
         Err(io::Error::other("combat binding supplies inner damage"))
     }
+    #[inline]
     fn resolve_mob(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn resolve_player(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn blocking_component(&mut self, _: ()) -> Option<()> {
         self.blocking.as_ref().map(|_| ())
     }
+    #[inline]
     fn on_blocked(&mut self, _: &mut State, _: ()) -> io::Result<()> {
         self.block_sound = true;
         Ok(())
     }
+    #[inline]
     fn broadcast_damage(&mut self, _: &mut State) -> io::Result<()> {
         self.event(HealthEvent::DamageBroadcast {
             source: self.source.type_id(),
         });
         Ok(())
     }
+    #[inline]
     fn mark_hurt(&mut self, _: &mut State) -> io::Result<()> {
         *self.sync_velocity = true;
         Ok(())
     }
     /// The caller applies it: these sources carry no entity or position.
+    #[inline]
     fn knockback(&mut self, _: &mut State, _: f32, _: bool) -> io::Result<()> {
         self.knocked = true;
         Ok(())
     }
+    #[inline]
     fn death_protection(&mut self, _: &mut State) -> io::Result<bool> {
         if self
             .source
@@ -2957,31 +3139,40 @@ impl HurtWorld for Environment<'_> {
                     .totem_canceled(Hurting::Player(self.entity, source), hand, stack)
             {
                 self.protection = Some(PlayerProtection {
-                    hand,
+                    hand: Some(hand),
                     stack: stack.clone(),
                 });
                 return Ok(true);
             }
         }
-        Ok(false)
+        let protector = self
+            .level
+            .mod_protector(Hurting::Player(self.entity, source));
+        self.protection = protector.map(|stack| PlayerProtection { hand: None, stack });
+        Ok(self.protection.is_some())
     }
+    #[inline]
     fn death_sound(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn make_sound(&mut self, _: &mut State, _: ()) -> io::Result<()> {
         self.phase("death-sound")
     }
+    #[inline]
     fn secondary_sound(&mut self, _: &mut State) -> io::Result<()> {
         if self.source.definition().effects == "thorns" {
             self.phase("thorns-sound")?;
         }
         Ok(())
     }
+    #[inline]
     fn die(&mut self, _: &mut State) -> io::Result<()> {
         *self.dead = true;
         self.phase("death-request")
     }
     /// `Player.playSound` leaves the player itself out: others hear this one.
+    #[inline]
     fn hurt_sound(&mut self, _: &mut State) -> io::Result<()> {
         if !self.block_sound {
             let sound = hurt_sound(&self.source.definition().effects);
@@ -2989,9 +3180,11 @@ impl HurtWorld for Environment<'_> {
         }
         self.phase("hurt-sound")
     }
+    #[inline]
     fn game_time(&mut self, _: &mut State) -> io::Result<i64> {
         Ok(self.game_time)
     }
+    #[inline]
     fn effects_on_hurt(&mut self, _: &mut State, _: f32) -> io::Result<()> {
         // `for (MobEffectInstance effect : getActiveEffects()) effect.onMobHurt(..)`:
         // Infested is the only effect that answers a hit, and its roll draws
@@ -3001,6 +3194,7 @@ impl HurtWorld for Environment<'_> {
         }
         Ok(())
     }
+    #[inline]
     fn player_hurt_criterion(
         &mut self,
         _: &mut State,
@@ -3017,26 +3211,33 @@ impl HurtWorld for Environment<'_> {
         });
         Ok(())
     }
+    #[inline]
     fn award_blocked(&mut self, _: &mut State, amount: i32) -> io::Result<()> {
         self.stat("blocked", amount)
     }
+    #[inline]
     fn attacker_criterion(&mut self, _: &mut State, _: f32, _: f32, _: bool) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn damage_post(&mut self, _: &mut State, container: DamageContainer) -> io::Result<()> {
         self.post(container, None)
     }
 }
 impl PlayerHurtWorld for Environment<'_> {
+    #[inline]
     fn ability_invulnerable(&self) -> bool {
         self.invulnerable
     }
+    #[inline]
     fn bypasses_invulnerability(&mut self, _: &mut State) -> io::Result<bool> {
         Ok(self.source.in_tag("minecraft:bypasses_invulnerability"))
     }
+    #[inline]
     fn remove_shoulders(&mut self, _: &mut State) -> io::Result<()> {
         Ok(())
     }
+    #[inline]
     fn scales_with_difficulty(&mut self, _: &mut State) -> io::Result<bool> {
         // DamageSource.scalesWithDifficulty.
         Ok(match self.source.definition().scaling {
@@ -3045,6 +3246,7 @@ impl PlayerHurtWorld for Environment<'_> {
             Scaling::LivingNonPlayer => self.living_cause,
         })
     }
+    #[inline]
     fn difficulty(&mut self, _: &mut State) -> io::Result<Difficulty> {
         Ok(self.rules.difficulty)
     }
@@ -3052,6 +3254,7 @@ impl PlayerHurtWorld for Environment<'_> {
 impl ServerPlayerHurtWorld for Environment<'_> {
     type Player = ();
     type Arrow = ();
+    #[inline]
     fn causing_entity(&mut self, _: &mut State) -> io::Result<CausingEntity<(), ()>> {
         Ok(if self.can_harm_player {
             CausingEntity::Other
@@ -3059,9 +3262,11 @@ impl ServerPlayerHurtWorld for Environment<'_> {
             CausingEntity::Player(())
         })
     }
+    #[inline]
     fn arrow_player_owner(&mut self, _: &mut State, _: ()) -> io::Result<Option<()>> {
         Ok(None)
     }
+    #[inline]
     fn can_harm_player(&mut self, _: &mut State, _: ()) -> io::Result<bool> {
         Ok(self.can_harm_player)
     }
@@ -3159,6 +3364,7 @@ mod tests {
             causing: 0,
             direct: 0,
             position: None,
+            direct_type: None,
         };
         let mut knock = Knock {
             strength: 0.4,
