@@ -66,13 +66,18 @@ fn minecart_loops_gate_both_gains_on_live_interpolated_rails() {
                     (2.5, false, [0; 2]),
                     (3.5, true, exact_gain),
                 ] {
-                    game.tick_remote_objects(
+                    let driven_boat = game.riding.filter(|&id| game.controls_boat(id));
+                    let mut round = game.native_tick_round();
+                    game.tick_remote_objects_with(
                         |_, at| at,
                         |_, yaw| yaw,
                         |cart| {
                             cart.position = position(x);
                             true
                         },
+                        driven_boat,
+                        &mut round,
+                        &mut Default::default(),
                     );
                     let inputs = ctx(game);
                     assert!(inputs.carts[0].new_behavior);

@@ -2416,13 +2416,6 @@ impl Game<'_> {
     /// `ThrowableProjectile.tick` on a server's client: it falls and moves
     /// by itself between the server's updates and stops at a block; only
     /// the server breaks it.
-    #[cfg(test)]
-    pub(super) fn step_remote_thrown(&mut self) {
-        let mut round = self.native_tick_round();
-        let mut visited = sunrise_client::fast_hash::FxHashSet::default();
-        self.step_remote_thrown_with(&mut round, &mut visited);
-    }
-
     pub(super) fn step_remote_thrown_with(
         &mut self,
         round: &mut crate::game::native_ticks::TickRound,

@@ -393,7 +393,7 @@ impl Game<'_> {
                     return;
                 }
                 // AbstractBoat keeps a LinearInterpolationHandler: a move's yaw is
-                // the target of the three-tick lerp (`tick_remote_objects`), not
+                // the target of the three-tick lerp (`tick_remote_objects_with`), not
                 // the boat's yaw at once, so only its ground state is taken here.
                 b.ground.on_ground = on_ground;
             });
@@ -419,18 +419,6 @@ impl Game<'_> {
     /// the entity's last sent one, if it has a move in progress. A minecart
     /// on `NewMinecartBehavior` is moved by `lerp_cart` (true when it did)
     /// instead.
-    pub(super) fn tick_remote_objects(
-        &mut self,
-        step: impl FnMut(u32, Vec3) -> Vec3,
-        turn: impl FnMut(u32, f32) -> f32,
-        lerp_cart: impl FnMut(&mut super::minecarts::Minecart) -> bool,
-    ) {
-        let mut round = self.native_tick_round();
-        let mut visited = sunrise_client::fast_hash::FxHashSet::default();
-        let driven_boat = self.riding.filter(|&id| self.controls_boat(id));
-        self.tick_remote_objects_with(step, turn, lerp_cart, driven_boat, &mut round, &mut visited);
-    }
-
     pub(super) fn tick_remote_objects_with(
         &mut self,
         mut step: impl FnMut(u32, Vec3) -> Vec3,
@@ -698,7 +686,15 @@ mod tests {
             // Capture what the level is asked for, ahead of the camera-distance limiter.
             game.particles.requested = Some(Vec::new());
             let mut smoke = || {
-                game.tick_remote_objects(|_, p| p, |_, yaw| yaw, |_| false);
+                let mut round = game.native_tick_round();
+                game.tick_remote_objects_with(
+                    |_, p| p,
+                    |_, yaw| yaw,
+                    |_| false,
+                    None,
+                    &mut round,
+                    &mut Default::default(),
+                );
                 let asked = game.particles.requested.replace(Vec::new()).unwrap();
                 asked
                     .iter()

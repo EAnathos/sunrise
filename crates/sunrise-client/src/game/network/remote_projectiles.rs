@@ -559,61 +559,21 @@ impl Game<'_> {
         {
             return;
         }
-        let mut round = self.native_tick_round();
-        if !round.told_listening() {
-            let mut rockets = self.rockets.lift();
-            #[cfg(test)]
-            nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
-            for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
-                self.tick_own_rocket(r);
-            }
-            self.rockets.restore(
-                rockets,
-                sunrise_client::join_seq::RestoreOrder::SurvivorsFirst,
-            );
-            return;
+        let mut rockets = self.rockets.lift();
+        #[cfg(test)]
+        nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
+        for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
+            self.follow_own_player(r);
+            self.pick_section_move(r.id, r.position.components());
+            self.rocket_spark(r);
         }
-        let ids: Vec<u32> = self
-            .rockets
-            .iter()
-            .filter(|r| r.attached_to == Some(me))
-            .map(|r| r.id)
-            .collect();
-        for id in ids {
-            if !self.client_tick_pre_one(&mut round, id, "minecraft:firework_rocket") {
-                continue;
-            }
-            let mut rockets = self.rockets.lift();
-            #[cfg(test)]
-            nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
-            if let Some(r) = rockets.iter_mut().find(|r| r.id == id) {
-                self.tick_own_rocket(r);
-            }
-            self.rockets.restore(
-                rockets,
-                sunrise_client::join_seq::RestoreOrder::SurvivorsFirst,
-            );
-            self.native_tick_post_one(&round, id, "minecraft:firework_rocket");
-        }
+        self.rockets.restore(
+            rockets,
+            sunrise_client::join_seq::RestoreOrder::SurvivorsFirst,
+        );
     }
 
-    /// One rocket boosting this client's own player, the body of both loops of
-    /// `tick_own_rockets`: its step, the follow of the player, its section and its spark.
-    fn tick_own_rocket(&mut self, r: &mut Rocket) {
-        r.remote_step(self.body_motion(&game_side!(self)));
-        self.follow_own_player(r);
-        self.pick_section_move(r.id, r.position.components());
-        self.rocket_spark(r);
-    }
-
-    /// One tick of interpolation, as `tick_remote_objects`.
-    #[cfg(test)]
-    pub(super) fn tick_remote_projectiles(&mut self, step: impl FnMut(u32, Vec3) -> Vec3) {
-        let mut round = self.native_tick_round();
-        let mut visited = sunrise_client::fast_hash::FxHashSet::default();
-        self.tick_remote_projectiles_with(step, &mut round, &mut visited);
-    }
-
+    /// One tick of interpolation, as `tick_remote_objects_with`.
     pub(super) fn tick_remote_projectiles_with(
         &mut self,
         mut step: impl FnMut(u32, Vec3) -> Vec3,
@@ -739,33 +699,24 @@ impl Game<'_> {
         self.throwable_bubbles(bubbles);
         // FireworkRocketEntity.tick: a rocket attached to another entity
         // follows it, and every rocket leaves its spark trail on a client. One
-        // boosting this client's own player ticks after it (`tick_own_rockets`).
-        let own_me = self
-            .remote_player_id()
-            .filter(|_| self.clock.runs_normally() && self.player.is_some());
+        // boosting this client's own player only steps here; it follows the player
+        // and sparks after the player's move (`tick_own_rockets`).
+        let me = self.remote_player_id();
         if !told {
             let mut rockets = self.rockets.lift();
             #[cfg(test)]
             nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::RemoteRocket);
             for r in &mut rockets {
-                if own_me.is_some() && r.attached_to == own_me {
-                    self.pick_section_move(r.id, r.position.components());
-                    continue;
-                }
-                self.tick_remote_rocket(r);
+                self.tick_remote_rocket(r, me);
             }
             self.rockets.restore(
                 rockets,
                 sunrise_client::join_seq::RestoreOrder::SurvivorsFirst,
             );
         } else {
-            let ids: Vec<(u32, Option<u32>)> =
-                self.rockets.iter().map(|r| (r.id, r.attached_to)).collect();
-            for (id, attached_to) in ids {
+            let ids: Vec<u32> = self.rockets.iter().map(|r| r.id).collect();
+            for id in ids {
                 visited.insert(id);
-                if own_me.is_some() && attached_to == own_me {
-                    continue;
-                }
                 if !self.client_tick_pre_one(round, id, "minecraft:firework_rocket") {
                     continue;
                 }
@@ -773,7 +724,7 @@ impl Game<'_> {
                 #[cfg(test)]
                 nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::RemoteRocket);
                 if let Some(r) = rockets.iter_mut().find(|r| r.id == id) {
-                    self.tick_remote_rocket(r);
+                    self.tick_remote_rocket(r, me);
                 }
                 self.rockets.restore(
                     rockets,
@@ -871,20 +822,26 @@ impl Game<'_> {
         self.pick_section_move(f.id, f.position.components());
     }
 
-    /// One rocket's client tick, the body of both loops: its step, the entity it is attached
-    /// to carrying it, its section and its spark.
-    fn tick_remote_rocket(&mut self, r: &mut Rocket) {
+    /// One rocket's client tick, the body of both loops: its step, then the entity it is
+    /// attached to carrying it, its section and its spark. A rocket attached to this client's
+    /// own player (`me`) only steps and moves its section: the player's move comes first, so
+    /// `tick_own_rockets` makes it follow the player and spark.
+    fn tick_remote_rocket(&mut self, r: &mut Rocket, me: Option<u32>) {
         r.remote_step(self.body_motion(&game_side!(self)));
-        if let Some(target) = r.attached_to
-            && let Some(m) = self.mobs.iter().find(|m| m.id == target)
-        {
-            // Another player's motion is not known here: its step.
-            r.velocity = Vec3::new(
-                m.position.x - r.previous.x,
-                m.position.y - r.previous.y,
-                m.position.z - r.previous.z,
-            );
-            r.position = m.position;
+        if let Some(target) = r.attached_to {
+            if me == Some(target) {
+                self.pick_section_move(r.id, r.position.components());
+                return;
+            }
+            if let Some(m) = self.mobs.iter().find(|m| m.id == target) {
+                // Another player's motion is not known here: its step.
+                r.velocity = Vec3::new(
+                    m.position.x - r.previous.x,
+                    m.position.y - r.previous.y,
+                    m.position.z - r.previous.z,
+                );
+                r.position = m.position;
+            }
         }
         self.pick_section_move(r.id, r.position.components());
         self.rocket_spark(r);
@@ -1395,6 +1352,11 @@ mod nested_spawn_tests {
             spawn(game, ID);
         }
     }
+    /// The tick's own projectile pass with no interpolation in progress, as `tick_remote_entities` runs it.
+    pub(in crate::game) fn tick_projectiles(game: &mut Game<'_>) {
+        let mut round = game.native_tick_round();
+        game.tick_remote_projectiles_with(|_, at| at, &mut round, &mut Default::default());
+    }
     fn with_spawn(point: Point, spawn: Spawn, action: impl FnOnce()) {
         assert!(PENDING.replace(Some((point, spawn))).is_none());
         action();
@@ -1446,7 +1408,7 @@ mod nested_spawn_tests {
                 f.position = Vec3::new(4.5, 64.25, 4.5);
                 f.velocity = Vec3::new(0.0, -0.96, 0.0);
             });
-            game.tick_remote_projectiles(|_, p| p);
+            tick_projectiles(game);
             let f = &game.falling[0];
             assert_eq!(f.position.y.to_bits(), 64.0_f64.to_bits());
             assert_eq!(f.velocity.y.to_bits(), 0.7878808308504466_f64.to_bits());
@@ -1541,9 +1503,7 @@ mod nested_spawn_tests {
                     (case.spawn)(game, id);
                 }
                 let mut expected = identities(game, case.point, true);
-                with_spawn(case.point, case.spawn, || {
-                    game.tick_remote_projectiles(|_, at| at)
-                });
+                with_spawn(case.point, case.spawn, || tick_projectiles(game));
                 assert_eq!(
                     (case.position)(game),
                     AT,
@@ -1557,7 +1517,7 @@ mod nested_spawn_tests {
                     "{:?} whole-list identity/order",
                     case.point
                 );
-                game.tick_remote_projectiles(|_, at| at);
+                tick_projectiles(game);
                 assert!(
                     (case.position)(game).x > AT.x,
                     "{:?} missed the next pass",
@@ -1767,7 +1727,7 @@ mod entity_tick_tests {
                 for (id, z) in [(71, 3.5), (72, 5.5)] {
                     add_arrow(game, id, [3.5, 80.0, z]);
                 }
-                game.tick_remote_projectiles(|_, at| at);
+                super::nested_spawn_tests::tick_projectiles(game);
                 positions.extend(
                     game.creatures
                         .projectiles
@@ -1820,7 +1780,7 @@ mod entity_tick_tests {
                     .unwrap();
                 let _server = crate::game::native_client_session::tests::logged_client(game);
                 add_arrow(game, 71, [3.5, 80.0, 3.5]);
-                game.tick_remote_projectiles(|_, at| at);
+                super::nested_spawn_tests::tick_projectiles(game);
                 let arrow = game.creatures.projectiles.iter().find(|p| p.id == 71);
                 let p = arrow.unwrap().position;
                 after = [p.x, p.y, p.z];
@@ -1902,7 +1862,7 @@ mod entity_tick_tests {
                     add_arrow(game, 71, [3.5, 80.0, 3.5]);
                     add_entity(game, "minecraft:trident", 72, [3.5, 80.0, 5.5]);
                     HANDBACKS.with(|count| count.set(0));
-                    game.tick_remote_projectiles(|_, at| at);
+                    super::nested_spawn_tests::tick_projectiles(game);
                     handbacks = HANDBACKS.with(Cell::get);
                     arrow_x = game.creatures.projectiles[0].position.x;
                     trident_x = game.tridents[0].position.x;

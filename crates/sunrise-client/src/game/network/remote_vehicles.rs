@@ -826,11 +826,6 @@ impl Game<'_> {
     /// above a column may splash; the boat the player drives is lifted or
     /// dragged by a column it is inside) and `tickBubbleColumn`'s wobble from
     /// the synched bubble time, followed by the oars on boats this client does not drive.
-    pub(super) fn tick_remote_boat_bubbles(&mut self) {
-        let round = crate::game::native_ticks::TickRound::default();
-        self.tick_remote_boat_bubbles_with(&round);
-    }
-
     pub(super) fn tick_remote_boat_bubbles_with(
         &mut self,
         round: &crate::game::native_ticks::TickRound,

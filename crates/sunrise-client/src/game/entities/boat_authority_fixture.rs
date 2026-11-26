@@ -117,7 +117,8 @@ impl Game<'_> {
                         let boat = self.tick_boat(self.boats[0].clone(), true);
                         self.store_boat_back(0, boat);
                     }
-                    self.tick_remote_boat_bubbles();
+                    let round = self.native_tick_round();
+                    self.tick_remote_boat_bubbles_with(&round);
                     let boat = &self.boats[0];
                     let rowing = [0.0, 0.25, 0.5, 1.0].map(|a| {
                         [0, 1].map(|side| format!("{:08x}", boat.rowing_time(side, a).to_bits()))
@@ -137,7 +138,8 @@ impl Game<'_> {
                     let boat = self.tick_boat(boat, true);
                     self.boats.push(boat);
                 }
-                self.tick_remote_boat_bubbles();
+                let round = self.native_tick_round();
+                self.tick_remote_boat_bubbles_with(&round);
                 let boat = &self.boats[0];
                 steps.push(json!({
                     "owned": owned,

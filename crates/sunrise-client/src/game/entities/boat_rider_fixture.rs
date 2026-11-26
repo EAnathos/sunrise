@@ -51,13 +51,18 @@ impl Game<'_> {
             for first in case.first {
                 self.remote_set_passengers(3, if first { vec![1, 2] } else { vec![2, 1] });
                 let mut accepts_server_moves = false;
-                self.tick_remote_objects(
+                let driven_boat = self.riding.filter(|&id| self.controls_boat(id));
+                let mut round = self.native_tick_round();
+                self.tick_remote_objects_with(
                     |_, p| {
                         accepts_server_moves = true;
                         p
                     },
                     |_, yaw| yaw,
                     |_| false,
+                    driven_boat,
+                    &mut round,
+                    &mut Default::default(),
                 );
                 self.remote_ride(Keys {
                     left: case.keys[0],

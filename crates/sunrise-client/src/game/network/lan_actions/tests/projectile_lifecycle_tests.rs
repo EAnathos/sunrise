@@ -62,7 +62,8 @@ fn projectile_restore_entries_keep_the_bound_arrow() {
             let before = index.lock().unwrap().snapshot(&key);
             assert_eq!(before.len(), 1);
             if path == 0 {
-                game.tick_remote_projectiles(|_, at| at);
+                let mut round = game.native_tick_round();
+                game.tick_remote_projectiles_with(|_, at| at, &mut round, &mut Default::default());
                 assert!(game.creatures.projectiles[0].position.x > at[0]);
             } else {
                 // One takeable unbound arrow exercises the pickup branch while

@@ -12,6 +12,12 @@ fn with_isolated_client(name: &str, body: impl FnOnce()) {
     crate::game::in_own_process(&test, body);
 }
 
+/// The tick's own thrown-projectile step, as `tick_remote_projectiles_with` runs it.
+fn step_thrown(game: &mut Game<'_>) {
+    let mut round = game.native_tick_round();
+    game.step_remote_thrown_with(&mut round, &mut Default::default());
+}
+
 fn registry_id(game: &Game<'_>, registry: &str, name: &str) -> i32 {
     game.remote
         .as_ref()
@@ -194,7 +200,7 @@ fn hit_emitters_use_cloud_radius_and_the_live_thrown_potion() {
                     })
                 };
                 deliver(game, radius(1.25));
-                game.step_remote_thrown();
+                step_thrown(game);
                 // Read the independently ticked projectile, not its packet position
                 // or the resolver under test. Gravity moves it even at zero motion.
                 let position = |game: &Game<'_>| {
@@ -215,7 +221,7 @@ fn hit_emitters_use_cloud_radius_and_the_live_thrown_potion() {
                 );
 
                 deliver(game, radius(2.0));
-                game.step_remote_thrown();
+                step_thrown(game);
                 let second = position(game);
                 assert_ne!(first, second);
                 game.tick_particle_engine();
@@ -229,7 +235,7 @@ fn hit_emitters_use_cloud_radius_and_the_live_thrown_potion() {
                 );
 
                 deliver(game, radius(2.75));
-                game.step_remote_thrown();
+                step_thrown(game);
                 let last = position(game);
                 assert_ne!(second, last);
                 deliver(

@@ -221,7 +221,7 @@ impl Game<'_> {
             }
             // Projectiles keep Entity's NO_OP InterpolationHandler too: the
             // server's position replaces theirs at once and their own tick
-            // flies them on (`tick_remote_projectiles`). Eased towards it
+            // flies them on (`tick_remote_projectiles_with`). Eased towards it
             // instead, they only moved when an update came, every 10 to 20
             // ticks.
             if let Some(i) = self
@@ -285,7 +285,7 @@ impl Game<'_> {
             // ItemEntity, FallingBlockEntity and PrimedTnt keep Entity's
             // NO_OP InterpolationHandler: moveOrInterpolateTo puts them there
             // at once, and their own tick moves them on between the server's
-            // updates (`tick_remote_entities`, `tick_remote_projectiles`).
+            // updates (`tick_remote_entities`, `tick_remote_projectiles_with`).
             let at = Vec3::new(position[0], position[1], position[2]);
             if let Some(d) = self.dropped.iter_mut().find(|d| d.id == id as u32) {
                 d.position = at;
@@ -391,7 +391,7 @@ impl Game<'_> {
             self.carts.update(i, |c| c.velocity = v);
         } else if let Some(i) = self.boats.iter().position(|b| b.id == id as u32) {
             // Entity.lerpMotion: the boat the player drives floats on from the server's motion
-            // (`tick_remote_boat_bubbles` drops it again on a boat nobody here drives).
+            // (`tick_remote_boat_bubbles_with` drops it again on a boat nobody here drives).
             self.boats.update(i, |b| b.velocity = v);
         } else if let Some(i) = self
             .creatures

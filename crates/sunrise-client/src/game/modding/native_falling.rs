@@ -179,7 +179,8 @@ mod tests {
             assert_eq!(game.falling[0].start_pos, BlockPos::new(8, 90, -4));
             for age in 1..=3 {
                 let previous = game.falling[0].position;
-                game.tick_remote_projectiles(|_, at| at);
+                let mut round = game.native_tick_round();
+                game.tick_remote_projectiles_with(|_, at| at, &mut round, &mut Default::default());
                 assert_eq!(game.falling[0].age, age);
                 assert_eq!(game.falling[0].previous, previous);
                 assert!(game.falling[0].position.y < previous.y);
