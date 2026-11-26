@@ -56,6 +56,7 @@ impl AfterFallOnView<'_> {
             movement,
             item,
             discard,
+            fall.client_controlled,
             |part, level, event| {
                 let kept = *event.movement;
                 part.after_fall_on(level, event);

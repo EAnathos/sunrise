@@ -48,7 +48,7 @@ impl Game<'_> {
 
     /// Whether `who` is a body a client controls (a player, or a vehicle a
     /// player is driving): `side = "server"` movement listeners skip these.
-    fn move_who_client_controlled(&self, who: MoveWho) -> bool {
+    pub(in crate::game) fn move_who_client_controlled(&self, who: MoveWho) -> bool {
         match who {
             MoveWho::Player | MoveWho::Guest(_) => true,
             MoveWho::Entity(EntityHandle::Mob(i)) => {

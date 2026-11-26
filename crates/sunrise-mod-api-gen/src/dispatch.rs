@@ -1940,7 +1940,7 @@ pub(super) fn emit<'a>(
                     // A contact on a body a client controls skips a `side = "server"` mod's part.
                     let parts = if contact_side_filter {
                         format!(
-                            "super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", matches!(side, ContactSide::Predicting) || kind == \"minecraft:player\")"
+                            "super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", {client_controlled})"
                         )
                     } else {
                         format!("super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\")")
@@ -2005,6 +2005,12 @@ pub(super) fn emit<'a>(
             ));
         } else if scoped_random_collect {
             let (part_trait, _) = scoped.as_ref().unwrap();
+            // A contact hook takes the engine's `client_controlled`, as the movement hooks' `_for` form does.
+            let dispatch_signature = if contact_side_filter {
+                format!("{dispatch_signature}, {client_controlled}: bool")
+            } else {
+                dispatch_signature
+            };
             dispatch.push_str(&format!(
                 "#[doc(hidden)] pub fn dispatch_{name}({dispatch_signature}, mut {invoke_part}: impl FnMut(&dyn {part_trait}, LevelRandomSide<'_>, &mut {event_type}{elided})) {{ {unpack}{early_return}\n{body} }}\n"
             ));

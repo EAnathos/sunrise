@@ -48,6 +48,11 @@ mod inside_walk_tests {
     static KILL_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
     static PANIC_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
     static ENABLED: AtomicBool = AtomicBool::new(false);
+    /// What each contact was told: whether the level was the client's read-only one, and
+    /// whether the mob is one a client controls.
+    static TOLD: Mutex<Vec<(bool, bool)>> = Mutex::new(Vec::new());
+    /// Whether the fire also asks for `StuckIn`, as a block like the cobweb's part would.
+    static STUCK: AtomicBool = AtomicBool::new(false);
     std::thread_local! {
         static KILL_DAMAGE: std::cell::Cell<Option<mod_api::DamageTypeKey>> = const { std::cell::Cell::new(None) };
     }
@@ -82,6 +87,8 @@ mod inside_walk_tests {
         )
         .unwrap();
         CONTACTS.lock().unwrap().clear();
+        TOLD.lock().unwrap().clear();
+        STUCK.store(false, Ordering::SeqCst);
         KILL_AFTER.store(kill, Ordering::SeqCst);
         PANIC_AFTER.store(panic, Ordering::SeqCst);
         ENABLED.store(enabled, Ordering::SeqCst);
@@ -107,6 +114,11 @@ mod inside_walk_tests {
         effects.run_after(mod_api::InsideEffect::Freeze, |view| {
             view.push([0.5, 0.0, 0.0]);
         });
+        if STUCK.load(Ordering::SeqCst) {
+            effects.run_after(mod_api::InsideEffect::Freeze, |view| {
+                view.make_stuck_in_block([0.25, 0.05, 0.25]);
+            });
+        }
         let wither =
             mod_api::__private::effect_key("minecraft:wither").expect("an effect key resolves");
         effects.run_after(mod_api::InsideEffect::Freeze, move |view| {
@@ -130,7 +142,19 @@ mod inside_walk_tests {
             after_fall_on: |_, _, _, _, _| {},
             // The production binding's own shape: each part's callback staged
             // into its own collector and absorbed only on normal return.
-            inside_fire: |_level, _dimension, _entity, _kind, _state, at, _precise, effects| {
+            inside_fire: |level,
+                          _dimension,
+                          _entity,
+                          _kind,
+                          _state,
+                          at,
+                          _precise,
+                          controlled,
+                          effects| {
+                TOLD.lock().unwrap().push((
+                    matches!(level, crate::block_contact::StepLevel::Client(_)),
+                    controlled,
+                ));
                 effects.stage("mob-inside-walk-test", |staged| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         fire_like_a_part(at, staged);
@@ -149,6 +173,119 @@ mod inside_walk_tests {
         let mut mob = Mob::new(1, kind, Vec3::new(2.5, 64.0, 1.5), 0.0);
         mob.previous = Vec3::new(0.5, 64.0, 1.5);
         mob
+    }
+
+    /// A horse whose move crosses two stone blocks, saddled, with a player on it when `ridden`.
+    fn horse_at_move(types: &super::super::MobTypes, ridden: bool) -> Mob {
+        let kind = Arc::new(types.types["minecraft:horse"].clone());
+        let mut mob = Mob::new(2, kind, Vec3::new(2.5, 64.0, 1.5), 0.0);
+        mob.previous = Vec3::new(0.5, 64.0, 1.5);
+        mob.extra.set_saddled(true);
+        if ridden {
+            mob.rider = Some(super::super::equine::Rider::default());
+        }
+        mob
+    }
+
+    /// Walks `mob` over two stone blocks on `side`, the part asking for `StuckIn` too.
+    fn walk_horse(test: &str, side: LoopSide, ridden: bool, check: impl FnOnce(&Mob)) {
+        if !in_contact_test_process(test) {
+            return;
+        }
+        reset(usize::MAX, usize::MAX, true);
+        STUCK.store(true, Ordering::SeqCst);
+        let ran = crate::mobs::world::with_built_test_world(
+            &[],
+            |world, registry| {
+                world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+                );
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                for x in [1, 2] {
+                    world.set(x, 64, 1, stone).unwrap();
+                }
+                install_walk_hooks();
+            },
+            |w, types| {
+                let context = crate::test_resources::loop_context(side);
+                let w = MobWorld {
+                    loop_context: &context,
+                    ..w.clone()
+                };
+                let mut mob = horse_at_move(types, ridden);
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                crate::block_contact::in_level(
+                    crate::parallel::TickThread::mint(),
+                    Some("minecraft:overworld"),
+                    || {
+                        effects_from_blocks(&mut mob, &w, &mut level.level(), &mut events);
+                    },
+                );
+                check(&mob);
+            },
+        );
+        assert!(ran, "the vanilla test resources must be available");
+    }
+
+    /// A client tells the horse its player drives, over its read-only level: the part's
+    /// `StuckIn` and push apply, its wither effect is refused, and the part is told the
+    /// body is one a client controls.
+    #[test]
+    #[ignore = "daily"]
+    fn a_client_driven_horse_takes_stuck_in_and_refuses_effects() {
+        walk_horse(
+            "a_client_driven_horse_takes_stuck_in_and_refuses_effects",
+            LoopSide::Client,
+            true,
+            |mob| {
+                assert_eq!(CONTACTS.lock().unwrap().len(), 2);
+                assert_eq!(*TOLD.lock().unwrap(), vec![(true, true); 2]);
+                assert_eq!(mob.stuck_multiplier, Vec3::new(0.25, 0.05, 0.25));
+                assert!(mob.velocity.x > 0.9, "the pushes applied");
+                assert!(
+                    !mob.has_effect("minecraft:wither"),
+                    "a client refuses effects"
+                );
+            },
+        );
+    }
+
+    /// A client copy of a horse nobody drives runs no contact.
+    #[test]
+    #[ignore = "daily"]
+    fn a_client_copy_of_an_undriven_horse_runs_no_contact() {
+        walk_horse(
+            "a_client_copy_of_an_undriven_horse_runs_no_contact",
+            LoopSide::Client,
+            false,
+            |_| assert!(CONTACTS.lock().unwrap().is_empty()),
+        );
+    }
+
+    /// The server tells a driven horse that a client controls it.
+    #[test]
+    #[ignore = "daily"]
+    fn the_server_tells_a_driven_horse_a_client_controls_it() {
+        walk_horse(
+            "the_server_tells_a_driven_horse_a_client_controls_it",
+            LoopSide::Server,
+            true,
+            |_| assert_eq!(*TOLD.lock().unwrap(), vec![(false, true); 2]),
+        );
+    }
+
+    /// The server tells the same horse with no rider that no client controls it.
+    #[test]
+    #[ignore = "daily"]
+    fn the_server_tells_an_undriven_horse_no_client_controls_it() {
+        walk_horse(
+            "the_server_tells_an_undriven_horse_no_client_controls_it",
+            LoopSide::Server,
+            false,
+            |_| assert_eq!(*TOLD.lock().unwrap(), vec![(false, false); 2]),
+        );
     }
 
     /// The fire's pushes and its wither effect reach the mob in its own tick,
@@ -2459,6 +2596,25 @@ pub(super) struct MobInsideAccess<'a, 'w, 'l> {
 }
 
 impl MobInsideAccess<'_, '_, '_> {
+    fn hurt(
+        &mut self,
+        damage_type: &str,
+        amount: f32,
+        direct: Option<mod_api::EntityRef>,
+        causing: Option<mod_api::EntityRef>,
+    ) -> bool {
+        if !amount.is_finite() || amount < 0.0 || direct.is_some() || causing.is_some() {
+            return false;
+        }
+        let Some(kind) = crate::health::resolve_damage_kind(None, damage_type) else {
+            return false;
+        };
+        let hurt = self.m.damage(self.level, amount, Damage::of(kind));
+        // The hurt's own teleport, inside it (#1697).
+        hurt_teleports(self.m, self.w, self.events);
+        hurt
+    }
+
     fn in_loaded_world(&self, pos: [i32; 3]) -> bool {
         let layout = self.w.world.layout();
         pos[1] >= layout.min_y()
@@ -2557,6 +2713,9 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
     }
 
     fn add_effect(&mut self, effect: mod_api::EffectKey, duration: i32, amplifier: u8) -> bool {
+        if self.w.loop_context.side() != LoopSide::Server {
+            return false;
+        }
         let Some(def) = mod_api::__private::effect_index(effect)
             .and_then(sunrise_client_core::potions::effect_by_index)
         else {
@@ -2573,16 +2732,9 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
         direct: Option<mod_api::EntityRef>,
         causing: Option<mod_api::EntityRef>,
     ) -> bool {
-        if !amount.is_finite() || amount < 0.0 || direct.is_some() || causing.is_some() {
-            return false;
-        }
-        let Some(kind) = crate::health::resolve_damage_kind(None, damage_type) else {
-            return false;
-        };
-        let hurt = self.m.damage(self.level, amount, Damage::of(kind));
-        // The hurt's own teleport, inside it (#1697).
-        hurt_teleports(self.m, self.w, self.events);
-        hurt
+        // A predicting client takes movement edits only; the server applies the rest.
+        self.w.loop_context.side() == LoopSide::Server
+            && self.hurt(damage_type, amount, direct, causing)
     }
 
     fn set_block(&mut self, _pos: [i32; 3], _state: mod_api::BlockState) -> bool {
@@ -2633,11 +2785,11 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
             }
             mod_api::__private::BuiltinInsideAction::LayeredCauldronExtinguish { .. } => {}
             mod_api::__private::BuiltinInsideAction::FireHurt(damage) => {
-                self.hurt_with_source("minecraft:in_fire", damage, None, None);
+                self.hurt("minecraft:in_fire", damage, None, None);
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
                 if !self.m.fire_immune()
-                    && self.hurt_with_source("minecraft:lava", 4.0, None, None)
+                    && self.hurt("minecraft:lava", 4.0, None, None)
                     && !self.m.silent
                 {
                     self.events.push(MobEvent::Sound(
@@ -2733,20 +2885,37 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         let p = [x, y, z];
         // The parts' contacts, mid-walk: generated dispatch isolates each part
         // into its own staged collector and absorbs it only on normal return.
+        // The server tells every mob. A client tells only the mob its player drives and takes
+        // movement edits only; a client copy of any other mob runs no contact.
+        let server = self.w.loop_context.side() == LoopSide::Server;
+        let controlled = super::equine::controlled(self.m);
         if let Some(hooks) = crate::block_contact::HOOKS.get()
             && let Some(dimension) = crate::block_contact::current_level()
             && (hooks.inside_listens)(state)
-            && self.w.loop_context.side() == LoopSide::Server
+            && (server || controlled)
         {
+            let w = self.w;
+            let level = if server {
+                crate::block_contact::StepLevel::Server(&mut *self.level)
+            } else {
+                crate::block_contact::StepLevel::Client(crate::motion::FrictionLevel {
+                    world: w.world,
+                    registry: w.registry,
+                    context: w.loop_context,
+                    side: w.side,
+                    coefficient: &|id| Some(w.movement.get(id).ok()?.coefficients.friction),
+                })
+            };
             let id = self.m.id as i32;
             (hooks.inside_fire)(
-                crate::block_contact::StepLevel::Server(&mut *self.level),
+                level,
                 dimension,
                 id,
                 &self.m.kind.id,
                 state,
                 at,
                 precise,
+                controlled,
                 effects,
             );
         }

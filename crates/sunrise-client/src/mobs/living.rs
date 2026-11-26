@@ -2844,6 +2844,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
             } else {
                 mod_api::ContactSide::Server
             },
+            client_controlled: client || super::equine::controlled(self.mob),
             epoch: self.world.side.world_epoch(),
             velocity_before,
         };

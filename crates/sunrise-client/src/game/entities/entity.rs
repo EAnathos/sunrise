@@ -1639,6 +1639,17 @@ impl Game<'_> {
             .map(|item| item.stack.clone());
         let lent = stack.is_some();
         let mut discard = false;
+        // A boat a player drives is a body a client controls; items, minecarts and the
+        // rest never are.
+        let client_controlled = self
+            .boats
+            .iter()
+            .position(|boat| boat.id == id)
+            .is_some_and(|i| {
+                self.move_who_client_controlled(crate::game::move_gate::MoveWho::Entity(
+                    EntityHandle::Boat(i),
+                ))
+            });
         let mut level = sunrise_client::health::DamageLevel::of(
             &mut self.world,
             self.pack.assets.registry,
@@ -1656,6 +1667,7 @@ impl Game<'_> {
                     position: fall.position,
                 },
                 side: mod_api::ContactSide::Server,
+                client_controlled,
                 epoch: fall.epoch,
                 velocity_before: fall.velocity_before,
             },
@@ -1979,6 +1991,7 @@ impl Game<'_> {
                 state,
                 at,
                 precise,
+                false,
                 effects,
             );
         }

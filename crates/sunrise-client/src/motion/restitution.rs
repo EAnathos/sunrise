@@ -72,6 +72,7 @@ impl MotionWorld<'_, '_, '_> {
             } else {
                 mod_api::ContactSide::Predicting
             },
+            client_controlled: true,
             epoch: self.side.world_epoch(),
             velocity_before,
         };

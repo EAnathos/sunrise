@@ -2551,18 +2551,44 @@ pub(super) const BLOCK_CONTACT_HOOKS: sunrise_client::block_contact::Hooks =
         bounce_listens: |state| {
             crate::game::api_values::block_state::block_listens(mod_api::HookId::BounceOn, state)
         },
-        inside_fire: |level, dimension, entity, kind, state, pos, precise, effects| {
+        inside_fire: |level,
+                      dimension,
+                      entity,
+                      kind,
+                      state,
+                      pos,
+                      precise,
+                      client_controlled,
+                      effects| {
             use self::entity_inside::InsideView;
             use sunrise_client::block_contact::StepLevel;
             match level {
                 StepLevel::Server(level) => InsideView(mod_api::LevelRandomSide::Server(
                     &mut HitLevel(level.reborrow()),
                 ))
-                .native_entity_inside(dimension, entity, kind, state, pos, precise, effects),
+                .native_entity_inside(
+                    dimension,
+                    entity,
+                    kind,
+                    state,
+                    pos,
+                    precise,
+                    client_controlled,
+                    effects,
+                ),
                 StepLevel::Client(level) => InsideView(mod_api::LevelRandomSide::Client(
                     &crate::game::native_surface::FrictionView(level, None),
                 ))
-                .native_entity_inside(dimension, entity, kind, state, pos, precise, effects),
+                .native_entity_inside(
+                    dimension,
+                    entity,
+                    kind,
+                    state,
+                    pos,
+                    precise,
+                    client_controlled,
+                    effects,
+                ),
             }
         },
         state_to_api: |id| id.try_into_api().ok(),

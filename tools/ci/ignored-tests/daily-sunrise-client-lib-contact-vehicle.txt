@@ -1,0 +1,5 @@
+# Block contacts on a vehicle a player drives (#5076).
+sunrise-client-lib mobs::ai::inside_walk_tests::a_client_driven_horse_takes_stuck_in_and_refuses_effects lib daily child-process
+sunrise-client-lib mobs::ai::inside_walk_tests::a_client_copy_of_an_undriven_horse_runs_no_contact lib daily child-process
+sunrise-client-lib mobs::ai::inside_walk_tests::the_server_tells_a_driven_horse_a_client_controls_it lib daily child-process
+sunrise-client-lib mobs::ai::inside_walk_tests::the_server_tells_an_undriven_horse_no_client_controls_it lib daily child-process

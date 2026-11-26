@@ -1868,6 +1868,7 @@ impl MotionWorld<'_, '_, '_> {
             state,
             p,
             precise,
+            true,
             effects,
         );
     }

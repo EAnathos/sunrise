@@ -19,6 +19,7 @@ impl InsideView<'_> {
         state: sunrise_world::registry::BlockStateId,
         pos: sunrise_core::position::BlockPos,
         precise: bool,
+        client_controlled: bool,
         effects: &mut mod_api::InsideEffects,
     ) {
         use crate::game::api_values::TryIntoApi;
@@ -45,6 +46,7 @@ impl InsideView<'_> {
             precise,
             side,
             effects,
+            client_controlled,
             |part, level, event| part.entity_inside(level, event),
         );
     }

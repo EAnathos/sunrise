@@ -239,6 +239,7 @@ impl BodyMotion<'_> {
                     position: fall.position,
                 },
                 side: mod_api::ContactSide::Predicting,
+                client_controlled: true,
                 epoch: fall.epoch,
                 velocity_before: fall.velocity_before,
             },

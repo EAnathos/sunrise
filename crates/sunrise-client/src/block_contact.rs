@@ -612,6 +612,9 @@ pub struct AfterFall<'a> {
     pub contact: Contact<'a>,
     /// The peer running the move.
     pub side: mod_api::ContactSide,
+    /// A client controls the body (a player, or a vehicle a player drives): a `side = "server"`
+    /// mod's part is not called.
+    pub client_controlled: bool,
     /// The open of the world the body belongs to; no contact is told without it.
     pub epoch: Option<mod_api::WorldEpoch>,
     /// The velocity before restitution.
@@ -648,7 +651,8 @@ pub struct Hooks {
         &mut bool,
     ),
     /// `Block.entityInside` told mid-walk: generated dispatch isolates each
-    /// part into a staged collector and absorbs it on return.
+    /// part into a staged collector and absorbs it on return. The two flags are `precise` and
+    /// whether a client controls the body.
     pub inside_fire: fn(
         StepLevel<'_, '_>,
         &'static str,
@@ -656,6 +660,7 @@ pub struct Hooks {
         &str,
         BlockStateId,
         BlockPos,
+        bool,
         bool,
         &mut mod_api::InsideEffects,
     ),
