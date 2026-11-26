@@ -3,8 +3,8 @@
 use super::entity::damage_level_of;
 use super::native_entity_refs::tests::with_game;
 use mod_api::{
-    self, HitHost, Hooks, HurtSource, LevelRandomHost, LivingIncomingDamageEvent,
-    LivingKnockbackEvent,
+    self, Component, HitHost, Hooks, HurtSource, LevelRandomHost, LivingIncomingDamageEvent,
+    LivingKnockbackEvent, Tag,
 };
 use std::sync::{Arc, Mutex};
 use sunrise_client::health::{Attack, Hurting, Knock, NO_ATTACK};
@@ -15,6 +15,27 @@ use sunrise_core::{geometry::Vec3, random::RandomSource};
 /// What a knockback heard: the attacker and the stacks it holds (by item id).
 type Held = (i32, Option<String>, Option<String>);
 
+struct Note;
+
+impl Component for Note {
+    type Value = i32;
+
+    fn id(&self) -> &str {
+        "test:note"
+    }
+
+    fn decode(&self, value: &Tag) -> Option<i32> {
+        match value {
+            Tag::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: i32) -> Tag {
+        Tag::Int(value)
+    }
+}
+
 #[derive(Default)]
 pub(in crate::game) struct Heard {
     knocks: Vec<Held>,
@@ -22,6 +43,8 @@ pub(in crate::game) struct Heard {
     /// Optional projection results `(attacker_main, attacker_off, kill_credit_main)` when
     /// `record_projections` is enabled.
     projections: Vec<(Option<bool>, Option<bool>, Option<bool>)>,
+    /// Stored overrides in the same slot order, when recording is enabled.
+    overrides: Option<Vec<[Option<i32>; 3]>>,
     incoming_causing: Vec<i32>,
     cancel: bool,
     record_projections: bool,
@@ -51,6 +74,16 @@ impl Hooks for Probe {
         heard
             .credits
             .push((event.kill_credit, id(event.kill_credit_main.as_ref())));
+        if let Some(overrides) = &mut heard.overrides {
+            overrides.push(
+                [
+                    &event.attacker_main,
+                    &event.attacker_off,
+                    &event.kill_credit_main,
+                ]
+                .map(|stack| stack.as_ref().and_then(|stack| stack.get(&Note))),
+            );
+        }
         if heard.record_projections {
             heard.projections.push((
                 event.attacker_main.as_ref().map(|s| s.project().is_some()),
@@ -825,6 +858,49 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
             (None, None, None),
         ]
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn knockback_stack_views_read_overrides_when_whole_patches_cannot_project() {
+    let heard = heard(|game, log| {
+        {
+            let mut log = log.lock().unwrap();
+            log.overrides = Some(Vec::new());
+            log.record_projections = true;
+        }
+        player_with_sword(game);
+        super::native_entity_refs::tests::bind_local_player(game, 7, 777);
+        zombie_at(game, 42, Vec3::ZERO);
+        game.mobs[0].ai.last_hurt_by_player = 100;
+        game.remember_mob_player_credit(42);
+
+        let set_patch = |stack: &mut ItemStack, note| {
+            let data = stack.data_mut();
+            data.set_other("minecraft:damage", Some(Tag::Int(-1)));
+            data.set_other(Note.id(), Some(Note.encode(note)));
+        };
+        set_patch(game.inventory[game.selected].as_mut().unwrap(), 17);
+        let mut shield = ItemStack::new("minecraft:shield", 1);
+        set_patch(&mut shield, 23);
+        game.offhand = Some(shield);
+        let attack = game.attack_of(7);
+        // Credit reads the current hand, not the hand captured at the attack.
+        set_patch(game.inventory[game.selected].as_mut().unwrap(), 31);
+
+        let plan = game.prepare_knockback_credit(42, None, &attack);
+        let mut credit = plan.lend(&mut game.last_hurt_by_player);
+        game.mobs[0].knockback(
+            damage_level_of!(game, &attack, &mut credit, None),
+            0.4,
+            1.0,
+            0.0,
+            &Damage::player([1.0, 0.0, 0.0]),
+            0.0,
+        );
+    });
+    assert_eq!(heard.overrides, Some(vec![[Some(17), Some(23), Some(31)]]));
+    assert_eq!(heard.projections, [(Some(false), Some(false), Some(false))]);
 }
 
 fn with_detached_credit<R>(
