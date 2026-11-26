@@ -1084,36 +1084,67 @@ fn remembered_player_wins_after_forty_ticks_then_recent_mob_credit_expires_at_on
 #[test]
 #[ignore = "daily"]
 fn queued_player_hurts_select_the_current_source_not_an_older_hit_of_the_same_type() {
-    let heard = heard(|game, _| {
-        player_with_sword(game);
-        super::native_entity_refs::tests::bind_local_player(game, 7, 777);
-        game.set_game_mode(sunrise_client::command::args::GameMode::Creative);
-        game.set_game_mode(sunrise_client::command::args::GameMode::Survival);
-        zombie_at(game, 42, Vec3::new(1.0, 0.0, 0.0));
-        zombie_at(game, 43, Vec3::new(-1.0, 0.0, 0.0));
-        game.mobs[0]
-            .extra
-            .set_main_hand_stack(Some(ItemStack::new("minecraft:bone", 1)));
-        game.mobs[1]
-            .extra
-            .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_axe", 1)));
-        assert!(game.mob_hits_player_from(1.0, [1.0, 0.0, 0.0], "minecraft:mob_attack", false));
-        // A stronger cooldown hit commits memory without another default push.
-        assert!(game.mob_hits_player_from(2.0, [-1.0, 0.0, 0.0], "minecraft:mob_attack", false));
-        game.player.as_mut().unwrap().velocity = Vec3::ZERO;
-        game.player.as_mut().unwrap().ground.on_ground = false;
-        game.knock_back_player(0.4, 1.0, 0.0, source(0), &NO_ATTACK, 0.0);
-        assert_eq!(
-            game.player.as_ref().unwrap().velocity,
-            doubled_push_velocity()
-        );
-    });
-    assert_eq!(
-        heard.credits,
-        [
-            (42, Some("minecraft:bone".into())),
-            (43, Some("minecraft:iron_axe".into())),
-        ]
+    use super::native_entity_refs::tests::prepare_entity_ticking_neighborhood;
+    use sunrise_core::position::ChunkPos;
+
+    crate::game::in_own_process(
+        "game::native_knockback_tests::queued_player_hurts_select_the_current_source_not_an_older_hit_of_the_same_type",
+        || {
+            let heard = heard(|game, _| {
+                player_with_sword(game);
+                super::native_entity_refs::tests::bind_local_player(game, 7, 777);
+                game.set_game_mode(sunrise_client::command::args::GameMode::Creative);
+                game.set_game_mode(sunrise_client::command::args::GameMode::Survival);
+
+                // The two attackers sit on opposite sides of the column boundary at x = 0.
+                prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
+                game.next_entity = 41;
+                assert_eq!(
+                    game.spawn_mob_raw("minecraft:zombie", [1.0, 0.0, 0.0], false),
+                    Some(42)
+                );
+                assert_eq!(
+                    game.spawn_mob_raw("minecraft:zombie", [-1.0, 0.0, 0.0], false),
+                    Some(43)
+                );
+                game.mobs[0]
+                    .extra
+                    .set_main_hand_stack(Some(ItemStack::new("minecraft:bone", 1)));
+                game.mobs[1]
+                    .extra
+                    .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_axe", 1)));
+                assert!(game.entity(42).is_some(), "zombie 42 must resolve");
+                assert!(game.entity(43).is_some(), "zombie 43 must resolve");
+
+                assert!(game.mob_hits_player_from(
+                    1.0,
+                    [1.0, 0.0, 0.0],
+                    "minecraft:mob_attack",
+                    false
+                ));
+                // A stronger cooldown hit commits memory without another default push.
+                assert!(game.mob_hits_player_from(
+                    2.0,
+                    [-1.0, 0.0, 0.0],
+                    "minecraft:mob_attack",
+                    false
+                ));
+                game.player.as_mut().unwrap().velocity = Vec3::ZERO;
+                game.player.as_mut().unwrap().ground.on_ground = false;
+                game.knock_back_player(0.4, 1.0, 0.0, source(0), &NO_ATTACK, 0.0);
+                assert_eq!(
+                    game.player.as_ref().unwrap().velocity,
+                    doubled_push_velocity()
+                );
+            });
+            assert_eq!(
+                heard.credits,
+                [
+                    (42, Some("minecraft:bone".into())),
+                    (43, Some("minecraft:iron_axe".into())),
+                ]
+            );
+        },
     );
 }
 
