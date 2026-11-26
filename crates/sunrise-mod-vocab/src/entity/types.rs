@@ -86,6 +86,15 @@ impl TryFrom<u32> for DamageTypeKey {
 // exhaustive: incoming scalar slots are checked against the host's registry
 pub struct EntityTypeKey(pub(crate) u32);
 
+impl EntityTypeKey {
+    /// `EntityType.getCategory()` of this registered type, on either side and with no entity
+    /// spawned: `minecraft:zombie` is `Monster`, a mod mob its declared category. See
+    /// `KeysHost::entity_type_category`; a live entity's is `EntityRef::classification`.
+    pub fn category(self, host: &dyn crate::Host) -> Option<crate::MobCategory> {
+        crate::backend_of(host)?.entity_type_category(self)
+    }
+}
+
 impl From<&EntityTypeKey> for u32 {
     fn from(key: &EntityTypeKey) -> Self {
         key.0
@@ -1834,6 +1843,34 @@ pub(crate) fn refused_move_output(
         return Err("delta");
     }
     Ok(())
+}
+
+/// A `living_travel_moved` listener's proposed velocity: any finite vector is accepted
+/// (`Entity.setDeltaMovement`), a changed non-finite one is refused.
+pub(crate) fn refused_velocity_output(
+    accepted: &[f64; 3],
+    velocity: &[f64; 3],
+) -> Result<(), &'static str> {
+    if accepted.map(f64::to_bits) != velocity.map(f64::to_bits)
+        && velocity.iter().any(|component| !component.is_finite())
+    {
+        return Err("velocity");
+    }
+    Ok(())
+}
+
+#[test]
+fn travel_velocity_proposals_accept_finite_vectors_and_refuse_a_changed_non_finite_one() {
+    let accepted = [65.0, -66.0, 67.0];
+    assert_eq!(refused_velocity_output(&[1.0; 3], &accepted), Ok(()));
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut proposed = accepted;
+        proposed[1] = value;
+        assert_eq!(
+            refused_velocity_output(&accepted, &proposed),
+            Err("velocity")
+        );
+    }
 }
 
 #[test]

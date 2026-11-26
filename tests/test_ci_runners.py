@@ -5,11 +5,20 @@
 - Neither takes a job that holds a secret or whose token can push, publish or start workflows: playsunrise is a
   partner's server, and a checks runner keeps what a fork's job left behind.
 """
+import ast
 import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_ci_concurrency import yaml
+from tests.os_support import needs_runner_shell
+from tools.ci import vendored_yaml
+
+yaml = vendored_yaml.load()
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -26,6 +35,32 @@ CANCELS_RUNS = {"cancel-on-close.yml cancel"}
 def workflow(path):
     """The parsed workflow, every scalar a string (BaseLoader keeps `on` a key, not True)."""
     return yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+
+
+def fork_flag_expressions(document):
+    """Every `if`, `runs-on` and `env` value of a parsed workflow (the places a job is routed or classified)."""
+    def strings(node):
+        if isinstance(node, dict):
+            for value in node.values():
+                yield from strings(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from strings(value)
+        else:
+            yield str(node)
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("if", "runs-on", "env"):
+                    yield from strings(value)
+                else:
+                    yield from walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from walk(value)
+
+    return list(walk(document))
 
 
 def jobs(document):
@@ -47,6 +82,33 @@ def checkouts(job):
     return [step for step in job.get("steps", []) if step.get("uses", "").startswith("actions/checkout")]
 
 
+def labels_of(runs_on):
+    """The labels a parsed runs-on can select: a list's or mapping's own, a plain label, or the labels an expression
+    picks, whichever branch picks them: its quoted labels and the lists in its fromJSON('[...]') literals, but not
+    the values it compares or passes to a function (other values name hosted runners)."""
+    if isinstance(runs_on, dict):
+        runs_on = runs_on.get("labels", [])
+    if isinstance(runs_on, list):
+        return set(runs_on)
+    if not runs_on.startswith("${{"):
+        return {runs_on}
+    labels = set()
+    for literal in re.finditer(r"(?P<before>[=!]=\s*|,\s*)?'(?P<text>[^']*)'(?P<after>\s*[=!]=)?", runs_on):
+        if literal["before"] or literal["after"]:
+            continue
+        text = literal["text"]
+        labels.update(json.loads(text) if text.startswith("[") else [text])
+    return labels
+
+
+def parsed_expression(runs_on):
+    """(every comparison the `${{ }}` expression makes, as normalised text; the operand it falls back to)."""
+    body = runs_on.removeprefix("${{").removesuffix("}}").replace("&&", " and ").replace("||", " or ")
+    tree = ast.parse(re.sub(r"!(?!=)", " not ", body).strip(), mode="eval").body
+    comparisons = {ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Compare)}
+    return comparisons, tree.values[-1] if isinstance(tree, ast.BoolOp) else tree
+
+
 def routed():
     """(where, triggers, workflow, job, runs-on, pools) for every job that can run on our runners."""
     for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -54,8 +116,8 @@ def routed():
         on = triggers(document)
         for name, job in jobs(document):
             value = job.get("runs-on", "")
-            pools = {pool for pool, labels in (("light", LIGHT), ("checks", CHECKS))
-                     if any(f'"{label}"' in value for label in labels)}
+            reached = labels_of(value)
+            pools = {pool for pool, labels in (("light", LIGHT), ("checks", CHECKS)) if reached & set(labels)}
             if pools:
                 yield f"{path.name} {name}", on, document, job, value, pools
 
@@ -64,27 +126,46 @@ class OwnRunnerTests(unittest.TestCase):
     def test_workflows_do_not_classify_pull_requests_by_fork_flag(self):
         for path in sorted(WORKFLOWS.glob("*.y*ml")):
             with self.subTest(workflow=path.name):
-                self.assertNotIn("head.repo.fork", path.read_text())
+                for expression in fork_flag_expressions(yaml.safe_load(path.read_text())):
+                    self.assertNotIn("head.repo.fork", expression)
+
+    def test_the_fork_flag_is_found_in_an_if_a_runs_on_and_an_env_value_only(self):
+        flagged = "${{ github.event.pull_request.head.repo.fork }}"
+        document = yaml.safe_load(
+            "jobs:\n  a:\n    if: " + flagged + "\n    runs-on: x\n"
+            "  b:\n    runs-on: ${{ " + flagged[3:-3] + " && 'p' || 'q' }}\n"
+            "  c:\n    runs-on: x\n    steps:\n      - env:\n          FORK: " + flagged + "\n"
+            "        run: echo head.repo.fork\n")
+        found = [e for e in fork_flag_expressions(document) if "head.repo.fork" in e]
+        self.assertEqual(len(found), 3)
+
+    def test_a_runs_on_expression_is_read_for_every_label_it_picks(self):
+        light = "${{ vars.SELF_HOSTED_CI != 'off' && 'sunrise-light' || 'ubuntu-latest' }}"
+        self.assertEqual(labels_of(light), {"sunrise-light", "ubuntu-latest"})
+        both = "${{ a == 'x' && fromJSON('[\"self-hosted\", \"sunrise-checks\"]') || 'ubuntu-24.04' }}"
+        self.assertEqual(labels_of(both), {"self-hosted", "sunrise-checks", "ubuntu-24.04"})
 
     def test_every_job_on_our_runners_can_go_back_to_github(self):
         count = 0
         for where, _, _, _, value, pools in routed():
             count += 1
+            self.assertTrue(value.startswith("${{"), f"{where}: a fixed label cannot go back to GitHub")
+            comparisons, fallback = parsed_expression(value)
             # dyna-ci.yml (ours) routes through the changes job's self_hosted
             # output and dyna-medium, or SELF_HOSTED_CI=all with the fork guard
             # before the playsunrise-ci labels; the carried upstream files use
             # SELF_HOSTED_CI != 'off'. Both fall back to GitHub's runners.
             if "dyna-ci.yml" in where:
-                self.assertIn("needs.changes.outputs.self_hosted == 'true'", value, where)
-                self.assertIn("vars.SELF_HOSTED_CI == 'all'", value, where)
-                self.assertIn(TRUSTED, value, where)
+                self.assertLessEqual({"needs.changes.outputs.self_hosted == 'true'", "vars.SELF_HOSTED_CI == 'all'", TRUSTED},
+                                     comparisons, where)
             else:
-                self.assertIn("vars.SELF_HOSTED_CI != 'off'", value, where)
-            # Both labels select a GitHub-hosted Ubuntu runner when our pools are disabled.
-            self.assertRegex(value, r"\|\| 'ubuntu-(?:latest|24\.04)' \}\}$", where)
+                self.assertIn("vars.SELF_HOSTED_CI != 'off'", comparisons, where)
+            # Every branch that does not pick our labels ends in a GitHub-hosted Ubuntu runner.
+            self.assertIsInstance(fallback, ast.Constant, where)
+            self.assertIn(fallback.value, ("ubuntu-latest", "ubuntu-24.04"), where)
             if "checks" in pools:
                 # The desktop paused: every checks job back to GitHub, the bots stay.
-                self.assertIn("vars.SELF_HOSTED_CI != 'light'", value, where)
+                self.assertIn("vars.SELF_HOSTED_CI != 'light'", comparisons, where)
         self.assertGreaterEqual(count, 10)
 
     def test_light_runners_take_main_code_only(self):
@@ -94,9 +175,12 @@ class OwnRunnerTests(unittest.TestCase):
             if "pull_request" in on:
                 # The guard lives in the job's `if` upstream; dyna-ci.yml (ours)
                 # puts it in `runs-on`, before the self-hosted labels.
-                condition = job.get("if", "")
-                guarded = any(guard in condition or guard in value for guard in (FORK_GUARD, TRUSTED))
-                self.assertTrue(guarded, f"{where}: a fork's pull request")
+                comparisons = set()
+                if job.get("if"):
+                    comparisons |= parsed_expression(job["if"])[0]
+                if isinstance(value, str) and value.startswith("${{"):
+                    comparisons |= parsed_expression(value)[0]
+                self.assertTrue({FORK_GUARD, TRUSTED} & comparisons, f"{where}: a fork's pull request")
             if "pull_request_target" in on:
                 # main's code only: every checkout is main's.
                 self.assertEqual(len(checkouts(job)), sum(c.get("with", {}).get("ref") == "main" for c in checkouts(job)), where)
@@ -115,25 +199,10 @@ class OwnRunnerTests(unittest.TestCase):
                 self.assertNotIn("write", granted.values(), where)
 
     def test_no_deployment_environment_on_our_runners(self):
-        import hashlib
-        import sys
-        from unittest.mock import patch
-
-        # Reuse the repository's pinned offline parser, including YAML merge semantics.
-        archive = ROOT / "tools/ci/vendor/pyyaml-6.0.3.zip"
-        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),
-                         "94ac21b4343e15647b3b5b5bd594aab5b7d3cd8d2ce17db15acb7260d489b6fc")
-        with patch.object(sys, "path", [str(archive), *sys.path]):
-            import yaml
         for path in sorted(WORKFLOWS.glob("*.y*ml")):
             document = yaml.safe_load(path.read_text())
-            for name, job in document["jobs"].items():
-                value = job.get("runs-on", "")
-                if isinstance(value, dict):
-                    value = value.get("labels", [])
-                routes = value if isinstance(value, list) else [value]
-                if any(route == label or f'"{label}"' in route or f"'{label}'" in route
-                       for route in routes for label in LIGHT + CHECKS):
+            for name, job in jobs(document):
+                if labels_of(job.get("runs-on", "")) & {*LIGHT, *CHECKS}:
                     self.assertNotIn("environment", job, f"{path.name} {name}")
 
     def test_deployment_environment_guard_distinguishes_script_variables(self):
@@ -178,11 +247,42 @@ class OwnRunnerTests(unittest.TestCase):
         # Never skipped where its parts ran: GitHub counts a skipped required check as passed.
         self.assertTrue(ci["verify"]["if"].startswith("always()"))
 
+    @needs_runner_shell
+    @unittest.skipUnless(shutil.which("jq"), "the hook reads the event with jq")
     def test_the_light_runners_refuse_forks_themselves(self):
-        script = (ROOT / "tools/ci/checks-runners.sh").read_text()
-        self.assertIn("ACTIONS_RUNNER_HOOK_JOB_STARTED=$shared/job-started.sh", script)
-        self.assertIn('.pull_request.head.repo.full_name // "unknown"', script)
-        self.assertIn('if [ "$head" != "${GITHUB_REPOSITORY:-}" ]', script)
+        hook = ROOT / "tools/ci/job-started.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+
+            def job(event, head=None):
+                path = home / "event.json"
+                path.write_text(json.dumps({"pull_request": {"head": {"repo": {"full_name": head}}}}))
+                return subprocess.run(["bash", str(hook)], capture_output=True, text=True, env={
+                    "PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(path),
+                    "GITHUB_REPOSITORY": "sunrise-org/sunrise"})
+
+            fork = job("pull_request", "someone/sunrise")
+            self.assertEqual(fork.returncode, 1, fork.stderr)
+            self.assertIn("someone/sunrise", fork.stdout)
+            self.assertEqual(job("pull_request", "sunrise-org/sunrise").returncode, 0)
+            # Events that carry no fork's code are not refused.
+            self.assertEqual(job("push", "someone/sunrise").returncode, 0)
+
+    @needs_runner_shell
+    @unittest.skipUnless(shutil.which("jq"), "the hook reads the event with jq")
+    def test_a_failed_size_check_of_the_checkout_does_not_fail_the_job(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "workspace/.git").mkdir(parents=True)
+            (home / "bin").mkdir()
+            du = home / "bin/du"
+            du.write_text("#!/bin/sh\nexit 1\n")
+            du.chmod(0o755)
+            job = subprocess.run(["bash", str(ROOT / "tools/ci/job-started.sh")], capture_output=True, text=True, env={
+                "PATH": f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
+                "GITHUB_WORKSPACE": str(home / "workspace")})
+            self.assertEqual(job.returncode, 0, job.stderr)
+            self.assertTrue((home / "workspace/.git").is_dir())
 
 
 if __name__ == "__main__":

@@ -374,11 +374,44 @@ const OIT_INCLUDE: &str = "minecraft:shaders/include/oit.glsl";
 /// textured is in the mod's Rust code, so a program that uses `sampleSprite`, `SpriteRect` or
 /// `Sampler0` (or includes `pipeline_sprite.glsl`) in the text the translator reads, with its
 /// `#include`s inlined and its comments removed, is checked as textured; a name only in a
-/// comment is not. A program whose includes cannot be expanded is refused.
+/// comment is not. The vertex inputs are those of the vertex stage with its includes inlined
+/// ([`sunrise_mod_pipeline::ProgramBindings::vertex_inputs`]), and a program that includes
+/// `oit.glsl`, in its own text or through another include, is also checked against the
+/// order-independent transparency passes. A program whose includes cannot be expanded is refused.
 pub fn pipeline_shaders(
     files: &BTreeMap<String, Vec<u8>>,
     resources: Option<&Path>,
 ) -> (usize, Vec<String>) {
+    let programs = pair_programs(files);
+    let assets = Assets { files, resources };
+    let mut refused = Vec::new();
+    for program in &programs {
+        if let Err(problems) = check_program(program, &assets) {
+            refused.extend(problems);
+        }
+    }
+    (programs.len(), refused)
+}
+
+/// The fragment stage of a vertex-only file: it only lets the vertex stage be validated.
+const STAND_IN_FRAGMENT: &str =
+    "#version 330\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+
+/// One program [`pipeline_shaders`] checks: the two stage files of a `shaders/core` stem and the
+/// folders their quoted includes are relative to.
+struct Program {
+    vertex_file: String,
+    vertex_dir: String,
+    fragment_file: String,
+    fragment_dir: String,
+    /// The file has no `.fsh`: the fragment stage is [`STAND_IN_FRAGMENT`] (a vertex stage shared
+    /// across pipelines via `.vertex_shader(...)`) and is no OIT program.
+    stand_in: bool,
+}
+
+/// Pairs the `.vsh` and `.fsh` files of `files` by namespace and stem. A fragment-only file takes
+/// `minecraft:core/position_tex_color` as its vertex stage.
+fn pair_programs(files: &BTreeMap<String, Vec<u8>>) -> Vec<Program> {
     let mut stems: BTreeMap<(String, String), (Option<String>, Option<String>)> = BTreeMap::new();
     let folder = sunrise_mod_pipeline::CORE_FOLDER;
     for name in files.keys() {
@@ -396,14 +429,46 @@ pub fn pipeline_shaders(
             stems.entry((ns.to_owned(), stem.to_owned())).or_default().1 = Some(name.clone());
         }
     }
+    stems
+        .into_iter()
+        .map(|((ns, stem), (vsh_file, fsh_file))| {
+            let folder_part = stem.rfind('/').map_or("", |i| &stem[..=i]);
+            let dir = format!("{ns}:{folder}/{folder_part}");
+            let (vertex_file, vertex_dir) = vsh_file.map_or_else(
+                || {
+                    (
+                        "assets/minecraft/shaders/core/position_tex_color.vsh".to_owned(),
+                        "minecraft:shaders/core/".to_owned(),
+                    )
+                },
+                |file| (file, dir.clone()),
+            );
+            Program {
+                stand_in: fsh_file.is_none(),
+                fragment_file: fsh_file.unwrap_or_else(|| vertex_file.clone()),
+                fragment_dir: dir,
+                vertex_file,
+                vertex_dir,
+            }
+        })
+        .collect()
+}
 
-    let read_asset = |asset: &str| -> Result<Option<String>, String> {
-        if let Some(bytes) = files.get(asset) {
+/// Where a program's files and includes come from: the mod's own `files`, then prepared vanilla
+/// `resources`, and finally Sunrise's interface-only stubs for `minecraft:*`.
+struct Assets<'a> {
+    files: &'a BTreeMap<String, Vec<u8>>,
+    resources: Option<&'a Path>,
+}
+
+impl Assets<'_> {
+    fn asset(&self, asset: &str) -> Result<Option<String>, String> {
+        if let Some(bytes) = self.files.get(asset) {
             return std::str::from_utf8(bytes)
                 .map(|s| Some(s.to_owned()))
                 .map_err(|e| format!("{asset}: {e}"));
         }
-        if let Some(dir) = resources {
+        if let Some(dir) = self.resources {
             let path = dir.join(asset);
             match std::fs::read_to_string(&path) {
                 Ok(text) => return Ok(Some(text)),
@@ -418,128 +483,81 @@ pub fn pipeline_shaders(
             return Ok(Some(stub.to_owned()));
         }
         Ok(None)
-    };
+    }
 
-    let include = |id: &str| -> Result<Option<String>, String> {
+    /// The text of an `#include <ns:path>`, `None` when no source has it.
+    fn include(&self, id: &str) -> Result<Option<String>, String> {
         let Some((ns, rest)) = id.split_once(':') else {
             return Ok(None);
         };
-        read_asset(&format!("assets/{ns}/{rest}"))
-    };
-
-    let read_stage = |file: &str| -> Result<String, String> {
-        read_asset(file)?.ok_or_else(|| format!("{file}: not found"))
-    };
-    // A vertex-only file may be shared across pipelines via `.vertex_shader(...)`: it is paired
-    // with a trivial fragment shader so the vertex stage is still validated.
-    const STAND_IN_FRAGMENT: &str =
-        "#version 330\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
-    let mut count = 0;
-    let mut refused = Vec::new();
-    for ((ns, stem), (vsh_file, fsh_file)) in stems {
-        count += 1;
-        let folder_part = stem.rfind('/').map_or("", |i| &stem[..=i]);
-        let dir = format!("{ns}:{folder}/{folder_part}");
-        // A fragment-only file takes `minecraft:core/position_tex_color` as its vertex stage.
-        let (vertex_file, vertex_dir) = match vsh_file {
-            Some(file) => (file, dir.clone()),
-            None => (
-                "assets/minecraft/shaders/core/position_tex_color.vsh".to_owned(),
-                "minecraft:shaders/core/".to_owned(),
-            ),
-        };
-        let (fragment_file, fsh_text) = match &fsh_file {
-            Some(file) => match read_stage(file) {
-                Ok(text) => (file.clone(), text),
-                Err(e) => {
-                    refused.push(e);
-                    continue;
-                }
-            },
-            None => (vertex_file.clone(), STAND_IN_FRAGMENT.to_owned()),
-        };
-        let vsh_text = match read_stage(&vertex_file) {
-            Ok(text) => text,
-            Err(e) => {
-                refused.push(e);
-                continue;
-            }
-        };
-        let sources = sunrise_mod_pipeline::ProgramSources {
-            vertex_file: &vertex_file,
-            vertex_dir: &vertex_dir,
-            vertex: &vsh_text,
-            fragment_file: &fragment_file,
-            fragment_dir: &dir,
-            fragment: &fsh_text,
-        };
-        // Whether a pipeline is textured is in the mod's Rust code; the program says so in the
-        // text the translator reads.
-        let program = match sunrise_mod_pipeline::extract_program_bindings(&sources, &[], &include)
-        {
-            Ok(program) => program,
-            Err(e) => {
-                refused.push(e.to_string());
-                continue;
-            }
-        };
-        let vertex_inputs = match sunrise_mod_pipeline::extract_vertex_inputs(&vsh_text) {
-            Ok(v) => v,
-            Err(e) => {
-                refused.push(format!("{vertex_file}: {e}"));
-                continue;
-            }
-        };
-        let is_default = vertex_inputs.iter().all(|(n, t)| {
-            sunrise_mod_pipeline::DEFAULT_VERTEX_INPUTS
-                .iter()
-                .any(|(dn, dt)| dn == n && dt == t)
-        });
-        let custom_refs: Vec<(&str, &str)> = vertex_inputs
-            .iter()
-            .map(|(n, t)| (n.as_str(), t.as_str()))
-            .collect();
-        let mod_bindings: Vec<sunrise_mod_pipeline::ModBinding<'_>> = program
-            .bindings
-            .iter()
-            .map(|(name, kind)| sunrise_mod_pipeline::ModBinding {
-                name: name.as_str(),
-                kind: *kind,
-            })
-            .collect();
-        let options = sunrise_mod_pipeline::Options {
-            textured: program.textured,
-            vertex_inputs: if is_default {
-                &sunrise_mod_pipeline::DEFAULT_VERTEX_INPUTS
-            } else {
-                &custom_refs
-            },
-            mod_bindings: &mod_bindings,
-            push_constant_size: program.push_constant_size,
-            check_backends: true,
-            ..Default::default()
-        };
-        // A program joins the OIT passes by including `oit.glsl`, directly or through another
-        // include: watch the includes the translation resolves instead of reading the source.
-        // The stand-in fragment shader of a vertex-only file is no OIT program.
-        let includes_oit = std::sync::atomic::AtomicBool::new(false);
-        let watching = |id: &str| {
-            if id == OIT_INCLUDE {
-                includes_oit.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            include(id)
-        };
-        if let Err(problems) = sunrise_mod_pipeline::translate(&sources, &options, &watching) {
-            refused.extend(problems.into_iter().map(|p| p.to_string()));
-        } else if fsh_file.is_some()
-            && includes_oit.load(std::sync::atomic::Ordering::Relaxed)
-            && let Err(problems) =
-                sunrise_mod_pipeline::translate_oit(&sources, &options, false, &include)
-        {
-            refused.extend(problems.into_iter().map(|p| p.to_string()));
-        }
+        self.asset(&format!("assets/{ns}/{rest}"))
     }
-    (count, refused)
+
+    /// The text of a stage file, which must exist.
+    fn stage(&self, file: &str) -> Result<String, String> {
+        self.asset(file)?
+            .ok_or_else(|| format!("{file}: not found"))
+    }
+}
+
+/// Reads, translates and validates one program, as [`pipeline_shaders`] documents: every refusal
+/// as `<file>[:<line>:<column>]: <message>`.
+///
+/// The check has no `RenderPipeline`, so it cannot know which vertex format the mod registers:
+/// the game's registration decides that. It takes the vertex `in`s the program declares, each on
+/// its own, and refuses only one of a type no vertex attribute format supplies; which of them the
+/// game binds, and from which vertex bindings, the pipeline's registered format decides at
+/// registration.
+fn check_program(program: &Program, assets: &Assets<'_>) -> Result<(), Vec<String>> {
+    let fragment = if program.stand_in {
+        STAND_IN_FRAGMENT.to_owned()
+    } else {
+        assets.stage(&program.fragment_file).map_err(|e| vec![e])?
+    };
+    let vertex = assets.stage(&program.vertex_file).map_err(|e| vec![e])?;
+    let sources = sunrise_mod_pipeline::ProgramSources {
+        vertex_file: &program.vertex_file,
+        vertex_dir: &program.vertex_dir,
+        vertex: &vertex,
+        fragment_file: &program.fragment_file,
+        fragment_dir: &program.fragment_dir,
+        fragment: &fragment,
+    };
+    let include = |id: &str| assets.include(id);
+    // Whether a pipeline is textured is in the mod's Rust code; the program says so in the
+    // text the translator reads.
+    let bindings = sunrise_mod_pipeline::extract_program_bindings(&sources, &[], &include)
+        .map_err(|e| vec![e.to_string()])?;
+    let mod_bindings: Vec<sunrise_mod_pipeline::ModBinding<'_>> = bindings
+        .bindings
+        .iter()
+        .map(|(name, kind)| sunrise_mod_pipeline::ModBinding {
+            name: name.as_str(),
+            kind: *kind,
+        })
+        .collect();
+    let vertex_inputs: Vec<(&str, &str)> = (bindings.vertex_inputs.iter())
+        .map(|(name, ty)| (name.as_str(), ty.as_str()))
+        .collect();
+    let options = sunrise_mod_pipeline::Options {
+        textured: bindings.textured,
+        vertex_inputs: &vertex_inputs,
+        mod_bindings: &mod_bindings,
+        push_constant_size: bindings.push_constant_size,
+        check_backends: true,
+        ..Default::default()
+    };
+    let refusals = |problems: Vec<sunrise_mod_pipeline::check::Problem>| {
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    sunrise_mod_pipeline::translate(&sources, &options, &include).map_err(refusals)?;
+    // A program joins the OIT passes by including `oit.glsl`, directly or through another
+    // include: `bindings.includes` lists every file its stages' expansion read.
+    if !program.stand_in && bindings.includes.iter().any(|id| id == OIT_INCLUDE) {
+        sunrise_mod_pipeline::translate_oit(&sources, &options, false, &include)
+            .map_err(refusals)?;
+    }
+    Ok(())
 }
 
 /// One line per data folder that holds files under 26.2's name for a folder 26.3 reads under
@@ -768,6 +786,130 @@ mod tests {
         );
         let (count, refused) = pipeline_shaders(&files, None);
         assert_eq!((count, refused), (1, Vec::<String>::new()));
+    }
+
+    /// The vertex inputs are those of the stage with its includes inlined, as the translator
+    /// validates them: a vertex shader whose extra `in` comes from its own include is checked
+    /// against that input, not refused as undeclared.
+    #[test]
+    fn a_vertex_input_an_include_declares_is_the_programs() {
+        let vsh = "#version 330\n#include <minecraft:dynamictransforms.glsl>\n\
+            #include <minecraft:projection.glsl>\n#include <m:offset.glsl>\n\
+            in vec3 Position;\nin vec2 UV0;\nin vec4 Color;\n\
+            out vec2 texCoord0;\nout vec4 vertexColor;\n\
+            void main() { gl_Position = ProjMat * ModelViewMat * vec4(Position + Offset, 1.0); texCoord0 = UV0; vertexColor = Color; }\n";
+        let fsh = "#version 330\n\
+            in vec2 texCoord0;\nin vec4 vertexColor;\nout vec4 fragColor;\n\
+            void main() { fragColor = vertexColor; }\n";
+        let files: BTreeMap<String, Vec<u8>> = [
+            ("assets/m/shaders/include/offset.glsl", "in vec3 Offset;\n"),
+            ("assets/m/shaders/core/blur.vsh", vsh),
+            ("assets/m/shaders/core/blur.fsh", fsh),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .into();
+        let (count, refused) = pipeline_shaders(&files, None);
+        assert_eq!((count, refused), (1, Vec::<String>::new()));
+    }
+
+    /// A vertex shader with `vsh_in` as its inputs and `main_body` as its body, with
+    /// `blur.fsh` of the default format's outputs.
+    fn vertex_program(vsh_in: &str, main_body: &str) -> BTreeMap<String, Vec<u8>> {
+        let vsh = format!(
+            "#version 330\n#include <minecraft:dynamictransforms.glsl>\n\
+            #include <minecraft:projection.glsl>\n{vsh_in}\
+            out vec2 texCoord0;\nout vec4 vertexColor;\n\
+            void main() {{ {main_body} }}\n"
+        );
+        let fsh = "#version 330\nin vec2 texCoord0;\nin vec4 vertexColor;\nout vec4 fragColor;\n\
+            void main() { fragColor = vertexColor; }\n";
+        [
+            ("assets/m/shaders/core/blur.vsh", vsh.as_str()),
+            ("assets/m/shaders/core/blur.fsh", fsh),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .into()
+    }
+
+    /// A program that declares only `Position` is checked against that input alone: it passes,
+    /// and reading `UV0` it never declared is refused, as the game (which builds the inputs from
+    /// the format's declared ones) would; checked as if it declared all three defaults, the
+    /// undeclared read compiled.
+    #[test]
+    fn a_program_declaring_one_default_input_is_checked_against_that_input() {
+        let body = "gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);";
+        let (count, refused) = pipeline_shaders(&vertex_program("in vec3 Position;\n", body), None);
+        assert_eq!((count, refused), (1, Vec::<String>::new()));
+
+        let reads_uv0 = format!("{body} texCoord0 = UV0;");
+        let (count, refused) =
+            pipeline_shaders(&vertex_program("in vec3 Position;\n", &reads_uv0), None);
+        assert_eq!(count, 1);
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.starts_with("assets/m/shaders/core/blur.vsh")),
+            "{refused:?}"
+        );
+    }
+
+    /// The check cannot see the format a pipeline registers, so an `in` of any type a vertex
+    /// attribute can have passes, whatever its name: `Normal`, which vanilla formats have, and a
+    /// custom `Tangent` a mod's own binding would supply.
+    #[test]
+    fn a_vertex_input_of_any_attribute_type_passes_whatever_its_name() {
+        for (inputs, body) in [
+            (
+                "in vec3 Position;\nin vec3 Normal;\n",
+                "gl_Position = ProjMat * ModelViewMat * vec4(Position + Normal, 1.0);",
+            ),
+            (
+                "in vec3 Position;\nin vec4 Tangent;\n",
+                "gl_Position = ProjMat * ModelViewMat * vec4(Position + Tangent.xyz, 1.0);",
+            ),
+        ] {
+            let (count, refused) = pipeline_shaders(&vertex_program(inputs, body), None);
+            assert_eq!((count, refused), (1, Vec::<String>::new()), "{inputs}");
+        }
+    }
+
+    /// An `in` of a type no vertex attribute format supplies is refused, naming it, at its line.
+    #[test]
+    fn a_vertex_input_no_attribute_format_supplies_is_refused() {
+        let body = "gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0) * Bones;";
+        let inputs = "in vec3 Position;\nin mat4 Bones;\n";
+        let (count, refused) = pipeline_shaders(&vertex_program(inputs, body), None);
+        assert_eq!(count, 1);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with("assets/m/shaders/core/blur.vsh:5:")
+                && refused[0].contains("`mat4` for `Bones`"),
+            "{refused:?}"
+        );
+    }
+
+    /// A fragment shader that includes `oit.glsl` only through an include of its own is checked
+    /// against the OIT passes: its body is refused there, as it is with the direct include.
+    #[test]
+    fn an_oit_include_reached_through_another_include_is_checked_against_the_oit_passes() {
+        let fsh = "#version 330\n#include <m:wrapped.glsl>\n\
+            in vec4 vertexColor;\nout vec4 fragColor;\n\
+            void main() {\n#ifdef OIT_ALPHA_ONLY\n\
+            executeAlphaOnlyPhase(gl_FragCoord.z, vertexColor.a);\n#else\n\
+            fragColor = sampleColorForAccumulation(vertexColor);\n#endif\n}\n";
+        let mut files = blur_program(fsh);
+        files.insert(
+            "assets/m/shaders/include/wrapped.glsl".to_owned(),
+            b"#include <minecraft:oit.glsl>\n".to_vec(),
+        );
+        let (count, refused) = pipeline_shaders(&files, None);
+        assert_eq!(count, 1);
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("blur.fsh") && r.contains("OIT depth_bounds")),
+            "{refused:?}"
+        );
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {
