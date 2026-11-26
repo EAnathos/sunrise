@@ -25,16 +25,13 @@ pub fn json_to_nbt(v: &Value) -> Tag {
 }
 
 /// Project a text component's JSON using the same mapping as [`json_to_nbt`].
-/// A list whose elements differ in type (translation arguments mixing numbers
-/// and components) stays one list: the NBT writer wraps each non-compound
-/// element under the empty key, as `ListTag.wrapIfNeeded` does. Wrapping here
-/// too would leave the client with a `{"": 1}` argument it cannot read.
+///
+/// Mixed lists, such as translation arguments with numbers and components,
+/// stay unwrapped in memory. The NBT writer adds empty-key wrappers as
+/// `ListTag.wrapIfNeeded` does, and `ListTag.addAndUnwrap` removes one layer on
+/// read. Wrapping here too would leave a compound instead of the original argument.
 pub fn component_nbt(v: &Value) -> Tag {
-    match v {
-        Value::Array(a) => Tag::List(a.iter().map(component_nbt).collect()),
-        Value::Object(o) => Tag::compound(o.iter().map(|(k, v)| (k.as_str(), component_nbt(v)))),
-        other => json_to_nbt(other),
-    }
+    json_to_nbt(v)
 }
 
 #[cfg(test)]
