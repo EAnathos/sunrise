@@ -24,7 +24,7 @@ fn register_pipeline_modifiers(
 ) {
     event.register(
         PipelineModifier::new(Identifier::parse("example:xray").unwrap())
-            .depth(WorldDepth::ThroughWalls)
+            .depth_compare(DepthCompare::Always)
             .depth_write(false),
     );
 }
@@ -36,11 +36,13 @@ Resolve a modifier once in `client_setup` (or `client_resources_reloaded`) with
 recently pushed modifier applies first, then older ones, so for any field set by two modifiers
 the outermost wins (`PipelineModifierStack.apply`). Modifiers apply to `lines`, `quads`, `pipeline_quads`, and `draw_model_instances` (not
 `name_tag` labels), but not all of a modifier applies everywhere. The built-in `lines`, `quads`
-and `draw_model_instances` have no pipeline of their own to vary, so only `depth` applies to them
-(it picks the through-walls or tested copy). The full `PipelineModifier` (`blend`, `cull`,
-`color_write`, `depth_write`, `polygon`, `depth`) applies to pipelines a mod registers and draws
+and `draw_model_instances` have no pipeline of their own to vary, so only `depth_compare` applies
+to them (`Always` picks the through-walls copy, any other comparison the tested one). The full
+`PipelineModifier` (`blend`, `cull`, `color_write`, `depth_compare`, `depth_write`, `depth_bias`,
+`polygon`) applies to pipelines a mod registers and draws
 with `pipeline_quads`. A field a modifier leaves unset keeps the pipeline's own value, which
-defaults to what a mod pipeline already had before `PipelineState` existed. On OIT variants, `blend`
+is whatever depth state the pipeline stated (a depthless pipeline has none for a depth override
+to change). On OIT variants, `blend`
 and `depth_write` overrides are ignored because OIT owns target blending and read-only depth.
 Variants the GPU refuses (such as `PolygonMode::Line` on a device without wireframe support) are
 logged once with both IDs and skipped while the rest of the frame draws."#]

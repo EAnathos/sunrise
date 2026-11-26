@@ -5,9 +5,9 @@
 //! and the benchmark's game (`crates/sunrise-mod-host/examples/mod_pipeline_bench.rs`) links it.
 use mod_api::{
     ClientHost, ClientReloadHost, ClientResourcesReloadedEvent, ClientSetupContext,
-    ClientSetupEvent, Hooks, Identifier, PipelineBlend, PipelineQuad, PipelineTexture,
-    RegisterRenderPipelinesEvent, RegistrationContext, RenderAssets, RenderPipeline,
-    RenderPipelineRef, SubmitCustomGeometryEvent, WorldDepth,
+    ClientSetupEvent, DepthCompare, DepthState, Hooks, Identifier, PipelineBlend, PipelineQuad,
+    PipelineTexture, RegisterRenderPipelinesEvent, RegistrationContext, RenderAssets,
+    RenderPipeline, RenderPipelineRef, SubmitCustomGeometryEvent,
 };
 use std::sync::Mutex;
 
@@ -64,8 +64,12 @@ impl Hooks for Bench {
             } else {
                 PipelineBlend::Additive
             };
-            let pipeline =
-                RenderPipeline::new(id(index), shader_id(index), blend, WorldDepth::Tested);
+            let pipeline = RenderPipeline::new(
+                id(index),
+                shader_id(index),
+                blend,
+                Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+            );
             event.register(if index >= PIPELINES / 2 {
                 pipeline.textured(PipelineTexture::Sprite(stone.clone()))
             } else {

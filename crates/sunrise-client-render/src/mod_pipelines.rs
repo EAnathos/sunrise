@@ -1956,7 +1956,12 @@ pub(crate) fn lookup_pack_uniform_type_in(
 mod tests {
     use super::*;
     use mod_api::__private::game::RegistrationContextNew;
-    use mod_api::WorldDepth;
+    use mod_api::DepthState;
+
+    /// The depth state these pipelines are built with: tested against the world, never written.
+    const TESTED: Option<DepthState> = Some(DepthState::new(DepthCompare::GreaterEqual, false));
+    /// Drawn over everything, never written.
+    const THROUGH_WALLS: Option<DepthState> = Some(DepthState::new(DepthCompare::Always, false));
 
     const VSH: &str = "\
 #version 330
@@ -1996,7 +2001,7 @@ void main() {
             Identifier::parse(id).unwrap(),
             Identifier::parse(shader).unwrap(),
             PipelineBlend::Additive,
-            WorldDepth::ThroughWalls,
+            THROUGH_WALLS,
         )
     }
     fn id(text: &str) -> Identifier {
@@ -2238,7 +2243,7 @@ void main() {
                 Identifier::parse("test:glow").unwrap(),
                 name,
                 PipelineBlend::Additive,
-                WorldDepth::Tested,
+                TESTED,
             )
             .textured(PipelineTexture::Sprite(Identifier::parse(id).unwrap()))
         };
@@ -2646,7 +2651,7 @@ void main() {
             id("example:opaque"),
             id("example:opaque"),
             PipelineBlend::Translucent,
-            WorldDepth::Tested,
+            TESTED,
         )
         .geometry_class(PipelineGeometryClass::Terrain)
         .pack_binding(
@@ -2669,7 +2674,7 @@ void main() {
             id("example:water"),
             id("example:water"),
             PipelineBlend::Translucent,
-            WorldDepth::Tested,
+            TESTED,
         )
         .geometry_class(PipelineGeometryClass::Translucent)
         .pack_binding(
@@ -2683,7 +2688,7 @@ void main() {
             id("example:uniform_only"),
             id("example:uniform_only"),
             PipelineBlend::Translucent,
-            WorldDepth::Tested,
+            TESTED,
         )
         .pack_binding(
             PackBinding::new()
@@ -2752,15 +2757,10 @@ void main() {
         use mod_api::{PackBinding, PackDepthTarget, PackProgramMode, PipelineGeometryClass};
         use sunrise_render_shaderpack::pack_post::ModProgramMode;
         let translucent = |name: &str, binding: PackBinding, cull: bool| {
-            RenderPipeline::new(
-                id(name),
-                id(name),
-                PipelineBlend::Translucent,
-                WorldDepth::Tested,
-            )
-            .geometry_class(PipelineGeometryClass::Translucent)
-            .cull(cull)
-            .pack_binding(binding)
+            RenderPipeline::new(id(name), id(name), PipelineBlend::Translucent, TESTED)
+                .geometry_class(PipelineGeometryClass::Translucent)
+                .cull(cull)
+                .pack_binding(binding)
         };
         let list = [
             // A translucent slot writes no depth by default.
@@ -2827,7 +2827,7 @@ void main() {
                 Box::new(ModRegistrar(Box::new(|ev| {
                     ev.register(
                         PipelineModifier::new(id("mod_a:outer"))
-                            .depth(WorldDepth::ThroughWalls)
+                            .depth_compare(DepthCompare::Always)
                             .cull(true),
                     );
                 }))),
@@ -2837,7 +2837,7 @@ void main() {
                 Box::new(ModRegistrar(Box::new(|ev| {
                     ev.register(
                         PipelineModifier::new(id("mod_b:inner"))
-                            .depth(WorldDepth::Tested)
+                            .depth_compare(DepthCompare::GreaterEqual)
                             .depth_write(true),
                     );
                 }))),
@@ -2849,7 +2849,7 @@ void main() {
         assert_eq!(stacks.intern(&[]), ModifierStacks::EMPTY);
         let s1 = stacks.intern(&[0, 1]);
         assert_eq!(stacks.intern(&[0, 1]), s1);
-        let base = PipelineState::new(WorldDepth::Tested);
+        let base = PipelineState::new(TESTED);
         // Push order: [outer=0, inner=1]. Inner applies first (depth=Tested, depth_write=true),
         // then outer applies (depth=ThroughWalls, cull=true) — outermost wins on `depth`.
         let applied = stacks.apply(s1, base, &modifiers);
@@ -2909,7 +2909,7 @@ void main() {
             id("example:tri"),
             id("example:core/tri"),
             PipelineBlend::Opaque,
-            WorldDepth::Tested,
+            TESTED,
         )
         .topology(PrimitiveTopology::TriangleFan)];
         let set = Pipelines::build(&valid, 1, read).unwrap();
@@ -2920,16 +2920,16 @@ void main() {
             id("example:nan_bias"),
             id("example:core/tri"),
             PipelineBlend::Opaque,
-            WorldDepth::Tested,
+            TESTED,
         )
-        .depth_bias(0, f32::NAN)];
+        .depth_stencil(Some(DepthState::DEFAULT.depth_bias(0, f32::NAN)))];
         assert!(Pipelines::build(&bad_bias, 2, read).is_err());
 
         let bad_target = [RenderPipeline::new(
             id("example:bad_target"),
             id("example:core/tri"),
             PipelineBlend::Opaque,
-            WorldDepth::Tested,
+            TESTED,
         )
         .color_target(mod_api::MAX_COLOR_TARGETS, Some(ColorTargetState::DEFAULT))];
         assert!(Pipelines::build(&bad_target, 3, read).is_err());
@@ -2938,7 +2938,7 @@ void main() {
             id("example:mixed_mrt"),
             id("example:core/tri"),
             PipelineBlend::Translucent,
-            WorldDepth::Tested,
+            TESTED,
         )
         .color_target(
             0,

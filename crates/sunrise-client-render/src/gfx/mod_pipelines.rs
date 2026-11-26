@@ -4507,7 +4507,12 @@ mod tests {
     use super::*;
     use crate::gfx::world_primitives::{self, STAGES, WorldPrimitives};
     use glam::Vec3;
-    use mod_api::{BlendFunction, Identifier, RenderPipeline, WorldDepth};
+    use mod_api::{BlendFunction, DepthState, Identifier, RenderPipeline};
+
+    /// The depth state these pipelines are built with: tested against the world, never written.
+    const TESTED: Option<DepthState> = Some(DepthState::new(DepthCompare::GreaterEqual, false));
+    /// Drawn over everything, never written.
+    const THROUGH_WALLS: Option<DepthState> = Some(DepthState::new(DepthCompare::Always, false));
 
     const SIZE: u32 = 64;
     /// The frame before any quad: a quarter grey, stored as 64 in 8 bits.
@@ -4592,7 +4597,7 @@ void main() {
     }
 
     /// The load of `generation` with one optional pipeline for each fragment shader, in slot order.
-    fn load(generation: u64, shaders: &[(&str, PipelineBlend, WorldDepth)]) -> Pipelines {
+    fn load(generation: u64, shaders: &[(&str, PipelineBlend, Option<DepthState>)]) -> Pipelines {
         let registered: Vec<_> = (0..shaders.len())
             .map(|slot| {
                 let id = Identifier::parse(&format!("test:p{slot}")).unwrap();
@@ -4786,10 +4791,7 @@ void main() {
         let Some((device, _)) = device() else {
             return;
         };
-        let set = load(
-            41,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(41, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let id = Identifier::parse("test:p0").unwrap();
         let handle = set.resolve(&id).unwrap();
         let renderer = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
@@ -4818,10 +4820,7 @@ void main() {
         let Some((device, _)) = device() else {
             return;
         };
-        let set = load(
-            41,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(41, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let id = Identifier::parse("test:p0").unwrap();
         let handle = set.resolve(&id).unwrap();
         let mut renderer = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
@@ -4844,10 +4843,7 @@ void main() {
         let Some((device, _)) = device() else {
             return;
         };
-        let set = load(
-            41,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(41, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let id = Identifier::parse("test:p0").unwrap();
         let handle = set.resolve(&id).unwrap();
         let mut refusing = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
@@ -4869,15 +4865,12 @@ void main() {
         let Some((device, _)) = device() else {
             return;
         };
-        let set = load(
-            41,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(41, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let mut renderer = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
         renderer.build(&device, &set, None).unwrap();
         let shaders = [
-            (PASS, PipelineBlend::Translucent, WorldDepth::Tested),
-            (PASS, PipelineBlend::Translucent, WorldDepth::Tested),
+            (PASS, PipelineBlend::Translucent, TESTED),
+            (PASS, PipelineBlend::Translucent, TESTED),
         ];
         let mut registered: Vec<_> = (0..shaders.len())
             .map(|slot| {
@@ -4925,16 +4918,15 @@ void main() {
             return;
         };
         use PipelineBlend::{Additive, Translucent};
-        use WorldDepth::{Tested, ThroughWalls};
         let set = load(
             3,
             &[
-                (PASS, Translucent, Tested),
-                (HALF_GAMMA, Translucent, ThroughWalls),
+                (PASS, Translucent, TESTED),
+                (HALF_GAMMA, Translucent, THROUGH_WALLS),
                 // Refused by the load: the pipelines after it still draw.
-                ("void nothing() {}", Translucent, Tested),
-                (HALF_GAMMA, Additive, Tested),
-                (INPUTS, Translucent, Tested),
+                ("void nothing() {}", Translucent, TESTED),
+                (HALF_GAMMA, Additive, TESTED),
+                (INPUTS, Translucent, TESTED),
             ],
         );
         assert!(set.built()[2].is_none());
@@ -5050,7 +5042,7 @@ void main() { fragColor = vec4(0.0, 1.0, 0.0, 1.0); }
 out vec4 fragColor;
 void main() { fragColor = vec4(0.72974, -0.5, 1.0, 1.0); }
 ";
-        let state = (PipelineBlend::Translucent, WorldDepth::Tested);
+        let state = (PipelineBlend::Translucent, TESTED);
         let vertices = quad([0.0, 0.0, 64.0, 64.0], 2.0, [255; 4]);
         let runs = [PipelineRun {
             slot: 0,
@@ -5125,7 +5117,7 @@ void main() {
                 Identifier::parse("test:red").unwrap(),
                 shared.clone(),
                 PipelineBlend::Translucent,
-                WorldDepth::Tested,
+                TESTED,
             )
             .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
             .define("RED_MODE"),
@@ -5133,7 +5125,7 @@ void main() {
                 Identifier::parse("test:cyan").unwrap(),
                 shared,
                 PipelineBlend::Translucent,
-                WorldDepth::Tested,
+                TESTED,
             )
             .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
             .define_value("GREEN_LEVEL", "2"),
@@ -5212,7 +5204,7 @@ void main() {
 ";
         let id = |slot: usize| Identifier::parse(&format!("test:p{slot}")).unwrap();
         let shader_id = |slot: usize| Identifier::parse(&format!("test:core/p{slot}")).unwrap();
-        let state = (PipelineBlend::Translucent, WorldDepth::Tested);
+        let state = (PipelineBlend::Translucent, TESTED);
         let pipeline =
             |slot| RenderPipeline::new(id(slot), shader_id(slot), state.0, state.1).optional();
         let registered = [
@@ -5331,10 +5323,7 @@ void main() {
             ..Default::default()
         }))
         .expect("GPU device with small max_buffer_size");
-        let set = load(
-            77,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(77, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut primitives = WorldPrimitives::new(&gpu.0, (format, false));
         let quad_bytes = 4 * std::mem::size_of::<PipelineVertex>() as u64;
@@ -5405,15 +5394,12 @@ void main() {
         }))
         .expect("GPU device without POLYGON_MODE_LINE");
 
-        let set = load(
-            91,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(91, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let modifiers = [
             PipelineModifier::new(Identifier::parse("test:xray").unwrap())
-                .depth(WorldDepth::ThroughWalls),
+                .depth_compare(DepthCompare::Always),
             PipelineModifier::new(Identifier::parse("test:tested").unwrap())
-                .depth(WorldDepth::Tested),
+                .depth_compare(DepthCompare::GreaterEqual),
             PipelineModifier::new(Identifier::parse("test:wireframe").unwrap())
                 .polygon(PolygonMode::Line),
         ];
@@ -5532,15 +5518,12 @@ void main() {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let set = load(
-            93,
-            &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
-        );
+        let set = load(93, &[(PASS, PipelineBlend::Translucent, TESTED)]);
         let modifiers = [
             PipelineModifier::new(Identifier::parse("test:xray").unwrap())
-                .depth(WorldDepth::ThroughWalls),
+                .depth_compare(DepthCompare::Always),
             PipelineModifier::new(Identifier::parse("test:tested").unwrap())
-                .depth(WorldDepth::Tested),
+                .depth_compare(DepthCompare::GreaterEqual),
         ];
         // A quad behind the wall `render` puts on x=16..32 at z=4.
         let vertices = quad([16.0, 0.0, 24.0, 32.0], 8.0, [255, 0, 0, 255]);
@@ -5598,9 +5581,8 @@ void main() {
             Identifier::parse("test:opaque").unwrap(),
             Identifier::parse("test:core/opaque").unwrap(),
             PipelineBlend::Opaque,
-            WorldDepth::Tested,
+            Some(DepthState::DEFAULT),
         )
-        .depth_write(true)
         .optional()];
         let set = Pipelines::build(&registered, 92, |file| match file {
             "assets/test/shaders/core/opaque.vsh" => Ok(Some(VSH.to_owned())),
@@ -5652,18 +5634,15 @@ void main() {
                 Identifier::parse("test:unbiased").unwrap(),
                 Identifier::parse("test:core/unbiased").unwrap(),
                 PipelineBlend::Opaque,
-                WorldDepth::Tested,
+                Some(DepthState::new(DepthCompare::Greater, false)),
             )
-            .depth_compare(DepthCompare::Greater)
             .optional(),
             RenderPipeline::new(
                 Identifier::parse("test:biased").unwrap(),
                 Identifier::parse("test:core/biased").unwrap(),
                 PipelineBlend::Opaque,
-                WorldDepth::Tested,
+                Some(DepthState::new(DepthCompare::Greater, false).depth_bias(100, 1.0)),
             )
-            .depth_compare(DepthCompare::Greater)
-            .depth_bias(100, 1.0)
             .optional(),
         ];
         let set = Pipelines::build(&registered, 93, |file| match file {
@@ -5739,7 +5718,7 @@ void main() {
             Identifier::parse("test:invert").unwrap(),
             Identifier::parse("test:core/invert").unwrap(),
             PipelineBlend::Custom(BlendFunction::INVERT),
-            WorldDepth::ThroughWalls,
+            THROUGH_WALLS,
         )
         .optional()];
         let set = Pipelines::build(&registered, 94, |file| match file {
@@ -5794,7 +5773,7 @@ void main() {
                 Identifier::parse("test:tri").unwrap(),
                 Identifier::parse("test:core/tri").unwrap(),
                 PipelineBlend::Opaque,
-                WorldDepth::ThroughWalls,
+                THROUGH_WALLS,
             )
             .depth_stencil(None)
             .topology(PrimitiveTopology::Triangles)
@@ -5803,7 +5782,7 @@ void main() {
                 Identifier::parse("test:line").unwrap(),
                 Identifier::parse("test:core/line").unwrap(),
                 PipelineBlend::Opaque,
-                WorldDepth::ThroughWalls,
+                THROUGH_WALLS,
             )
             .depth_stencil(None)
             .topology(PrimitiveTopology::DebugLines)
@@ -5972,14 +5951,11 @@ void main() {
             .unwrap();
         assert_eq!(compact_fmt.stride, 8);
         let id = Identifier::parse("example:compact_mesh").unwrap();
-        let reg = [RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
-        )
-        .topology(PrimitiveTopology::Triangles)
-        .vertex_binding(0, compact_fmt)];
+        let reg = [
+            RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+                .topology(PrimitiveTopology::Triangles)
+                .vertex_binding(0, compact_fmt),
+        ];
         let set = Pipelines::build(&reg, 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -6127,14 +6103,11 @@ void main() {
             .build()
             .unwrap();
         let id = Identifier::parse("example:fan").unwrap();
-        let reg = [RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
-        )
-        .topology(PrimitiveTopology::TriangleFan)
-        .vertex_binding(0, fmt)];
+        let reg = [
+            RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+                .topology(PrimitiveTopology::TriangleFan)
+                .vertex_binding(0, fmt),
+        ];
         let set = Pipelines::build(&reg, 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -6249,15 +6222,12 @@ void main() {
             .build()
             .unwrap();
         let id = Identifier::parse("example:instanced").unwrap();
-        let reg = [RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
-        )
-        .topology(PrimitiveTopology::Quads)
-        .vertex_binding(0, vert_fmt)
-        .vertex_binding(1, inst_fmt)];
+        let reg = [
+            RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+                .topology(PrimitiveTopology::Quads)
+                .vertex_binding(0, vert_fmt)
+                .vertex_binding(1, inst_fmt),
+        ];
         let set = Pipelines::build(&reg, 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -6369,7 +6339,7 @@ void main() {
             Identifier::parse("test:strip").unwrap(),
             Identifier::parse("test:core/p0").unwrap(),
             PipelineBlend::Opaque,
-            WorldDepth::Tested,
+            TESTED,
         )
         .topology(PrimitiveTopology::TriangleStrip)
         .optional()];
@@ -6551,21 +6521,16 @@ void main() {
                 float lutScale = float(texelFetch(Lut, 1).r) / 255.0;\n\
                 fragColor = vec4(Base.rgb * Scale.rgb * lutScale, 1.0) * vColor;\n\
             }\n";
-        let p = RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
-        )
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .uniform_buffer("BaseTint", 16)
-                .uniform_buffer("DrawTint", 16)
-                .texel_buffer("Lut", mod_api::TexelBufferFormat::R32Sint)
-                .build()
-                .unwrap(),
-        )
-        .push_constant_size(16);
+        let p = RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+            .bind_group_layout(
+                mod_api::BindGroupLayout::builder()
+                    .uniform_buffer("BaseTint", 16)
+                    .uniform_buffer("DrawTint", 16)
+                    .texel_buffer("Lut", mod_api::TexelBufferFormat::R32Sint)
+                    .build()
+                    .unwrap(),
+            )
+            .push_constant_size(16);
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -6769,24 +6734,19 @@ void main() {
             void main() {\n\
                 fragColor = tint[0];\n\
             }\n";
-        let p = RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
-        )
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "Tints",
-                    mod_api::BindingKind::StorageBuffer {
-                        read_only: true,
-                        min_size: 16,
-                    },
-                ))
-                .build()
-                .unwrap(),
-        );
+        let p = RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+            .bind_group_layout(
+                mod_api::BindGroupLayout::builder()
+                    .entry(mod_api::BindEntry::new(
+                        "Tints",
+                        mod_api::BindingKind::StorageBuffer {
+                            read_only: true,
+                            min_size: 16,
+                        },
+                    ))
+                    .build()
+                    .unwrap(),
+            );
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -6923,14 +6883,11 @@ void main() {
             .build()
             .unwrap();
         let id = Identifier::parse("example:indirect_mesh").unwrap();
-        let reg = [RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
-        )
-        .topology(PrimitiveTopology::Triangles)
-        .vertex_binding(0, fmt)];
+        let reg = [
+            RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+                .topology(PrimitiveTopology::Triangles)
+                .vertex_binding(0, fmt),
+        ];
         let set = Pipelines::build(&reg, 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -7124,21 +7081,16 @@ void main() {
             void main() {\n\
                 fragColor = texture(CustomTex, vUv);\n\
             }\n";
-        let p = RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
-        )
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .sampler(
-                    "CustomTex",
-                    Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
-                )
-                .build()
-                .unwrap(),
-        );
+        let p = RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+            .bind_group_layout(
+                mod_api::BindGroupLayout::builder()
+                    .sampler(
+                        "CustomTex",
+                        Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+                    )
+                    .build()
+                    .unwrap(),
+            );
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -7253,23 +7205,18 @@ void main() {
             void main() {\n\
                 fragColor = texture(CustomTex, vUv);\n\
             }\n";
-        let p = RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
-        )
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .sampler("CustomTex", {
-                    let mut sampler =
-                        Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
-                    sampler.max_lod = Some(3.0);
-                    sampler
-                })
-                .build()
-                .unwrap(),
-        );
+        let p = RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+            .bind_group_layout(
+                mod_api::BindGroupLayout::builder()
+                    .sampler("CustomTex", {
+                        let mut sampler =
+                            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
+                        sampler.max_lod = Some(3.0);
+                        sampler
+                    })
+                    .build()
+                    .unwrap(),
+            );
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -7429,13 +7376,13 @@ void main() {
             write_id.clone(),
             write_id,
             PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
+            THROUGH_WALLS,
         );
         let p_read = RenderPipeline::new(
             read_id.clone(),
             read_id,
             PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
+            THROUGH_WALLS,
         )
         .bind_group_layout(
             mod_api::BindGroupLayout::builder()
@@ -7686,23 +7633,18 @@ void main() {
                 imageStore(Next, ivec2(1, 0), vec4(0.5));\n\
                 fragColor = vec4(1.0);\n\
             }\n";
-        let pipeline = RenderPipeline::new(
-            id.clone(),
-            id,
-            PipelineBlend::Opaque,
-            mod_api::WorldDepth::ThroughWalls,
-        )
-        .bind_group_layout(
-            mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "Next",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .build()
-                .unwrap(),
-        );
+        let pipeline = RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, THROUGH_WALLS)
+            .bind_group_layout(
+                mod_api::BindGroupLayout::builder()
+                    .entry(mod_api::BindEntry::new(
+                        "Next",
+                        mod_api::BindingKind::StorageImage {
+                            access: mod_api::StorageImageAccess::WriteOnly,
+                        },
+                    ))
+                    .build()
+                    .unwrap(),
+            );
         let set = Pipelines::build(&[pipeline], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))

@@ -1213,8 +1213,8 @@ mod tests {
 
         use crate::mod_pipelines::Pipelines;
         use mod_api::{
-            Identifier, MeshDraw, PipelineBlend, RenderPipeline, Sampler, SamplerAddress,
-            SamplerFilter, VertexAttributeFormat, VertexFormat, VertexStepMode, WorldDepth,
+            DepthCompare, DepthState, Identifier, MeshDraw, PipelineBlend, RenderPipeline, Sampler,
+            SamplerAddress, SamplerFilter, VertexAttributeFormat, VertexFormat, VertexStepMode,
         };
 
         // Pass A pipeline: writes solid red into transient target.
@@ -1257,14 +1257,14 @@ mod tests {
             write_id.clone(),
             write_id,
             PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
+            Some(DepthState::new(DepthCompare::Always, false)),
         )
         .vertex_binding(0, write_fmt);
         let p_sample = RenderPipeline::new(
             sample_id.clone(),
             sample_id,
             PipelineBlend::Opaque,
-            WorldDepth::ThroughWalls,
+            Some(DepthState::new(DepthCompare::Always, false)),
         )
         .vertex_binding(0, sample_fmt)
         .bind_group_layout(

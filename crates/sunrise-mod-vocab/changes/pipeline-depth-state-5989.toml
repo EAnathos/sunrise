@@ -1,0 +1,12 @@
+ids = [
+    "handle:RenderPipeline::new",
+    "handle:PipelineState::new",
+    "handle:RenderPipeline::depth",
+    "handle:RenderPipeline::depth_compare",
+    "handle:RenderPipeline::depth_write",
+    "handle:RenderPipeline::depth_bias",
+    "handle:PipelineModifier::depth",
+    "handle:DepthCompare::from_world_depth",
+]
+why = """A pipeline states its whole depth state (#5989). RenderPipeline::new and PipelineState::new take an Option<DepthState> where they took a WorldDepth: None is vanilla's depthless pipeline, Some(DepthState::DEFAULT) is vanilla's DepthStencilState.DEFAULT (test and write), and opaque world geometry wants it. The WorldDepth form always built a state that tested and never wrote, a state vanilla has no name for. The builders that created a depth state on demand (RenderPipeline::depth, depth_compare, depth_write, depth_bias) invented that same state on a depthless pipeline, and are deleted with DepthCompare::from_world_depth, which only they used; RenderPipeline::depth_stencil is the one way to change a stated depth state. PipelineModifier::depth is deleted too, since WorldDepth is no longer a pipeline concept; the modifier's depth_compare, depth_write and depth_bias overrides stay and still leave a depthless pipeline depthless. WorldDepth stays for WorldLine and WorldQuad."""
+migrate = """Replace the last argument of RenderPipeline::new (and the argument of PipelineState::new): WorldDepth::Tested becomes Some(DepthState::new(DepthCompare::GreaterEqual, false)) to keep exactly what it built, WorldDepth::ThroughWalls becomes Some(DepthState::new(DepthCompare::Always, false)); opaque world geometry should pass Some(DepthState::DEFAULT) instead, and a pass with no depth attachment None. Replace pipeline.depth_write(w), depth_compare(c) and depth_bias(k, s) with pipeline.depth_stencil(Some(DepthState::new(c, w).depth_bias(k, s))) (or state it in new). Replace PipelineModifier::depth(WorldDepth::ThroughWalls) with depth_compare(DepthCompare::Always) and depth(WorldDepth::Tested) with depth_compare(DepthCompare::GreaterEqual)."""

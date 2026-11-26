@@ -84,7 +84,7 @@ fn register_render_pipelines(
             Identifier::parse("example:glow").unwrap(),      // the pipeline's id
             Identifier::parse("example:core/glow").unwrap(), // assets/example/shaders/core/glow.{vsh,fsh}
             PipelineBlend::Additive,
-            WorldDepth::Tested,
+            Some(DepthState::new(DepthCompare::GreaterEqual, false)), // tested against the world, never written
         )
         .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
         .define("PULSE")
@@ -100,8 +100,13 @@ fn register_render_pipelines(
   program. Define names must be valid non-`GL_` GLSL identifiers and values must be single-line
   tokens without comments, backslashes, or `#`; invalid defines fail startup registration.
 - `PipelineBlend::Translucent` lays the result over the frame by its alpha, and `Additive` adds
-  it, scaled by its alpha. `WorldDepth::Tested` hides the quads behind nearer world surfaces, and
-  `ThroughWalls` draws them over everything. No pipeline writes depth.
+  it, scaled by its alpha.
+- The last argument of `RenderPipeline::new` is the pipeline's whole depth state (vanilla's
+  `withDepthStencilState`). `None` is a depthless pipeline. `Some(DepthState::DEFAULT)` is vanilla's
+  `DepthStencilState.DEFAULT`, which tests and writes depth, and is what opaque world geometry
+  wants: without depth writes a nearer surface does not hide a farther one.
+  `DepthState::new(DepthCompare::GreaterEqual, false)` tests against the world without writing,
+  which suits translucent and additive overlays, and `DepthCompare::Always` draws over everything.
 
 Any valid `Identifier` is accepted. Use a unique ID for every mod pipeline, regardless of its
 required or optional policy. A mod ID collision fails startup. Collisions with vanilla are checked
@@ -115,7 +120,13 @@ and `registerOptionalPipeline` are:
 
 ```rust,ignore
 event.register(
-    RenderPipeline::new(id, shader, PipelineBlend::Translucent, WorldDepth::Tested).optional(),
+    RenderPipeline::new(
+        id,
+        shader,
+        PipelineBlend::Translucent,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+    )
+    .optional(),
 );
 ```
 
@@ -202,7 +213,7 @@ event.register(
         id,
         Identifier::parse("example:core/charge").unwrap(),
         PipelineBlend::Additive,
-        WorldDepth::Tested,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
     )
     .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
     .textured(PipelineTexture::Sprite(
@@ -346,8 +357,13 @@ its `PipelineGeometryClass` on registration via `.geometry_class(...)`:
 
 ```rust,ignore
 event.register(
-    RenderPipeline::new(id, shader, PipelineBlend::Translucent, WorldDepth::Tested)
-        .geometry_class(PipelineGeometryClass::Terrain),
+    RenderPipeline::new(
+        id,
+        shader,
+        PipelineBlend::Translucent,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+    )
+    .geometry_class(PipelineGeometryClass::Terrain),
 );
 ```
 
@@ -435,15 +451,15 @@ snapshot during render callbacks.
 
 Every `RenderPipeline` carries a `PipelineState` with vanilla's core rasterization and depth
 settings, and its colour state (blend and write mask) lives only in `RenderPipeline::color_targets`.
-`RenderPipeline::new` sets `depth` and makes colour target 0 from `blend` and `ColorWrite::ALL`,
-and defaults the rest to `depth_write: false`, `cull: false` (two-sided), and
+`RenderPipeline::new` takes the whole depth state from you (`None` for a depthless pipeline,
+`Some(DepthState::DEFAULT)` for vanilla's test-and-write), makes colour target 0 from `blend` and
+`ColorWrite::ALL`, and defaults the rest to `cull: false` (two-sided) and
 `polygon: PolygonMode::Fill`. `.blend` and `.color_write` edit colour target 0. Override any
 field with builder methods:
 
 ```rust,ignore
 event.register(
-    RenderPipeline::new(id, shader, PipelineBlend::Opaque, WorldDepth::Tested)
-        .depth_write(true)
+    RenderPipeline::new(id, shader, PipelineBlend::Opaque, Some(DepthState::DEFAULT))
         .cull(true)
         .color_write(ColorWrite::COLOR)
         .polygon(PolygonMode::Fill),
@@ -451,14 +467,16 @@ event.register(
 ```
 
 - `PipelineBlend::Opaque` writes solid colour directly without alpha blending (letting a mod draw
-  solid geometry with `depth_write(true)`).
+  solid geometry with `DepthState::DEFAULT`).
 - `PolygonMode::Line` requires the device's wireframe feature (`POLYGON_MODE_LINE`); if the GPU
   lacks it, the pipeline (or modifier variant) is refused.
 - Depth is a `DepthState` (`compare`, `write`, `depth_bias_constant`, `depth_bias_slope_scale`) in
-  `PipelineState::depth_stencil`. `.depth(WorldDepth)` is the coarse form (`Tested` is
-  `DepthCompare::GreaterEqual` over Sunrise's reversed depth, `ThroughWalls` is `Always`);
-  `.depth_compare`, `.depth_bias(constant, slope_scale)` and `.depth_stencil(Option<DepthState>)`
-  set it exactly. `.depth_stencil(None)` declares a depthless pipeline.
+  `PipelineState::depth_stencil`. `DepthState::DEFAULT` is `GreaterEqual` over Sunrise's reversed
+  depth with writes on and no bias; `DepthState::new(compare, write)` builds any other state and
+  `DepthState::depth_bias(constant, slope_scale)` adds a bias. State it whole, either as the last
+  argument of `RenderPipeline::new` or with `.depth_stencil(Option<DepthState>)`; there are no
+  builders that change one field of a state the pipeline may not have. `None` is a depthless
+  pipeline, as in vanilla.
 - `PipelineBlend::Custom(BlendFunction)` takes separate colour and alpha equations (factors and
   `BlendOp`), with vanilla's presets as `BlendFunction` constants. `ConstantColor`,
   `ConstantAlpha` and their one-minus forms are refused when the pipeline is registered, because
@@ -488,7 +506,7 @@ let per_instance = VertexFormat::builder(VertexStepMode::Instance)
     .attribute("InstColor", VertexAttributeFormat::Unorm8x4)
     .build()?;
 event.register(
-    RenderPipeline::new(id, shader, PipelineBlend::Opaque, WorldDepth::ThroughWalls)
+    RenderPipeline::new(id, shader, PipelineBlend::Opaque, Some(DepthState::DEFAULT))
         .vertex_binding(0, per_vertex)
         .vertex_binding(1, per_instance),
 );
@@ -530,7 +548,7 @@ fn register_pipeline_modifiers(
 ) {
     event.register(
         PipelineModifier::new(Identifier::parse("example:xray").unwrap())
-            .depth(WorldDepth::ThroughWalls)
+            .depth_compare(DepthCompare::Always)
             .depth_write(false),
     );
 }
@@ -542,11 +560,13 @@ Resolve the modifier once in `client_setup` (or `client_resources_reloaded`) wit
 recently pushed modifier applies first, then older ones, so the outermost modifier wins on any
 field both set (`PipelineModifierStack.apply`). Modifiers apply to `lines`, `quads`, `pipeline_quads`, and `draw_model_instances` (not
 `name_tag` labels), but not all of a modifier applies everywhere. The built-in `lines`, `quads`
-and `draw_model_instances` have no pipeline of their own to vary, so only `depth` applies to them
-(it picks the through-walls or tested copy). The full `PipelineModifier` (`blend`, `cull`,
-`color_write`, `depth_write`, `polygon`, `depth`) applies to pipelines a mod registers and draws
+and `draw_model_instances` have no pipeline of their own to vary, so only `depth_compare` applies to
+them (`Always` picks the through-walls copy, any other comparison the tested one). The full
+`PipelineModifier` (`blend`, `cull`, `color_write`, `depth_compare`, `depth_write`, `depth_bias`,
+`polygon`) applies to pipelines a mod registers and draws
 with `pipeline_quads`. A field a modifier leaves unset keeps the pipeline's own value, which
-defaults to what a mod pipeline already had before `PipelineState` existed. Modified GPU pipeline
+is the depth state it stated; a depthless pipeline has none for a depth override to change.
+Modified GPU pipeline
 variants are compiled lazily and cached per `(pipeline, modifier sequence)` until the next reload;
 a variant the GPU refuses is logged once with both IDs and skipped while the rest of the frame
 draws.
@@ -558,9 +578,14 @@ with `.order_independent()` and include `<minecraft:oit.glsl>` in the fragment s
 
 ```rust,ignore
 event.register(
-    RenderPipeline::new(id, shader, PipelineBlend::Translucent, WorldDepth::Tested)
-        .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
-        .order_independent(),
+    RenderPipeline::new(
+        id,
+        shader,
+        PipelineBlend::Translucent,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+    )
+    .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
+    .order_independent(),
 );
 ```
 

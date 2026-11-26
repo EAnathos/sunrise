@@ -4451,7 +4451,10 @@ mod tests {
                     Identifier::parse("gpu_probe:sampled").unwrap(),
                     Identifier::parse("gpu_probe:core/sampled").unwrap(),
                     mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::ThroughWalls,
+                    Some(mod_api::DepthState::new(
+                        mod_api::DepthCompare::Always,
+                        false,
+                    )),
                 )
                 .bind_group_layout(
                     mod_api::BindGroupLayout::builder()

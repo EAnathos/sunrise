@@ -6046,9 +6046,9 @@ mod server_side_tests {
 mod startup_registration_tests {
     use super::*;
     use mod_api::{
-        CubeListBuilder, Hooks, Identifier, LayerDefinition, MeshDefinition, ModEntry, PartPose,
-        PipelineBlend, RegisterLayerDefinitionsEvent, RegisterRenderPipelinesEvent, RenderPipeline,
-        WorldDepth,
+        CubeListBuilder, DepthCompare, DepthState, Hooks, Identifier, LayerDefinition,
+        MeshDefinition, ModEntry, PartPose, PipelineBlend, RegisterLayerDefinitionsEvent,
+        RegisterRenderPipelinesEvent, RenderPipeline,
     };
     use sunrise_client::mobs::model_layers::{self, RegistrationError as LayerError};
     use sunrise_client_render::mod_pipelines::{self, RegistrationError as PipelineError};
@@ -6214,7 +6214,7 @@ mod startup_registration_tests {
                         parsed.clone(),
                         parsed,
                         PipelineBlend::Translucent,
-                        WorldDepth::Tested,
+                        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
                     );
                     if optional {
                         p = p.optional();

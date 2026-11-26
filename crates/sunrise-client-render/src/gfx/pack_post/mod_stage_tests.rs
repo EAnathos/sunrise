@@ -345,7 +345,7 @@ fn post_pack_world_depth_export_depth_tests_against_pack_terrain() {
 fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines() {
     use crate::gfx::mod_pipelines::{Batch as PipelineBatch, PipelineRun, PipelineVertex};
     use crate::mod_pipelines::Pipelines;
-    use mod_api::{Identifier, PipelineBlend, RenderPipeline, WorldDepth};
+    use mod_api::{DepthCompare, DepthState, Identifier, PipelineBlend, RenderPipeline};
 
     let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else {
@@ -463,12 +463,14 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
 
     let id = Identifier::parse("test:pack_custom").unwrap();
     let shader = Identifier::parse("test:core/pack_custom").unwrap();
-    let registered =
-        [
-            RenderPipeline::new(id, shader, PipelineBlend::Translucent, WorldDepth::Tested)
-                .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
-                .optional(),
-        ];
+    let registered = [RenderPipeline::new(
+        id,
+        shader,
+        PipelineBlend::Translucent,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+    )
+    .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
+    .optional()];
     let fsh = "#version 330\n#include <minecraft:dynamictransforms.glsl>\n\
                in vec2 texCoord0;\nin vec4 vertexColor;\nout vec4 fragColor;\n\
                void main() { fragColor = vertexColor * ColorModulator; }\n";
@@ -664,7 +666,7 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
 fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     use crate::gfx::mod_pipelines::{Batch as PipelineBatch, PipelineRun, PipelineVertex};
     use crate::mod_pipelines::Pipelines;
-    use mod_api::{Identifier, PipelineBlend, RenderPipeline, WorldDepth};
+    use mod_api::{DepthCompare, DepthState, Identifier, PipelineBlend, RenderPipeline};
 
     let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else {
@@ -791,11 +793,14 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     // composite to (155, 255, 255); drawn twice would give (200, 0, 0) -> (55, 255, 255).
     let id = Identifier::parse("test:after_opaque_mod").unwrap();
     let shader = Identifier::parse("test:core/after_opaque_mod").unwrap();
-    let registered = [
-        RenderPipeline::new(id, shader, PipelineBlend::Additive, WorldDepth::Tested)
-            .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
-            .optional(),
-    ];
+    let registered = [RenderPipeline::new(
+        id,
+        shader,
+        PipelineBlend::Additive,
+        Some(DepthState::new(DepthCompare::GreaterEqual, false)),
+    )
+    .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
+    .optional()];
     let fsh = "#version 330\nin vec4 vertexColor;\nout vec4 fragColor;\n\
                void main() { fragColor = vertexColor; }\n";
     let set = Pipelines::build(&registered, 1, |file| match file {

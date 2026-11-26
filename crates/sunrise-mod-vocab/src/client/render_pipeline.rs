@@ -1,5 +1,5 @@
 //! Render pipelines a client mod registers as plain data, and the quads it draws with them.
-use crate::{Identifier, StorageBufferSlice, WorldDepth};
+use crate::{Identifier, StorageBufferSlice};
 
 /// A pipeline registered by `Hooks::register_render_pipelines`: a GLSL core shader program
 /// (`assets/<ns>/shaders/core/<path>.vsh` and `.fsh`, optionally reusing another program's
@@ -87,11 +87,17 @@ impl RenderPipeline {
     /// Describe a required pipeline that draws position, texture coordinate and colour geometry
     /// ([`VertexFormat::position_tex_color`], what [`PipelineQuad`] gives) with the GLSL core
     /// program `shader` (`ns:core/path` -> `assets/<ns>/shaders/core/<path>.vsh` and `.fsh`).
+    ///
+    /// The caller states the full depth state (vanilla's `withDepthStencilState`): `None` is a
+    /// depthless pipeline (`RenderPipeline.wantsDepthTexture() == false`), and
+    /// `Some(DepthState::DEFAULT)` is vanilla's `DepthStencilState.DEFAULT`, which tests and
+    /// writes depth. Opaque world geometry wants `DepthState::DEFAULT`: without depth writes
+    /// nearer surfaces do not hide farther ones.
     pub fn new(
         id: Identifier,
         shader: Identifier,
         blend: PipelineBlend,
-        depth: WorldDepth,
+        depth: Option<DepthState>,
     ) -> Self {
         Self {
             owner: String::new(),
@@ -274,55 +280,13 @@ impl RenderPipeline {
         self
     }
 
-    /// Set depth testing behaviour from a coarse [`WorldDepth`] (`Tested` ->
-    /// [`DepthCompare::GreaterEqual`], `ThroughWalls` -> [`DepthCompare::Always`]).
-    pub fn depth(mut self, depth: WorldDepth) -> Self {
-        let compare = DepthCompare::from_world_depth(depth);
-        match &mut self.state.depth_stencil {
-            Some(ds) => ds.compare = compare,
-            None => self.state.depth_stencil = Some(DepthState::new(compare, false)),
-        }
-        self
-    }
-
-    /// Set the depth comparison function (`DepthStencilState.depthTest`).
-    pub fn depth_compare(mut self, compare: DepthCompare) -> Self {
-        match &mut self.state.depth_stencil {
-            Some(ds) => ds.compare = compare,
-            None => self.state.depth_stencil = Some(DepthState::new(compare, false)),
-        }
-        self
-    }
-
-    /// Set whether fragments write to the depth buffer (`DepthStencilState.writeDepth`).
-    /// Default: `false`.
-    pub fn depth_write(mut self, write: bool) -> Self {
-        match &mut self.state.depth_stencil {
-            Some(ds) => ds.write = write,
-            None => {
-                self.state.depth_stencil = Some(DepthState::new(DepthCompare::GreaterEqual, write))
-            }
-        }
-        self
-    }
-
-    /// Set depth bias (`DepthStencilState.depthBiasConstant` and `depthBiasScaleFactor`).
-    /// Positive values lift fragments toward the near plane in Sunrise's reversed-Z world pass
-    /// (and are negated automatically on standard-Z shader-pack targets). Non-finite
-    /// `slope_scale` is refused at registration.
-    pub fn depth_bias(mut self, constant: i32, slope_scale: f32) -> Self {
-        let ds = self
-            .state
-            .depth_stencil
-            .get_or_insert_with(|| DepthState::new(DepthCompare::GreaterEqual, false));
-        ds.depth_bias_constant = constant;
-        ds.depth_bias_slope_scale = slope_scale;
-        self
-    }
-
-    /// Replace the full depth-stencil state (`withDepthStencilState`). Passing `None` declares a
-    /// depthless pipeline (`RenderPipeline.wantsDepthTexture() == false`) for offscreen, post, or
-    /// GUI passes with no depth attachment.
+    /// Replace the full depth state (`withDepthStencilState`), the only way to change it after
+    /// [`Self::new`]: a state is always stated whole, never built up from an invented one.
+    /// `None` declares a depthless pipeline (`RenderPipeline.wantsDepthTexture() == false`) for
+    /// offscreen, post, or GUI passes with no depth attachment; `Some(DepthState::DEFAULT)` is
+    /// vanilla's test-and-write, and [`DepthState::depth_bias`] lifts fragments toward the near
+    /// plane in Sunrise's reversed-Z world pass (negated automatically on standard-Z shader-pack
+    /// targets). A non-finite slope scale is refused at registration.
     pub fn depth_stencil(mut self, depth_stencil: Option<DepthState>) -> Self {
         self.state.depth_stencil = depth_stencil;
         self
@@ -3440,14 +3404,6 @@ pub enum DepthCompare {
 }
 
 impl DepthCompare {
-    /// Map a coarse [`WorldDepth`] to Sunrise's reversed-Z [`DepthCompare`].
-    pub const fn from_world_depth(depth: WorldDepth) -> Self {
-        match depth {
-            WorldDepth::ThroughWalls => Self::Always,
-            WorldDepth::Tested => Self::GreaterEqual,
-        }
-    }
-
     /// Flip `Less*` ↔ `Greater*` when targeting a standard-Z (`0.0` near, `1.0` far) render
     /// target such as a translated shader pack's `depthtex0`.
     pub const fn flip_for_standard_z(self) -> Self {
@@ -3491,6 +3447,8 @@ pub struct DepthState {
 
 impl DepthState {
     /// Vanilla's `DepthStencilState.DEFAULT`: `GreaterEqual`, depth write enabled, zero bias.
+    /// Opaque world geometry wants it: it tests against the world and writes its own depth, so
+    /// nearer surfaces hide farther ones.
     pub const DEFAULT: Self = Self {
         compare: DepthCompare::GreaterEqual,
         write: true,
@@ -3983,14 +3941,12 @@ pub struct PipelineState {
 }
 
 impl PipelineState {
-    /// Default state for `depth` (`depth_stencil: Some(DepthState::new(compare, false))`,
-    /// `cull: false`, `polygon: PolygonMode::Fill`, `topology: PrimitiveTopology::Quads`).
-    pub const fn new(depth: WorldDepth) -> Self {
+    /// State with the stated `depth_stencil` (`None` is vanilla's depthless pipeline,
+    /// `Some(DepthState::DEFAULT)` its test-and-write), `cull: false`,
+    /// `polygon: PolygonMode::Fill` and `topology: PrimitiveTopology::Quads`.
+    pub const fn new(depth_stencil: Option<DepthState>) -> Self {
         Self {
-            depth_stencil: Some(DepthState::new(
-                DepthCompare::from_world_depth(depth),
-                false,
-            )),
+            depth_stencil,
             cull: false,
             polygon: PolygonMode::Fill,
             topology: PrimitiveTopology::Quads,
@@ -4013,8 +3969,8 @@ pub struct PipelineModifier {
     pub id: Identifier,
     /// Override colour target 0's blend. Ignored for OIT variants where OIT supplies blending.
     pub blend: Option<PipelineBlend>,
-    /// Override [`DepthState::compare`] on depth-attached pipelines (and `WorldDepth` on plain
-    /// world primitives).
+    /// Override [`DepthState::compare`] on depth-attached pipelines. On the built-in world lines
+    /// and quads, `Always` draws through walls and any other comparison draws depth-tested.
     pub depth_compare: Option<DepthCompare>,
     /// Override [`DepthState::write`] on depth-attached pipelines. Ignored for OIT variants
     /// where depth is read-only.
@@ -4081,13 +4037,6 @@ impl PipelineModifier {
     /// Override colour target 0's blend.
     pub fn blend(mut self, blend: PipelineBlend) -> Self {
         self.blend = Some(blend);
-        self
-    }
-
-    /// Override depth testing from a coarse [`WorldDepth`] (`Tested` ->
-    /// [`DepthCompare::GreaterEqual`], `ThroughWalls` -> [`DepthCompare::Always`]).
-    pub fn depth(mut self, depth: WorldDepth) -> Self {
-        self.depth_compare = Some(DepthCompare::from_world_depth(depth));
         self
     }
 
@@ -4442,7 +4391,7 @@ mod tests {
             id.clone(),
             id,
             PipelineBlend::Translucent,
-            WorldDepth::Tested,
+            Some(DepthState::new(DepthCompare::GreaterEqual, false)),
         )
     }
     fn ids(pipelines: &[RenderPipeline]) -> Vec<String> {
@@ -4782,9 +4731,9 @@ mod tests {
     fn pipeline_state_builders_and_modifier_overrides_apply_cleanly() {
         let p = pipeline("example:solid")
             .blend(PipelineBlend::Opaque)
-            .depth(WorldDepth::Tested)
-            .depth_write(true)
-            .depth_bias(10, 1.5)
+            .depth_stencil(Some(
+                DepthState::new(DepthCompare::GreaterEqual, true).depth_bias(10, 1.5),
+            ))
             .cull(true)
             .color_write(ColorWrite::COLOR)
             .polygon(PolygonMode::Line)
@@ -4869,6 +4818,47 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_states_its_whole_depth_state_and_none_is_depthless() {
+        let id = Identifier::parse("example:depth").unwrap();
+        let new = |depth| RenderPipeline::new(id.clone(), id.clone(), PipelineBlend::Opaque, depth);
+
+        // `None` is vanilla's depthless pipeline, nothing invented.
+        assert_eq!(new(None).state.depth_stencil, None);
+        assert_eq!(PipelineState::new(None).depth_stencil, None);
+
+        // `Some(DepthState::DEFAULT)` is vanilla's test-and-write.
+        let tested = new(Some(DepthState::DEFAULT)).state.depth_stencil.unwrap();
+        assert_eq!(tested.compare, DepthCompare::GreaterEqual);
+        assert!(tested.write);
+        assert_eq!(
+            PipelineState::new(Some(DepthState::DEFAULT)).depth_stencil,
+            Some(DepthState::DEFAULT)
+        );
+
+        // The stated state is kept whole, bias included, and the rest of the builder leaves it be.
+        let stated = DepthState::new(DepthCompare::Less, false).depth_bias(3, 0.5);
+        assert_eq!(
+            new(Some(stated)).cull(true).state.depth_stencil,
+            Some(stated)
+        );
+
+        // A depthless pipeline stays depthless until it is given a whole state.
+        let depthless = new(None).cull(true).polygon(PolygonMode::Fill);
+        assert_eq!(depthless.state.depth_stencil, None);
+        assert_eq!(
+            depthless.depth_stencil(Some(stated)).state.depth_stencil,
+            Some(stated)
+        );
+
+        // A modifier's depth overrides do not give it a state either.
+        let modifier = PipelineModifier::new(Identifier::parse("example:m").unwrap())
+            .depth_compare(DepthCompare::Always)
+            .depth_write(true)
+            .depth_bias(1, 1.0);
+        assert_eq!(modifier.apply(new(None).state).depth_stencil, None);
+    }
+
+    #[test]
     fn constant_blend_factors_are_refused_by_name_in_state_target_and_modifier() {
         let constant =
             BlendFunction::symmetric(BlendFactor::OneMinusConstantAlpha, BlendFactor::One);
@@ -4919,7 +4909,7 @@ mod tests {
         // Non-finite depth bias slope scale refused.
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let err = pipeline("example:bad_bias")
-                .depth_bias(0, bad)
+                .depth_stencil(Some(DepthState::DEFAULT.depth_bias(0, bad)))
                 .validate_state()
                 .unwrap_err()
                 .to_string();
@@ -5096,7 +5086,7 @@ mod tests {
         // Fixed state and modifiers.
         assert_eq!(
             pipeline("example:s")
-                .depth_bias(0, f32::INFINITY)
+                .depth_stencil(Some(DepthState::DEFAULT.depth_bias(0, f32::INFINITY)))
                 .validate_state()
                 .unwrap_err()
                 .to_string(),

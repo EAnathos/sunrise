@@ -27,8 +27,9 @@ pub trait Hooks {
 `Hooks::register_render_pipelines` is the client registration-phase counterpart of NeoForge's
 `RegisterRenderPipelinesEvent` (and of 1.21.1's `RegisterShadersEvent`, which it replaced). A
 pipeline is plain data: its id, a GLSL core shader program (`.vsh` + `.fsh`) in the mod's assets
-or another namespace, optional preprocessor defines, optional sprite texture, blend mode and depth
-mode. Pass it to `event.register(pipeline)`; registration takes no GPU object or shader handle.
+or another namespace, optional preprocessor defines, optional sprite texture, blend mode and its
+whole depth state (`None` for no depth, `Some(DepthState::DEFAULT)` for vanilla's test-and-write,
+which opaque world geometry wants). Pass it to `event.register(pipeline)`; registration takes no GPU object or shader handle.
 
 ```rust,ignore
 fn register_render_pipelines(
@@ -41,7 +42,7 @@ fn register_render_pipelines(
             Identifier::parse("example:glow").unwrap(),
             Identifier::parse("example:core/glow").unwrap(),
             PipelineBlend::Additive,
-            WorldDepth::Tested,
+            Some(DepthState::new(DepthCompare::GreaterEqual, false)),
         )
         .vertex_shader(Identifier::parse("minecraft:core/position_tex_color").unwrap())
         .define("PULSE"),
