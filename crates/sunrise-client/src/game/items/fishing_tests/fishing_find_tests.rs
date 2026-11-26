@@ -108,3 +108,71 @@ fn a_bobber_is_a_candidate_of_its_casters_level_only() {
         },
     );
 }
+
+/// The level's box query finds a guest's bobber by its residency alone: in its own level, from
+/// the host's turn and from the guest's own (where it is the player in place's), but not through
+/// another level's query, and not while another guest's turn has the caster's body on loan.
+#[test]
+#[ignore = "daily"]
+fn a_guests_bobber_is_in_its_levels_box_query_only() {
+    in_own_process(
+        "game::fishing::fishing_find_tests::a_guests_bobber_is_in_its_levels_box_query_only",
+        || {
+            mod_platform::testing::with_mods(Default::default(), || {
+                with_guests(|game| {
+                    assert_eq!(game.dim, Dim::Overworld);
+                    game.world
+                        .chunks
+                        .insert((0, 0), Arc::new(sunrise_client::chunk::Chunk::empty(0, 0)));
+                    let (id, at) = game
+                        .as_guest(12, |game| {
+                            let rod = ItemStack::new("minecraft:fishing_rod", 1);
+                            game.inventory[game.selected] = Some(rod.clone());
+                            assert!(game.use_fishing_rod(&rod));
+                            game.tick_fishing();
+                            let hook = game.hook.as_ref().expect("the bobber stays out");
+                            (hook.id(), hook.position)
+                        })
+                        .expect("the guest casts in the Overworld");
+                    let around = (
+                        [at.x - 1.0, at.y - 1.0, at.z - 1.0],
+                        [at.x + 1.0, at.y + 1.0, at.z + 1.0],
+                    );
+                    let hook_ids = |game: &Game<'_>, dimension: &str| -> Vec<u32> {
+                        let level = game.level(dimension).unwrap();
+                        collect_game_entities_in(game, level, around.0, around.1)
+                            .unwrap()
+                            .into_iter()
+                            .filter_map(|entity| game.fishing_hook(entity))
+                            .map(|hook| hook.entity().id())
+                            .collect()
+                    };
+
+                    assert_eq!(hook_ids(game, Dim::Overworld.id()), [id], "host's turn");
+                    game.as_guest(12, |game| {
+                        assert_eq!(
+                            hook_ids(game, Dim::Overworld.id()),
+                            [id],
+                            "its caster's turn"
+                        );
+                        game.as_guest(13, |game| {
+                            assert!(
+                                hook_ids(game, Dim::Overworld.id()).is_empty(),
+                                "on loan to the other guest's turn"
+                            );
+                        })
+                        .expect("another guest's turn nests");
+                    })
+                    .expect("the caster takes another guest turn");
+                    let nether = game
+                        .with_level_in_place(Dim::Nether, |game| hook_ids(game, Dim::Nether.id()))
+                        .expect("the Nether opens");
+                    assert!(
+                        nether.is_empty(),
+                        "the Overworld's bobber is not the Nether's"
+                    );
+                });
+            });
+        },
+    );
+}

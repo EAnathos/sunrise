@@ -708,9 +708,12 @@ impl Game<'_> {
                 .others
                 .get(self.others.locate(join)?)?
                 .display_marker_or_interaction_bounds(),
-            Target::Hook(id) if server => self
-                .fishing_hooks_here()
-                .find_map(|(hook, _)| (hook.id() == id).then(|| hook.bounds())),
+            // Only a hook resident in this level reaches here: `level_visit_entities_in` takes
+            // its candidates from the level's own sections and `resolve_server_entity_in`
+            // refuses a nonplayer owner resident in another level.
+            Target::Hook(id) if server => {
+                self.fishing_hook_by_id(id).map(|(hook, _)| hook.bounds())
+            }
             Target::Dragon(_) => self.dragon.as_ref().map(|d| d.body_bounds()),
             Target::Frame(_) => self
                 .item_frames
