@@ -53,9 +53,9 @@ impl AfterFallOnView<'_> {
             mod_api::BlockPos::new(c.position.x, c.position.y, c.position.z),
             fall.side,
             fall.velocity_before.components(),
-            movement,
             item,
             discard,
+            movement,
             fall.client_controlled,
             |part, level, event| {
                 let kept = *event.movement;

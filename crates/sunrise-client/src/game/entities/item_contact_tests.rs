@@ -26,7 +26,7 @@ impl BlockPart for Probe {
             stack.count(),
         ));
         if stack.count() == 1 {
-            *event.discard = true;
+            event.discard = true;
             return;
         }
         *event.item = event.item.take().unwrap().shrink(2);
@@ -52,6 +52,7 @@ fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entit
 
 fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entity_isolated() {
     use crate::game::native_entity_refs::tests::with_game;
+    crate::game::native_hooks::install_block_contact_hooks();
     let prepare = |game: &mut Game<'_>| {
         game.options.dedicated = Some(Vec::new());
         game.native_lifecycle
@@ -168,6 +169,7 @@ fn after_fall_on_fires_on_a_landing_that_does_not_bounce_and_its_edit_is_the_vel
 
 fn after_fall_on_edit_isolated() {
     use crate::game::native_entity_refs::tests::with_game;
+    crate::game::native_hooks::install_block_contact_hooks();
     let part = FallProbe::default();
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new("fall", Box::new(part.clone()))].into();
     mod_platform::testing::with_mods(mods.clone(), || {
@@ -637,7 +639,7 @@ impl BlockPart for StepProbe {
 
     fn after_fall_on(&self, _: LevelRandomSide<'_>, event: &mut AfterFallOnEvent<'_>) {
         if event.item.as_ref().is_some_and(|stack| stack.count() == 1) {
-            *event.discard = true;
+            event.discard = true;
         }
     }
 }
