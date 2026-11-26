@@ -18,6 +18,7 @@
 use super::super::Game;
 use super::super::commands::Target;
 use super::super::native_ticks::TickRound;
+use super::super::seats::Seat;
 use super::{GeneralTypeCatalog, general_type_catalog};
 use mod_api::EntityRef;
 use sunrise_client::join_seq::JoinSeq;
@@ -212,10 +213,13 @@ impl Game<'_> {
             && let Some(seat) = self.general_seat(id, false)
         {
             let mut at = 0;
-            while let Some(mob) = self.mobs.get_mut(at) {
+            while let Some(mob) = self.mobs.get(at) {
                 if !mob.removed && mob.extra.mount == Some(id) {
-                    seat.position_mob(mob);
                     let rider = mob.id;
+                    match self.rider_position_override(id, rider, 1.0) {
+                        Some(to) => Seat::place_mob(&mut self.mobs[at], to),
+                        None => seat.position_mob(&mut self.mobs[at]),
+                    }
                     self.snap_mob_passengers(rider);
                 }
                 at += 1;

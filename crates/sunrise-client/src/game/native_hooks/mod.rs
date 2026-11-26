@@ -547,6 +547,7 @@ pub(in crate::game) mod render_tooltip_texture;
 mod render_view_transform;
 pub(in crate::game) mod resolve_player_skin;
 mod respawn_position;
+mod rider_position;
 mod right_click_empty;
 mod right_click_item;
 mod runtime_environment;

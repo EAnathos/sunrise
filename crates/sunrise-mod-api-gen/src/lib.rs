@@ -401,8 +401,8 @@ const PART_DOCS: &str = "/// A block's part: code attached through [`Registrar`]
 
 /// The doc of [`EntityPart`], the entity-type part trait whose methods are catalog-owned scoped
 /// hooks (`register_goals`, `register_behaviors`, `spawn_cluster_size`, `is_shearable`,
-/// `on_sheared`, `general_entity_tick`, `can_rider_interact`).
-const ENTITY_PART_DOCS: &str = "/// An entity type's part: code attached through\n/// `Registrar::entity_part` to one entity type, a mod's own or vanilla's\n/// (`minecraft:zombie`). Its methods are the entity-scoped hooks', asked only for the entity\n/// types and hooks the part implements: `register_goals` runs at every `Mob` construction,\n/// `register_behaviors` runs wherever a brain-driven species' brain is built, `spawn_cluster_size`\n/// answers how large a spawn group may grow, `is_shearable` and `on_sheared` handle shearing,\n/// `general_entity_tick` ticks general entity rows, and `can_rider_interact` answers client\n/// rider interaction. Annotate each part trait implementation with [`sunrise_part`] to derive\n/// its subscriptions.\n";
+/// `on_sheared`, `general_entity_tick`, `can_rider_interact`, `rider_position`).
+const ENTITY_PART_DOCS: &str = "/// An entity type's part: code attached through\n/// `Registrar::entity_part` to one entity type, a mod's own or vanilla's\n/// (`minecraft:zombie`). Its methods are the entity-scoped hooks', asked only for the entity\n/// types and hooks the part implements: `register_goals` runs at every `Mob` construction,\n/// `register_behaviors` runs wherever a brain-driven species' brain is built, `spawn_cluster_size`\n/// answers how large a spawn group may grow, `is_shearable` and `on_sheared` handle shearing,\n/// `general_entity_tick` ticks general entity rows, and `can_rider_interact` answers client\n/// rider interaction, and `rider_position` places the passengers of a mod's own vehicle type. Annotate each part trait implementation with [`sunrise_part`] to derive\n/// its subscriptions.\n";
 
 /// The crate whose generated sources are being built.
 #[derive(Clone, Copy)]

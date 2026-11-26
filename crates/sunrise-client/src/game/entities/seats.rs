@@ -46,7 +46,12 @@ impl Seat {
 
     pub(super) fn position_mob(&self, mob: &mut sunrise_client::mobs::Mob) {
         let offset = sunrise_client::mobs::riders::vehicle_attachment(mob, self.width);
-        sunrise_client::mobs::living::teleports::snap_to(mob, self.passenger_position(offset));
+        Self::place_mob(mob, self.passenger_position(offset));
+    }
+
+    /// Seat `mob` with its position at `at`, as `position_mob` does at the default point.
+    pub(super) fn place_mob(mob: &mut sunrise_client::mobs::Mob, at: Vec3) {
+        sunrise_client::mobs::living::teleports::snap_to(mob, at);
         mob.velocity = Vec3::ZERO;
         mob.fall_distance = 0.0;
         mob.ground.on_ground = false;
@@ -196,7 +201,11 @@ impl Game<'_> {
             self.get_off_seat();
             return None;
         }
-        let at = seat.player_seat();
+        let at = self
+            .player
+            .as_ref()
+            .and_then(|p| self.rider_position_override(vehicle, p.entity_id as u32, 1.0))
+            .unwrap_or_else(|| seat.player_seat());
         if let Some(p) = self.player.as_mut() {
             self.previous_position = p.position;
             p.position = at;
@@ -204,6 +213,50 @@ impl Game<'_> {
             p.fall_distance = 0.0;
         }
         Some(at)
+    }
+
+    /// `Entity.positionRider` as the entity part of a mod's general vehicle type answers it
+    /// (`rider_position`): where `passenger` goes, or none to keep the default placement. Only a
+    /// general row is asked, and only when a part of its type subscribes. A component that is not
+    /// finite is refused, and the default placement stands for the call.
+    pub(super) fn rider_position_override(
+        &self,
+        vehicle: u32,
+        passenger: u32,
+        partial_tick: f32,
+    ) -> Option<Vec3> {
+        if !mod_api::__private::has_scoped_hook(mod_api::HookId::RiderPosition) {
+            return None;
+        }
+        let slot = match &self.remote {
+            Some(remote) => remote.general.rows.get(&(vehicle as i32))?.type_slot,
+            None => self.general_row(vehicle)?.type_slot,
+        };
+        let kind = super::general::general_type_catalog().key(slot);
+        if !mod_api::__private::entity_part_hooked(
+            mod_api::HookId::RiderPosition,
+            "rider_position",
+            kind,
+        ) {
+            return None;
+        }
+        let epoch = self.native_lifecycle.epoch()?;
+        let mut position = None;
+        self.native_rider_position(
+            mod_api::__private::RiderPositionCall {
+                vehicle: mod_api::EntityRef::new(epoch, vehicle),
+                passenger: mod_api::EntityRef::new(epoch, passenger),
+                partial_tick,
+                position: &mut position,
+            },
+            kind,
+        );
+        let [x, y, z] = position?;
+        if ![x, y, z].iter().all(|c| c.is_finite()) {
+            log::warn!("rider_position on {kind} answered a position that is not finite");
+            return None;
+        }
+        Some(Vec3::new(x, y, z))
     }
 
     /// `Entity.positionRider` for the mobs riding such a vehicle: its passenger attachment less the
@@ -215,7 +268,10 @@ impl Game<'_> {
                 continue;
             };
             for &j in js {
-                seat.position_mob(&mut self.mobs[j]);
+                match self.rider_position_override(vehicle, self.mobs[j].id, 1.0) {
+                    Some(at) => Seat::place_mob(&mut self.mobs[j], at),
+                    None => seat.position_mob(&mut self.mobs[j]),
+                }
             }
         }
     }
