@@ -930,6 +930,37 @@ fn random_entity_variants_pack_under_their_scan_names() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// `minecraft:` is the default namespace for a packed sprite as for a registered one: the
+/// prefixed and the bare spelling of a name find one rect, and a sprite packed under the
+/// prefix is found by its own spelling.
+#[test]
+fn a_texture_name_with_the_default_namespace_finds_the_packed_sprite() {
+    let root = std::env::temp_dir().join(format!("sunrise-atlas-namespace-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let random = root.join("assets/minecraft/optifine/random/entity/pig");
+    fs::create_dir_all(&random).unwrap();
+    write_strip(&random.join("pig2.png"), 64, 64, &[[0, 200, 0, 255]], None);
+    let beside = root.join("assets/minecraft/textures/entity/cat");
+    fs::create_dir_all(&beside).unwrap();
+    write_strip(&beside.join("cat.png"), 64, 32, &[[1, 1, 1, 255]], None);
+    let atlas = HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
+        root.to_path_buf(),
+    ))
+    .unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let cat = atlas
+        .sprites
+        .get("entity/cat/cat")
+        .expect("the packed file");
+    assert_eq!(atlas.texture_rect("entity/cat/cat"), Some(cat));
+    assert_eq!(atlas.texture_rect("minecraft:entity/cat/cat"), Some(cat));
+    assert_eq!(atlas.texture_atlas_page("minecraft:entity/cat/cat"), None);
+    let pig_name = "minecraft:optifine/random/entity/pig/pig2";
+    let pig = atlas.sprites.get(pig_name).expect("the variant");
+    assert_eq!(atlas.texture_rect(pig_name), Some(pig));
+    assert_ne!(atlas.texture_rect(pig_name), Some(cat));
+}
+
 /// A random variant's emissive overlay packs beside the variant, under its name.
 #[test]
 fn variant_overlays_pack_under_their_names() {

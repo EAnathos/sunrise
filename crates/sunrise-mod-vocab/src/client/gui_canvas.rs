@@ -213,8 +213,9 @@ pub trait GuiCanvas {
     fn atlas_sprite(&mut self, name: &str, dst: [f32; 4], argb: u32) -> Result<(), GuiDrawError>;
 
     /// Draw a region of a texture packed into the GUI atlas at `[x, y, w, h]`, named by its exact
-    /// packed sprite name or by a registered atlas's sprite name (`minecraft:` may be dropped
-    /// from the latter). Accepts every [`Blend`]. Any other name, including a path under
+    /// packed sprite name or by a registered atlas's sprite name; `minecraft:` is the default
+    /// namespace, so `minecraft:block/stone` and `block/stone` name one texture. Accepts every
+    /// [`Blend`]. Any other name, including a path under
     /// `textures/` that is not packed, a live dynamic texture and a resource id, is refused with
     /// [`GuiDrawError::UnknownTexture`]: draw those with [`Self::texture`]. A non-finite `uv` is
     /// refused with [`GuiDrawError::NotFinite`] and a zero `tex` side with
