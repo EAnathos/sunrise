@@ -218,7 +218,7 @@ def main():
     log_path = build / 'turn-witness-test.log'
     with log_path.open('w', encoding='utf-8') as log:
         result = subprocess.run(
-            ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+            [*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
              '--', '--ignored', '--exact', TURN_WITNESS_TEST],
             cwd=lab.ROOT, timeout=3600, stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, 'SUNRISE_SHULKER_BULLET_TURN_WITNESS': str(args.witness.resolve())},

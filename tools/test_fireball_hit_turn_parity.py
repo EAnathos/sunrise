@@ -99,7 +99,7 @@ def main():
         return 0
 
     env = {**os.environ, WITNESS_ENV: str(witness_path)}
-    log = run(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+    log = run([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
                '--', '--ignored', '--exact', TEST], 'rust-test', env=env)
     if '1 passed; 0 failed' not in log.read_text(encoding='utf-8'):
         sys.exit(f'expected 1 passed; 0 failed for {TEST} in {log}')

@@ -37,6 +37,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 VOCAB = "crates/sunrise-mod-vocab/src"
 PARTS = f"{VOCAB}/parts"
 EXPORTS = f"{VOCAB}/exports"
@@ -359,7 +361,7 @@ def split(root, dry_run):
 
 def out_dir(tree, target_dir):
     """Builds `cargo check -p sunrise-mod-vocab` in `tree`; the OUT_DIR cargo reports for its build script."""
-    command = ["cargo", "check", "-q", "-p", "sunrise-mod-vocab", "--message-format=json"]
+    command = [*lab.CARGO, "check", "-q", "-p", "sunrise-mod-vocab", "--message-format=json"]
     if target_dir:
         command += ["--target-dir", str(target_dir)]
     p = subprocess.run(command, cwd=tree, capture_output=True, text=True)

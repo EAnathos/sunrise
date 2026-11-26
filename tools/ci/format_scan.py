@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 # Every `.rs` file under these folders, checked one file at a time (no child modules followed).
 TREES = ("crates/sunrise-mod-api/src", "crates/sunrise-mod-vocab/src", "crates/sunrise-client/src/game")
 # Files no `mod` line reaches.
@@ -31,7 +33,7 @@ CHUNK = 200 if os.name == "nt" else 500
 def commands(root: Path) -> list[list[str]]:
     files = sorted(path.relative_to(root).as_posix() for tree in TREES for path in (root / tree).rglob("*.rs"))
     files += sorted(path.relative_to(root).as_posix() for pattern in DISCOVERED for path in root.glob(pattern))
-    return [["cargo", "fmt", "--all", "--", "--check"]] + [
+    return [[*lab.CARGO, "fmt", "--all", "--", "--check"]] + [
         RUSTFMT + files[start:start + CHUNK] for start in range(0, len(files), CHUNK)]
 
 

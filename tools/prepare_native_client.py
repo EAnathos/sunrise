@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 
 
 def main():
@@ -20,7 +22,7 @@ def main():
     if beside.is_file():
         command = [str(beside), *arguments]
     else:
-        command = ['cargo', 'run', '--quiet', '--release', '-p', 'sunrise-prepare', '--', *arguments]
+        command = [*lab.CARGO, 'run', '--quiet', '--release', '-p', 'sunrise-prepare', '--', *arguments]
     return subprocess.call(command, cwd=ROOT)
 
 

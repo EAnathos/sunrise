@@ -38,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anvil_dump  # noqa: E402
 import parity_shard  # noqa: E402
+import lab  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 from datafix_paths import writable_root
@@ -96,9 +97,9 @@ def java_classpath():
 
 
 def build_rust():
-    subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'sunrise-world', '--example', 'world_probe'],
+    subprocess.run([*lab.CARGO, 'build', '--locked', '--release', '-p', 'sunrise-world', '--example', 'world_probe'],
                    cwd=ROOT, check=True)
-    meta = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'],
+    meta = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps', '--format-version', '1'],
                                               cwd=ROOT))
     return Path(meta['target_directory']) / 'release' / 'examples' / 'world_probe'
 

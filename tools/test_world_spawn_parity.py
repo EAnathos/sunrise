@@ -78,7 +78,7 @@ def seeds(count):
 
 
 def target_dir(profile='release'):
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'],
                                                   cwd=lab.ROOT, text=True))
     return Path(metadata['target_directory']) / profile
 
@@ -153,7 +153,7 @@ def main():
     oh.run_logged(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-nowarn', '-cp', dependencies,
                    '-d', classes, lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaWorldSpawnOracle.java'],
                   build, 'compile-java')
-    oh.run_logged(['cargo', 'build', '--release', '-p', 'sunrise-world', '--example', 'world_probe'], build, 'compile-probe')
+    oh.run_logged([*lab.CARGO, 'build', '--release', '-p', 'sunrise-world', '--example', 'world_probe'], build, 'compile-probe')
     all_seeds = parity_shard.shard(args.seed or seeds(args.random))
     started = time.time()
 
@@ -166,7 +166,7 @@ def main():
     if args.origins_only:
         sys.exit(1 if origin_diffs else 0)
 
-    oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'], build,
+    oh.run_logged([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'], build,
                   'compile-rust', timeout=3600)
     binary = target_dir('fast') / ('sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
     # One worker thread: the chunks decorated in a fixed order (see above).

@@ -31,7 +31,7 @@ def main():
         raise AssertionError("the real engine's answers differ from tools/light_storage_witness.txt")
     test = "light_storage_tests::light_reads_follow_vanilla_storage"
     oracle_harness.run_logged([
-        "cargo", "test", "--locked", "-p", "sunrise-client-render", "--lib",
+        *lab.CARGO, "test", "--locked", "-p", "sunrise-client-render", "--lib",
         test, "--", "--exact",
     ], build, "rust", env=lab.game_env())
     if f"test {test} ... ok" not in (build / "rust.log").read_text():

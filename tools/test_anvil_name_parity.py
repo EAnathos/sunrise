@@ -56,7 +56,7 @@ def main():
                     'dev.sunriselab.parity.VanillaAnvilNameOracle', str(inputs), str(build / 'vanilla.txt')],
                    check=True)
     with (build / 'rust.txt').open('w') as out:
-        subprocess.run(['cargo', 'run', '--quiet', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
+        subprocess.run([*lab.CARGO, 'run', '--quiet', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
                         'anvil_name_fixture', str(inputs)], cwd=lab.ROOT, stdout=out, check=True)
     matched = base.compare(build / 'vanilla.txt', build / 'rust.txt')
     print(f'Anvil name parity passed: {matched} names and units give vanilla\'s filter and blank results')

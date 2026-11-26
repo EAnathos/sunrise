@@ -22,7 +22,7 @@ def main():
     oracle_harness.java_run(build, classes, dependencies, "VanillaBedPoiOracle", [expected], "vanilla")
     env = dict(lab.game_env(), SUNRISE_BED_POI_ORACLE=str(expected))
     oracle_harness.run_logged([
-        "cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib",
+        *lab.CARGO, "test", "--locked", "-p", "sunrise-client-lib", "--lib",
         "mobs::villager_brain::poi_classification_tests::vanilla_bed_poi_states", "--", "--include-ignored", "--nocapture",
     ], build, "rust", env=env)
     print(f"{len(expected.read_text().splitlines())} vanilla block states match; runtime and saved bed POI classifiers agree")

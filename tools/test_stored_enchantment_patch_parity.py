@@ -74,7 +74,7 @@ def main():
         run(['java', '-Xmx512M', '-Djava.awt.headless=true', '-Duser.home=' + tmp, '-cp',
              str(classes) + os.pathsep + cp, 'dev.sunriselab.parity.VanillaStoredEnchantmentPatchOracle',
              inputs, expected], 'java', cwd=scratch, env=env)
-        compiled = run(['cargo', 'build', '--locked', '-p', 'sunrise-items', '--example',
+        compiled = run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-items', '--example',
                         'stored_enchantment_patch_probe', '--message-format=json'], 'compile', cwd=lab.ROOT, env=env)
         binaries = []
         for line in compiled.read_text(encoding='utf-8').splitlines():

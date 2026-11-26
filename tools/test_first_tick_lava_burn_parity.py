@@ -52,7 +52,7 @@ def main():
     log_path = build / 'first-tick-lava-burn-test.log'
     with log_path.open('w', encoding='utf-8') as log:
         result = subprocess.run(
-            ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+            [*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
              '--', '--ignored', '--exact', TEST],
             cwd=lab.ROOT, timeout=3600, stdout=log, stderr=subprocess.STDOUT, env=env,
         )

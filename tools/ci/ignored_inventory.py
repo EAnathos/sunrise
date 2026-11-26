@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import lab
 from tools.ci import ignored_shards
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,7 +107,7 @@ def tests(root=ROOT):
     """Canonical full identities and original ignore reasons, in one batched source-only invocation."""
     root = Path(root).resolve()
     binary = os.environ.get("SUNRISE_GAME_DISCOVERY")
-    command = [binary] if binary else ["cargo", "run", "--quiet", "--locked", "-p", "sunrise-game-discovery",
+    command = [binary] if binary else [*lab.CARGO, "run", "--quiet", "--locked", "-p", "sunrise-game-discovery",
                                       "--bin", "sunrise-game-discovery", "--"]
     inputs = "".join("\t".join(row) + "\n" for row in target_roots(root, tested=True))
     result = subprocess.run([*command, str(root)], input=inputs, capture_output=True, text=True, cwd=ROOT)

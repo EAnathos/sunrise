@@ -81,7 +81,7 @@ def main():
         print(f"Recorded vanilla writable book witness: {witness}")
         return
     oracle_harness.run_logged(
-        ["cargo", "test", "--locked", "-p", "sunrise-items", "--lib", "--", "--ignored", "--exact", ITEMS_TEST],
+        [*lab.CARGO, "test", "--locked", "-p", "sunrise-items", "--lib", "--", "--ignored", "--exact", ITEMS_TEST],
         build, "rust-items",
         env=lab.game_env(SUNRISE_WRITABLE_BOOK_WITNESS=witness.resolve()),
     )

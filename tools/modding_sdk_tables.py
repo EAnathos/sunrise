@@ -20,6 +20,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 INPUTS = ROOT / "crates/sunrise-mod-package/src/sdk/inputs.json"
 
 # What each asset kind holds (`sunrise_mod_package::sdk::Kind`), and the files beside them.
@@ -189,7 +191,7 @@ def export_surface(root):
     """This checkout's `surface.json`, exported by its own `sunrise-stage`."""
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "surface.json"
-        subprocess.run(["cargo", "run", "--quiet", "-p", "sunrise-stage", "--bin", "sunrise-stage", "--",
+        subprocess.run([*lab.CARGO, "run", "--quiet", "-p", "sunrise-stage", "--bin", "sunrise-stage", "--",
                         "surface", str(root), str(out)],
                        cwd=root, check=True, stdout=sys.stderr)
         return json.loads(out.read_text())

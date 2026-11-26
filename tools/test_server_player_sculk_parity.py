@@ -88,10 +88,10 @@ def main():
     import lab
     import lan_e2e as lan
 
-    subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
+    subprocess.run([*lab.CARGO, 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
                     '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'], cwd=lab.ROOT, check=True)
     metadata = json.loads(subprocess.check_output(
-        ['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=lab.ROOT, text=True))
+        [*lab.CARGO, 'metadata', '--format-version', '1', '--no-deps'], cwd=lab.ROOT, text=True))
     ctl = lab.ROOT / metadata['target_directory'] / 'fast' / 'sunrise-ctl'
     checks = ['sculk-walk-host', 'sculk-walk-guest']
     for role, name in zip(('host', 'guest'), checks):

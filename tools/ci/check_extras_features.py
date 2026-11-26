@@ -17,6 +17,8 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 BUILD_ROOTS = ("sunrise-game", "sunrise-mod-host")
 EXTRAS_OFF_FEATURES = "audio"
 
@@ -30,7 +32,7 @@ def in_workspace(pkg_id):
 def plan(root, *, extras_off):
     """{key: unit} of every dependency unit outside the workspace, each keyed by what it is built from: itself and,
     recursively, the units it depends on."""
-    command = ["cargo", "build", "--locked", "--offline", "--release", "-p", root, "--unit-graph", "-Z",
+    command = [*lab.CARGO, "build", "--locked", "--offline", "--release", "-p", root, "--unit-graph", "-Z",
                "unstable-options"]
     if extras_off:
         command += ["--no-default-features", "--features", EXTRAS_OFF_FEATURES]

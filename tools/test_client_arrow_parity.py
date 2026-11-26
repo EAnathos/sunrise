@@ -74,7 +74,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sunrise-client-arrow-parity-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         env.update(SUNRISE_CLIENT_ARROW_INPUT=str(inputs), SUNRISE_CLIENT_ARROW_OUTPUT=str(build / 'rust.txt'))
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+        harness.run_logged([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
                             'arrows::client_tests::client_arrow_parity_fixture',
                             '--', '--exact', '--ignored'], build, 'rust', env=env)
     matched = harness.compare(build / 'client.txt', build / 'rust.txt', len(rows))

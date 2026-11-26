@@ -118,7 +118,7 @@ def main():
     game_inputs.write_text(''.join(json.dumps(c) + '\n' for c in drawn))
     run([*java, 'cases', inputs, build / 'vanilla.jsonl'], 'vanilla')
     run([*java, 'cases', game_inputs, build / 'vanilla-game.jsonl'], 'vanilla-game')
-    run(['cargo', 'run', '--quiet', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
+    run([*lab.CARGO, 'run', '--quiet', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
          'block_entity_render_fixture', 'reach', inputs, build / 'rust.jsonl'], 'rust')
     with tempfile.TemporaryDirectory(prefix='sunrise-reach-') as tmp:
         scratch = Path(tmp)

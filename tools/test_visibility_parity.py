@@ -342,7 +342,7 @@ def main():
         return
     log = run_logged(
         [
-            'cargo', 'run', '--quiet', '--locked', '--profile', args.profile,
+            *lab.CARGO, 'run', '--quiet', '--locked', '--profile', args.profile,
             '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
             'visibility_fixture', witness.resolve(),
         ],

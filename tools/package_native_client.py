@@ -84,7 +84,7 @@ def main():
 
     if args.binary is None:
         metadata = json.loads(subprocess.run(
-            ['cargo', 'metadata', '--format-version', '1', '--no-deps'],
+            [*lab.CARGO, 'metadata', '--format-version', '1', '--no-deps'],
             cwd=ROOT, check=True, capture_output=True, text=True).stdout)
         args.binary = Path(metadata['target_directory']) / 'release/sunrise-client'
     if not args.binary.is_file():

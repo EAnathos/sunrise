@@ -23,7 +23,7 @@ def main():
     classes, dependencies, oracle = oh.compile_oracle(
         build, 'VanillaLanAuthOracle', jars, client_libraries(), lock['minecraft']['java_major'])
     oh.java_run(build, classes, dependencies, 'VanillaLanAuthOracle', [], 'vanilla')
-    oh.run_logged(['cargo', 'test', '-p', 'sunrise-client-lib', '--lib',
+    oh.run_logged([*lab.CARGO, 'test', '-p', 'sunrise-client-lib', '--lib',
                    'net::tests::lan_login_continues_after_authentication_failure', '--', '--include-ignored',
                    '--nocapture'],
                   build, 'rust', timeout=180)

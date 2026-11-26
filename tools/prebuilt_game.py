@@ -251,7 +251,7 @@ def stage(target_dir: Path, stage_tool: Path | None = None, *, sdk_dylibs: bool 
             # Build the tool from a stable copy of the unmodified commit, not the disposable rewrite tree.
             source = target_dir / "stage-in"
             sync_stage(scratch, source)
-            command = ["cargo", "run", "--locked", "--release", "-q", "-p", "sunrise-stage",
+            command = [*lab.CARGO, "run", "--locked", "--release", "-q", "-p", "sunrise-stage",
                        "--bin", "sunrise-stage", "--"]
             env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir / "tools")}
             label = "Stage release build and execution"
@@ -274,7 +274,7 @@ def stage(target_dir: Path, stage_tool: Path | None = None, *, sdk_dylibs: bool 
 
 def prepare_sdk_manifests(staged: Path) -> None:
     """Build the host and official layer as dylibs in one Cargo graph, and split out the API libraries. With prefer-dynamic, the official layer uses the host's engine state."""
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--filter-platform", rustc_host()],
+    metadata = json.loads(run([*lab.CARGO, "metadata", "--format-version", "1", "--filter-platform", rustc_host()],
                               cwd=staged))
     split = sdk_dylibs(metadata)
     # A warning, not a refusal: this reads declared dependencies of every feature, and rustc links fewer.
@@ -675,7 +675,7 @@ def _build_locked(out: Path, server: bool, target_dir: Path) -> None:
     # tick and its mean tick fell measurably; the cost is the build's final step (422 s against 270 s on Linux).
     environment["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "1"
     messages = run(
-        ["cargo", "build", "--locked", *packages, "--lib",
+        [*lab.CARGO, "build", "--locked", *packages, "--lib",
          "--target", host, "--profile", PROFILE, "--message-format", "json-render-diagnostics", *features],
         cwd=staged,
         env={**environment, "SUNRISE_GAME_BUILD_ID": head(), "RUSTFLAGS": rustflags + " -D warnings", "CARGO_TARGET_DIR": str(target_dir)},
@@ -693,7 +693,7 @@ def _build_locked(out: Path, server: bool, target_dir: Path) -> None:
     macros.mkdir()
     copied = copy_artifacts(artifacts, deps, macros, target_dir / host)
     metadata = json.loads(run([
-        "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", host,
+        *lab.CARGO, "metadata", "--locked", "--format-version", "1", "--filter-platform", host,
         *features,
     ], cwd=staged))
     eligible = facade_crates(deps, runtime_crates(metadata, GAME))
@@ -1117,7 +1117,7 @@ def pack(out: Path, dist: Path, stage_tool: Path | None = None, with_tool: bool 
     if failures:
         sys.exit("SDK archive compression failed: " + "; ".join(failures))
     command = ([str(stage_tool.resolve())] if stage_tool is not None else
-               ["cargo", "run", "--locked", "--release", "-q", "-p", "sunrise-stage", "--bin", "sunrise-stage", "--"])
+               [*lab.CARGO, "run", "--locked", "--release", "-q", "-p", "sunrise-stage", "--bin", "sunrise-stage", "--"])
     run(command + ["surface", str(ROOT), str(dist / SURFACE)], cwd=ROOT)
     for asset in sorted(dist.iterdir()):
         print(f"{asset.name}: {asset.stat().st_size} bytes")
@@ -1141,11 +1141,11 @@ def programs(identity: dict, folder: Path) -> Path:
     route = "package-server" if identity["side"] == "server" else "package"
     inputs = json.loads(INPUTS.read_text())
     for name in inputs["routes"][route]["program"]:
-        cargo, build, *rest = shlex.split(inputs["how"][name].replace("PROFILE", "--release"))
-        run([cargo, build, "--locked", *rest], cwd=ROOT)
+        _, build, *rest = shlex.split(inputs["how"][name].replace("PROFILE", "--release"))
+        run([*lab.CARGO, build, "--locked", *rest], cwd=ROOT)
     # Where the player folder's game program would be: its companions are beside it.
     game = lab.cargo_target().resolve() / PROFILE / EXECUTABLE
-    run(["cargo", "run", "--locked", "-q", "-p", "xtask", "--", route, "--no-game", str(game), str(folder)], cwd=ROOT)
+    run([*lab.CARGO, "run", "--locked", "-q", "-p", "xtask", "--", route, "--no-game", str(game), str(folder)], cwd=ROOT)
     if identity["side"] == "client" and identity["target"].startswith("x86_64-pc-windows"):
         run([sys.executable, str(ROOT / "tools/ci/fetch_dxc.py"), str(folder)], cwd=ROOT)
     return folder
@@ -1157,7 +1157,7 @@ def tool(target: str) -> Path:
         sys.exit(f"the tool for {target} is built on that computer, not on {rustc_host()}")
     # `--version` names the commit; a build that names none says `dev`.
     environment = {**os.environ, "SUNRISE_TOOL_COMMIT": os.environ.get("SUNRISE_TOOL_COMMIT") or head()}
-    run(["cargo", "build", "--locked", "--release", *(["--target", CROSS_TARGET] if CROSS_TARGET else []), "-p", TOOL, "--bin", TOOL],
+    run([*lab.CARGO, "build", "--locked", "--release", *(["--target", CROSS_TARGET] if CROSS_TARGET else []), "-p", TOOL, "--bin", TOOL],
         cwd=ROOT, env=environment)
     folder = lab.cargo_target().resolve() / (CROSS_TARGET or ".") / "release"
     if not (folder / TOOL_PROGRAM).is_file():
@@ -1238,7 +1238,7 @@ def index(dist: Path, nightly: str | None, previous: tuple[str, Path] | None = N
     commit = head()
     date = run(["git", "log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d"], cwd=ROOT,
                env={**os.environ, "TZ": "UTC"}).strip()
-    run(["cargo", "run", "--locked", "-q", "-p", "xtask", "--", "sdk-index", str(dist), commit, date,
+    run([*lab.CARGO, "run", "--locked", "-q", "-p", "xtask", "--", "sdk-index", str(dist), commit, date,
          *(["--nightly", nightly] if nightly else []),
          *(["--previous", previous[0], str(previous[1])] if previous else [])], cwd=ROOT)
 

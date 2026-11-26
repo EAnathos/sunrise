@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
 LOCK = ROOT / "research-lock.json"
 # The command every cargo run starts with.
-CARGO = ["cargo"]
+CARGO = ("cargo",)
 
 
 def pinned_version():

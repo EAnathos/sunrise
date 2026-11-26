@@ -209,7 +209,7 @@ def main():
     if args.record:
         print(f'Recorded {len(ATTRIBUTE_CASES)} attribute and {len(LOADED_HEALTH_CASES)} loaded-health cases to {witness_dir}')
         return
-    run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe'], 'compile-rust')
+    run([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe'], 'compile-rust')
     binary = lab.cargo_target() / 'fast/examples/client_probe'
     run([binary, 'mob_attribute_nbt_fixture', lab.RESOURCES, cases, build / 'rust.txt'], 'rust')
     rust = build.joinpath('rust.txt').read_text(encoding='utf-8').splitlines()
@@ -239,7 +239,7 @@ def main():
     test_log = build / 'witness-tests.log'
     with test_log.open('w', encoding='utf-8') as log:
         result = subprocess.run(
-            ['cargo', 'test', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', *witness_tests],
+            [*lab.CARGO, 'test', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', *witness_tests],
             cwd=lab.ROOT, timeout=3600, stdout=log, stderr=subprocess.STDOUT, env=test_env,
         )
     expected_summary = f'{len(witness_tests)} passed; 0 failed'

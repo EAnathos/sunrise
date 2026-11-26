@@ -368,8 +368,8 @@ def main():
             subprocess.run(list(map(str, command)), cwd=lab.ROOT, check=True, timeout=3600, stdout=log, stderr=subprocess.STDOUT)
     dependencies = os.pathsep.join(map(str, [jars['client'], *baking.client_libraries()]))
     run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-cp', dependencies, '-d', classes, oracle], 'compile-java')
-    run(['cargo', 'build', '--locked', '-p', 'sunrise-assets', '--example', 'item_model_fixture'], 'compile-rust')
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+    run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-assets', '--example', 'item_model_fixture'], 'compile-rust')
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'debug/examples' / ('item_model_fixture.exe' if os.name == 'nt' else 'item_model_fixture')
     run(['java', '-Xmx2G', '-cp', str(classes) + os.pathsep + dependencies, 'dev.sunriselab.parity.VanillaItemModelOracle',
          resources, inputs, build / 'client.jsonl', prototypes_path], 'client')

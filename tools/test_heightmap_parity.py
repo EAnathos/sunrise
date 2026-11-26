@@ -100,8 +100,8 @@ def main():
     (build/"tags.json").write_text(json.dumps(tags,separators=(",",":")),encoding="utf-8")
     fixture_paths=[inputs,build/"tags.json",build/"facts-client.json",build/"facts-server.json"]
     tested_fixtures=base.source_hashes(fixture_paths)
-    run(["cargo","build","--release","-p","sunrise-world","--example","world_probe"],"compile-rust")
-    metadata=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"],cwd=lab.ROOT,text=True))
+    run([*lab.CARGO,"build","--release","-p","sunrise-world","--example","world_probe"],"compile-rust")
+    metadata=json.loads(subprocess.check_output([*lab.CARGO,"metadata","--no-deps","--format-version","1"],cwd=lab.ROOT,text=True))
     binary=Path(metadata["target_directory"])/"release/examples"/("world_probe.exe" if os.name=="nt" else "world_probe")
     run([binary,"heightmap_fixture",build],"rust")
     references=[]

@@ -42,7 +42,7 @@ def run_logged(command, build, name, cwd=lab.ROOT, env=None):
 
 def build_client_lib_test_binary(build, env):
     compiled = run_logged(
-        ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--no-run', '--message-format=json'],
+        [*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--no-run', '--message-format=json'],
         build, 'compile-sunrise-client-lib', env=env,
     )
     binaries = []

@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tools import lab  # noqa: E402
 from tools.ci import ignored_inventory  # noqa: E402
 
 # Their build scripts write the module lists, which a source walk can't follow.
@@ -26,7 +27,7 @@ GENERATED_MODULE_LISTS = ("crates/sunrise-mod-api", "crates/sunrise-mod-vocab", 
 
 def reached(root: Path, targets) -> set[str]:
     binary = os.environ.get("SUNRISE_GAME_DISCOVERY")
-    command = [binary] if binary else ["cargo", "run", "--quiet", "--locked", "-p", "sunrise-game-discovery",
+    command = [binary] if binary else [*lab.CARGO, "run", "--quiet", "--locked", "-p", "sunrise-game-discovery",
                                       "--bin", "sunrise-game-discovery", "--"]
     inputs = "".join("\t".join(row) + "\n" for row in targets)
     result = subprocess.run([*command, str(root), "--files"], input=inputs, capture_output=True, text=True, cwd=ROOT)

@@ -65,6 +65,8 @@ else:  # run as tools/ci/nightly.py: its folder is on the path
     import nightly_set as ns
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import release_train as train
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import lab  # noqa: E402
 
 DATED = re.compile(r"^nightly-(\d{4}-\d{2}-\d{2})$")
 TITLE_DATE = re.compile(r"Nightly (\d{4}-\d{2}-\d{2})")
@@ -942,7 +944,7 @@ def parent_stage(sha: str, work: Path) -> str:
     the candidate's checkout applies, into its own target folder, with no inherited wrapper."""
     tree = work / "judge"
     unpack(sha, tree)
-    subprocess.run(["cargo", "build", "--locked", "--quiet", "--bin", "sunrise-stage",
+    subprocess.run([*lab.CARGO, "build", "--locked", "--quiet", "--bin", "sunrise-stage",
                     "--target-dir", str(work / "judge-target")], cwd=tree, env=isolated_env(), check=True)
     return str(work / "judge-target" / "debug" / "sunrise-stage")
 

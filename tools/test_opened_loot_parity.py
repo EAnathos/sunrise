@@ -55,7 +55,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sunrise-opened-loot-parity-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         env.update(SUNRISE_OPENED_LOOT_INPUT=str(inputs), SUNRISE_OPENED_LOOT_OUTPUT=str(build / 'rust.txt'))
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+        harness.run_logged([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
                             'save::loot_tests::opened_loot_parity_fixture',
                             '--', '--exact', '--ignored'], build, 'rust', env=env)
     matched = harness.compare(build / 'client.txt', build / 'rust.txt', len(rows))

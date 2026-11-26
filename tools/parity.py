@@ -68,6 +68,8 @@ except ImportError:
     import process_tree
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 LOCAL = ROOT / ".local"
 STATE_DIR = LOCAL / "parity-runner"
 STATE = STATE_DIR / "state.json"
@@ -641,7 +643,7 @@ def default_build_jobs():
 
 def target_packages():
     """{(kind, name): package} for the workspace's examples and binaries."""
-    result = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT, capture_output=True,
+    result = subprocess.run([*lab.CARGO, "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT, capture_output=True,
                             text=True)
     if result.returncode:
         return {}
@@ -658,7 +660,7 @@ def prebuild_commands(artifacts, packages=None):
         target = [f"--{kind}", name] if name else [f"--{kind}"]
         if target not in targets:
             targets.append(target)
-    return [["cargo", "build", "--locked", "--profile", profile, *selection, *(part for target in targets for part in target)]
+    return [[*lab.CARGO, "build", "--locked", "--profile", profile, *selection, *(part for target in targets for part in target)]
             for (profile, selection, _), targets in sorted(groups.items())]
 
 

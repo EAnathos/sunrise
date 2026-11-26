@@ -66,8 +66,8 @@ def run_harness(name, oracle, example, inputs_text, extra_sources=(), java_args=
     dependencies = os.pathsep.join(map(str, [jars['client'], *libraries]))
     run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-sourcepath', lab.ROOT / 'mods/sunrise/src/test/java',
          '-cp', dependencies, '-d', classes, oracle_path], 'compile-java')
-    run(['cargo', 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'], 'compile-rust')
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+    run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'], 'compile-rust')
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'debug/examples' / ('client_probe.exe' if os.name == 'nt' else 'client_probe')
     run([binary, example, *rust_args, inputs, build / 'rust.txt'], 'rust')
     env = dict(os.environ, ALSOFT_DRIVERS='null')

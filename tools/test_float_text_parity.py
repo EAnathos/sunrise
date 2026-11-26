@@ -74,10 +74,10 @@ def main():
         {'client': jars['server']}, libraries, lock['minecraft']['java_major'])
     h.java_run(build, classes, dependencies, 'VanillaFloatTextOracle', [inputs, build / 'java.txt'], 'java')
     # The release world_probe every other sunrise-world harness builds, so CI reuses it.
-    h.run_logged(['cargo', 'build', '--release', '--locked', '-p', 'sunrise-world',
+    h.run_logged([*lab.CARGO, 'build', '--release', '--locked', '-p', 'sunrise-world',
                   '--example', 'world_probe'], build, 'compile-rust')
     metadata = json.loads(subprocess.check_output(
-        ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+        [*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'release/examples' / (
         'world_probe.exe' if os.name == 'nt' else 'world_probe')
     h.run_logged([binary, 'float_text_fixture', inputs, build / 'rust.txt'], build, 'rust')

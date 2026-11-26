@@ -73,8 +73,8 @@ def main():
     classes.mkdir(exist_ok=True)
     dependencies = os.pathsep.join(map(str, [jars['client'], *libraries]))
     run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-cp', dependencies, '-d', classes, oracle], 'compile-java')
-    run(['cargo', 'build', '--locked', '--profile', 'fast', '-j', os.environ.get('CARGO_BUILD_JOBS', '3'), '-p', 'sunrise-core', '--example', 'paletted_fixture'], 'compile-rust')
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+    run([*lab.CARGO, 'build', '--locked', '--profile', 'fast', '-j', os.environ.get('CARGO_BUILD_JOBS', '3'), '-p', 'sunrise-core', '--example', 'paletted_fixture'], 'compile-rust')
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'fast/examples/paletted_fixture'
     run([binary, inputs, BUILD / 'rust.txt'], 'rust')
     run(['java', '-Xmx1G', '-cp', str(classes) + os.pathsep + dependencies, 'dev.sunriselab.parity.VanillaPalettedContainerOracle', inputs, BUILD / 'client.txt'], 'client')

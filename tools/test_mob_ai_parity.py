@@ -866,7 +866,7 @@ def main():
                                    'dev.sunriselab.parity.VanillaMobAiOracle', inputs, build / 'vanilla.txt', world],
                                   build, 'vanilla', timeout=3600)
     if not args.java_only:
-        command = ['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe']
+        command = [*lab.CARGO, 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe']
         target, env = lab.cargo_target(), None
         if args.trace:
             target = lab.LOCAL / 'mob-ai-trace-target'

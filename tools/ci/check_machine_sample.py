@@ -11,6 +11,8 @@ import time
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 PIN = "11dc07bf20c141ae2d3a775eacc0a11e6c8e3f8b"
 
 
@@ -36,7 +38,7 @@ def check(directory, revision):
     # source goes there instead, so the check builds the sample against this PR's API with no SDK release.
     subprocess.run([sys.executable, str(ROOT / "tools/sdk_api_source.py"), "build", str(sample / ".sunrise/sdk/api")],
                    cwd=ROOT, check=True)
-    subprocess.run(["cargo", "check", "--all-targets"], cwd=sample, check=True)
+    subprocess.run([*lab.CARGO, "check", "--all-targets"], cwd=sample, check=True)
 
 
 if __name__ == "__main__":

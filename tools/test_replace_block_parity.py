@@ -68,8 +68,8 @@ def main():
     fixtures=list(corpus(facts));inputs=build/"inputs.txt";inputs.write_text("".join(json.dumps(f,separators=(",",":"))+"\n" for f in fixtures),encoding="utf-8")
     fixture_paths.append(inputs)
     tested_fixtures=base.source_hashes(fixture_paths)
-    run(["cargo","build","--release","-p","sunrise-world","--example","world_probe"],"compile-rust")
-    metadata=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"],cwd=lab.ROOT,text=True))
+    run([*lab.CARGO,"build","--release","-p","sunrise-world","--example","world_probe"],"compile-rust")
+    metadata=json.loads(subprocess.check_output([*lab.CARGO,"metadata","--no-deps","--format-version","1"],cwd=lab.ROOT,text=True))
     binary=Path(metadata["target_directory"])/"release/examples"/("world_probe.exe" if os.name=="nt" else "world_probe")
     run([binary,"replace_block_fixture",build],"rust")
     references=[]

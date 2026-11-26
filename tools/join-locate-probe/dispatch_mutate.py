@@ -5,11 +5,14 @@ Needs SUNRISE_TEST_RESOURCES and isolated game home environment variables.
 """
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 SOURCE = ROOT / "crates/sunrise-client/src/game/world/ordered_tick.rs"
 original = SOURCE.read_text()
-cmd = ["cargo", "test", "-p", "sunrise-client", "--lib",
+cmd = [*lab.CARGO, "test", "-p", "sunrise-client", "--lib",
        "dispatch_ticks_both_owners_of_each_located_kind", "--", "--ignored"]
 try:
     baseline = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

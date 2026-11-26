@@ -39,7 +39,7 @@ PLAYER = 'Tester'
 
 
 def binary():
-    metadata = subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT, text=True)
+    metadata = subprocess.check_output([*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT, text=True)
     import json
     return Path(json.loads(metadata)['target_directory']) / 'fast' / 'sunrise-client'
 
@@ -202,7 +202,7 @@ def signal_saves(build):
 
 
 def main():
-    subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'], cwd=lab.ROOT, check=True)
+    subprocess.run([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'], cwd=lab.ROOT, check=True)
     build = lab.LOCAL / 'dedicated-crash-save'
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)

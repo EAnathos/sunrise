@@ -153,7 +153,7 @@ def main():
         expected_client = f'{len(CLIENT_TESTS)} passed; 0 failed'
         if expected_client not in client_log:
             raise AssertionError(f'Expected "{expected_client}" in {build / "rust.log"}')
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--',
+        harness.run_logged([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--',
                             '--ignored', '--exact', LIB_TEST],
                            build, 'rust-lib', env=env)
         lib_log = (build / 'rust-lib.log').read_text(encoding='utf-8')

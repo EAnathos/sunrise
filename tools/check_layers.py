@@ -30,6 +30,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 CONFIG = ROOT / "tools" / "layers.json"
 CONFIG_PATH = "tools/layers.json"
 TOOL = "tool"
@@ -62,7 +64,7 @@ def base_config(base):
 def metadata(manifest):
     """`cargo metadata` for one workspace, without resolving dependencies (no network, no lockfile)."""
     out = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path", str(manifest)],
+        [*lab.CARGO, "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path", str(manifest)],
         check=True, capture_output=True, text=True, cwd=ROOT,
     ).stdout
     return json.loads(out)["packages"]

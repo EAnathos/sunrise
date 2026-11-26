@@ -69,8 +69,8 @@ def main():
     fixture_paths = [build/name for name in ['inputs.txt', 'registry-info.json', 'movement-properties.nbt',
                                             'block-registry.nbt', 'tags.json']]
     fixtures = base.source_hashes(fixture_paths)
-    run(['cargo', 'build', '--locked', '--release', '-p', 'sunrise-world', '--example', 'world_probe'], 'compile-rust')
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+    run([*lab.CARGO, 'build', '--locked', '--release', '-p', 'sunrise-world', '--example', 'world_probe'], 'compile-rust')
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory'])/'release/examples'/('world_probe.exe' if os.name=='nt' else 'world_probe')
     run([binary, 'movement_registry_fixture', build], 'rust');references = []
     for side, jar in jars.items():

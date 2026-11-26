@@ -32,6 +32,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 CHECKS = ['blocks', 'properties', 'sounds', 'shapes', 'drops', 'placement', 'tags', 'recipes', 'items', 'item_stats']
 EXAMPLES = 8
 
@@ -241,9 +243,9 @@ def main():
         subprocess.run(command, check=True)
     if not facts.exists():
         sys.exit(f'{facts}: no oracle facts (run with --jars, or tools/neoforge_oracle.py export)')
-    subprocess.run(['cargo', 'build', '--release', '-q', '-p', 'sunrise-client-lib', '--example', 'mod_port_probe'],
+    subprocess.run([*lab.CARGO, 'build', '--release', '-q', '-p', 'sunrise-client-lib', '--example', 'mod_port_probe'],
                    cwd=ROOT, check=True)
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'],
                                                   cwd=ROOT, text=True))
     probe = Path(metadata['target_directory']) / 'release/examples/mod_port_probe'
     oracle = json.loads(facts.read_text())

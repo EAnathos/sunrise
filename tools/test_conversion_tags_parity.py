@@ -36,11 +36,11 @@ def main():
         libraries, lock['minecraft']['java_major'])
     h.java_run(build, classes, dependencies, 'VanillaConversionTagsOracle',
                [inputs, build / 'vanilla.txt'], 'vanilla')
-    h.run_logged(['cargo', 'build', '--locked', '-p', 'sunrise-client-lib',
+    h.run_logged([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-client-lib',
                   '--example', 'client_probe'], build, 'build-rust',
                  env=dict(os.environ, CARGO_BUILD_JOBS='2'))
     metadata = json.loads(subprocess.check_output(
-        ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+        [*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'debug/examples' / (
         'client_probe.exe' if os.name == 'nt' else 'client_probe')
     h.run_logged([binary, 'conversion_tags_fixture', inputs, build / 'rust.txt'], build, 'rust')

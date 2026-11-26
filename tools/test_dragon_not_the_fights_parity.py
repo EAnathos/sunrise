@@ -168,10 +168,10 @@ def main():
     if args.binary:
         binary = args.binary.resolve(strict=True)
     else:
-        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game',
+        subprocess.run([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-game',
                         '--bin', 'sunrise-client'], cwd=lab.ROOT, check=True)
         metadata = json.loads(subprocess.check_output(
-            ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT, text=True))
+            [*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT, text=True))
         binary = Path(metadata['target_directory']) / 'fast' / (
             'sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
     out = args.out.resolve()

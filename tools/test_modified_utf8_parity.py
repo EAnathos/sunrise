@@ -71,7 +71,7 @@ def main():
     classes.mkdir(parents=True, exist_ok=True)
     (build / "first-difference.txt").unlink(missing_ok=True)
     subprocess.run(["javac", "-d", str(classes), str(SOURCE)], check=True)
-    subprocess.run(["cargo", "build", "--release", "--quiet", "-p", "sunrise-core", "--bin", BIN], cwd=lab.ROOT,
+    subprocess.run([*lab.CARGO, "build", "--release", "--quiet", "-p", "sunrise-core", "--bin", BIN], cwd=lab.ROOT,
                    check=True)
     probe = str(lab.binary(lab.cargo_target() / "release", BIN))
     java = ["java", "-Xmx1G", "-cp", str(classes), ORACLE]

@@ -16,8 +16,8 @@ def main():
     build=lab.LOCAL/'rust-attribute-memory';build.mkdir(exist_ok=True,parents=True)
     sources=[Path(__file__),lab.ROOT/'Cargo.toml',lab.ROOT/'Cargo.lock',lab.ROOT/'crates/sunrise-world/src/attributes/entity.rs',lab.ROOT/'crates/sunrise-world/src/attributes/mod.rs',lab.ROOT/'crates/sunrise-world/examples/attribute_memory.rs']
     hashes=base.source_hashes(sources);catalog_hash=lab.digest(args.catalog,'sha256')
-    with (build/'compile.log').open('w') as log:base.run(['cargo','build','--release','-p','sunrise-world','--example','attribute_memory'],stdout=log,stderr=subprocess.STDOUT)
-    metadata=json.loads(subprocess.check_output(['cargo','metadata','--no-deps','--format-version','1'],cwd=lab.ROOT,text=True))
+    with (build/'compile.log').open('w') as log:base.run([*lab.CARGO,'build','--release','-p','sunrise-world','--example','attribute_memory'],stdout=log,stderr=subprocess.STDOUT)
+    metadata=json.loads(subprocess.check_output([*lab.CARGO,'metadata','--no-deps','--format-version','1'],cwd=lab.ROOT,text=True))
     binary=Path(metadata['target_directory'])/'release/examples/attribute_memory'
     results=[]
     for mode in ['defaults','active']:

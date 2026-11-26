@@ -63,7 +63,7 @@ def main():
          '-cp', classpath, '-d', classes, oracle], 'compile-java')
     expected = run(['java', '-Djava.awt.headless=true', '-cp', str(classes) + os.pathsep + classpath,
                     'dev.sunriselab.parity.VanillaServerPropertyNumbersOracle', inputs], 'vanilla')
-    actual = run(['cargo', 'run', '--locked', '-p', 'sunrise-server-files', '--example',
+    actual = run([*lab.CARGO, 'run', '--locked', '-p', 'sunrise-server-files', '--example',
                   'properties_numbers', '--', inputs], 'rust')
     if len(expected) != len(actual) or len(actual) != len(values) * 3:
         raise AssertionError(f'incomplete corpus: {len(expected)} vanilla / {len(actual)} native records')

@@ -60,7 +60,7 @@ def main():
         run(['java', '-Xmx2G', '-cp', str(classes) + os.pathsep + cp,
              'dev.sunriselab.parity.VanillaCommandExecOracle',
              Path(scratch) / 'universe', script, expected_path, '1'], 'java', env=env)
-    run(['cargo', 'test', '--locked', '-p', 'sunrise-gameplay', '--lib',
+    run([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-gameplay', '--lib',
          'dragon_contacts::', '--', '--include-ignored'], 'rust',
         env=dict(os.environ, SUNRISE_DRAGON_CONTACT_OUTPUT=str(actual_path)))
     expected = json.loads(expected_path.read_text())

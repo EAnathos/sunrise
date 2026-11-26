@@ -575,7 +575,7 @@ def run_logged(command, build, name, cwd=lab.ROOT, env=None):
 
 def build_test_binary(build, package, target_name, env):
     compiled = run_logged(
-        ['cargo', 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
+        [*lab.CARGO, 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
         build, f'compile-{package}', env=env,
     )
     binaries = []

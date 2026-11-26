@@ -14,6 +14,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 
 
 def nested_workspaces(root=ROOT):
@@ -27,7 +29,7 @@ def nested_workspaces(root=ROOT):
 def main(root=ROOT):
     failed = False
     for manifest in nested_workspaces(root):
-        result = subprocess.run(["cargo", "update", "--workspace", "--locked", "--quiet", "--manifest-path", str(manifest)],
+        result = subprocess.run([*lab.CARGO, "update", "--workspace", "--locked", "--quiet", "--manifest-path", str(manifest)],
                                 cwd=root, capture_output=True, text=True)
         if result.returncode:
             failed = True

@@ -65,7 +65,7 @@ def main(argv=None):
     ]:
         if package not in artifacts:
             source = (lab.ROOT / 'crates/sunrise-client/src' / ('client_lib.rs' if package == 'sunrise-client-lib' else 'lib.rs')).resolve()
-            built = subprocess.run(['cargo', 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
+            built = subprocess.run([*lab.CARGO, 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
                                    cwd=lab.ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8')
             (build / (package + '-build.jsonl')).write_text(built.stdout, encoding='utf-8')
             found = []

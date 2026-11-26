@@ -33,9 +33,9 @@ def main():
     run(argparse.Namespace(work_dir=base/'java',reference_only=True,reference_dir=None,binary=None))
     binary=args.binary
     if not binary:
-        subprocess.run(['cargo','build','--profile','fast','-p','sunrise-game','--bin','sunrise-client'],
+        subprocess.run([*runner.lab.CARGO,'build','--profile','fast','-p','sunrise-game','--bin','sunrise-client'],
                        cwd=runner.lab.ROOT,check=True)
-        metadata=json.loads(subprocess.check_output(['cargo','metadata','--no-deps','--format-version','1'],
+        metadata=json.loads(subprocess.check_output([*runner.lab.CARGO,'metadata','--no-deps','--format-version','1'],
                                                     cwd=runner.lab.ROOT,text=True))
         binary=Path(metadata['target_directory'])/'fast'/('sunrise-client.exe' if os.name=='nt' else 'sunrise-client')
     return run(argparse.Namespace(work_dir=base/'native',reference_only=False,reference_dir=base/'java',binary=binary))

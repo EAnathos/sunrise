@@ -240,7 +240,7 @@ def gen_vanilla_order(root, version, store, build):
          "dev.sunriselab.parity.VanillaCommandParseOracle", "tree", build], build)
     env = dict(os.environ, CARGO_TARGET_DIR=str(root / ".local" / "port-target"))
     jobs = os.environ.get("FLEET_LOAD_JOBS")
-    run(["cargo", "build", "-p", 'sunrise-client-lib', "--example", "client_probe",
+    run([*lab.CARGO, "build", "-p", 'sunrise-client-lib', "--example", "client_probe",
          *(["-j", jobs] if jobs else [])], root, env=env)
     fixture = root / ".local/port-target/debug/examples/client_probe"
     run([fixture, "command_parse_fixture", "tree", build / "rust_tree.json"], root)

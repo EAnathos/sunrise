@@ -28,6 +28,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 # The last commit whose tools/prepare_native_client.py is the Python preparer itself.
 PYTHON_REF = '66ce394d2d6dc19ed5f5c53a97b650741af9be76'
 # Written by tools the comparison is not about: the decompiler only lab.py fetches, logs with
@@ -79,8 +81,8 @@ def main():
     args = parser.parse_args()
     binary = args.binary
     if binary is None:
-        subprocess.run(['cargo', 'build', '--release', '-p', 'sunrise-prepare'], cwd=ROOT, check=True)
-        metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
+        subprocess.run([*lab.CARGO, 'build', '--release', '-p', 'sunrise-prepare'], cwd=ROOT, check=True)
+        metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'],
                                                       cwd=ROOT, text=True))
         binary = Path(metadata['target_directory']) / 'release' / (
             'sunrise-prepare.exe' if os.name == 'nt' else 'sunrise-prepare')

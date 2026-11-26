@@ -9,6 +9,8 @@ import re
 import signal
 import subprocess
 
+import lab
+
 
 def terminate(signum, _frame):
     raise SystemExit(128 + signum)
@@ -23,7 +25,7 @@ originals = {p: p.read_text() for p in (lan, dragon)}
 subprocess.run(['git', 'diff', 'HEAD', '--exit-code', '--', str(lan), str(dragon)], check=True)
 logs = Path('target/tracking-id-proof')
 logs.mkdir(parents=True, exist_ok=True)
-command = ['cargo', 'test', '-p', 'sunrise-client', '--lib']
+command = [*lab.CARGO, 'test', '-p', 'sunrise-client', '--lib']
 def check_production(label):
     for test in ['tracking_ids_', 'late_dragon_ids_']:
         result = subprocess.run(command + [test, '--', '--ignored'], capture_output=True, text=True)

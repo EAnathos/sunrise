@@ -98,7 +98,7 @@ codegen-units = 16
              for folder in ('block', 'item')
              for image in sorted((args.resources / f'assets/minecraft/textures/{folder}').glob('*.png'))]
     (build / 'names.txt').write_text('\n'.join(names))
-    command = ['cargo', 'test' if args.test else 'build' if args.build_only else 'run', '--release', '--manifest-path', str(build / 'Cargo.toml')]
+    command = [*lab.CARGO, 'test' if args.test else 'build' if args.build_only else 'run', '--release', '--manifest-path', str(build / 'Cargo.toml')]
     if cached:
         command += ['--features', 'cached']
     if not args.test and not args.build_only:

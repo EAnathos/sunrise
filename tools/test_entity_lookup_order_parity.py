@@ -37,7 +37,7 @@ def main():
         'java', '-cp', str(classes) + os.pathsep + dependencies,
         'dev.sunriselab.parity.VanillaEntityLookupOrderOracle'], text=True)
     rust = subprocess.check_output([
-        'cargo', 'test', '-p', 'sunrise-client-lib', '--lib',
+        *lab.CARGO, 'test', '-p', 'sunrise-client-lib', '--lib',
         'lookup_iteration_preserves_insertion_order_not_id_or_family_order',
         '--', '--nocapture'], cwd=lab.ROOT, text=True)
     expected, actual = snapshots(vanilla), snapshots(rust)

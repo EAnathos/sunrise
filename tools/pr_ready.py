@@ -50,7 +50,7 @@ FLEET_SHARED = Path.home() / "code" / "sunrise-parity" / "shared-local" / "parit
 if "PARITY_SHARED" not in os.environ and not (ROOT / ".local" / "minecraft").exists() and FLEET_SHARED.is_dir():
     # A fleet worktree without vanilla data still knows each harness's dependencies.
     os.environ["PARITY_SHARED"] = str(FLEET_SHARED)
-from tools import parity, process_tree, release_train  # noqa: E402
+from tools import lab, parity, process_tree, release_train  # noqa: E402
 
 RBUILD = Path.home() / "fleet" / "rbuild"
 # What rbuild's login shell needs on each fleet machine before cargo (it adds sccache itself). The ThinkPad no
@@ -216,7 +216,7 @@ def line_counts(base, changed):
 def packages():
     """Workspace directories, libraries and path dependencies, including optional/build/dev dependencies."""
     try:
-        output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT,
+        output = subprocess.run([*lab.CARGO, "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT,
                                 capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"pr_ready: cargo metadata failed: {getattr(error, 'stderr', error)}")

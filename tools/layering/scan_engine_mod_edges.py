@@ -35,6 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 STRANDS = ["loading", "host", "slots", "attachments", "content_render", "hooks"]
 # Each strand's #2534 phase; None where nothing moves: the engine keeps its Host impls (phase 2 dropped) and attachment
 # storage is already engine-layer (phase 4 dropped), owner 2026-11-10.
@@ -93,7 +95,7 @@ def git_head():
 
 
 def metadata():
-    out = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
+    out = subprocess.run([*lab.CARGO, "metadata", "--no-deps", "--offline", "--format-version", "1"],
                          check=True, capture_output=True, text=True, cwd=ROOT).stdout
     return json.loads(out)["packages"]
 

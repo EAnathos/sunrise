@@ -18,6 +18,7 @@ from pathlib import Path
 
 # The repository root, appended so a script run finds `tools` without shadowing anything already importable.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
+from tools import lab  # noqa: E402
 from tools.ci.rust_changes import changed_paths  # noqa: E402
 
 # Files and folders a package reads from outside its own directory (tests at run time, build scripts and
@@ -237,7 +238,7 @@ def flags(chosen):
 
 
 def cargo_metadata():
-    return json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+    return json.loads(subprocess.check_output([*lab.CARGO, "metadata", "--no-deps", "--format-version", "1"]))
 
 
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')

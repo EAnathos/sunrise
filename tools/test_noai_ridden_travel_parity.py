@@ -138,7 +138,7 @@ def main():
         env.setdefault("CARGO_BUILD_JOBS", "1")
         env.setdefault("RUST_TEST_THREADS", "2")
         harness.run_logged(
-            ["cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib", TEST, "--", "--exact", "--ignored"],
+            [*lab.CARGO, "test", "--locked", "-p", "sunrise-client-lib", "--lib", TEST, "--", "--exact", "--ignored"],
             build,
             "rust",
             env=env,

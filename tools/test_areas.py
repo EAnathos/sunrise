@@ -29,6 +29,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # The repository root, appended so a script run finds `tools` without shadowing anything already importable.
 sys.path.append(str(ROOT))
+from tools import lab  # noqa: E402
 
 MAP = ROOT / "tools" / "test_areas.toml"
 LAN = ROOT / "tools" / "lan_e2e.py"
@@ -142,7 +143,7 @@ def plan(area, harnesses, checks, rows, daily=False, lan=False, by_hand=(), lan_
     from tools.ci import ignored_tests
     commands = []
     for entry in area.cargo:
-        commands.append(["cargo", "test", "-p", entry.package, *target_flags(entry.target),
+        commands.append([*lab.CARGO, "test", "-p", entry.package, *target_flags(entry.target),
                          *(["--", entry.filter] if entry.filter else [])])
     chosen = [row for row in rows if any(covers(entry, row.package, row.reference, row.test) for entry in area.cargo)]
     if daily:
@@ -153,7 +154,7 @@ def plan(area, harnesses, checks, rows, daily=False, lan=False, by_hand=(), lan_
             # As the daily run builds them: the workspace's features where the package's own shard doesn't run them.
             features = [] if ignored_tests.shard_runs(package, target) else \
                 ignored_tests.workspace_features().get(package, [])
-            commands.append(["cargo", "test", "-p", package, *(["--features", ",".join(features)] if features else []),
+            commands.append([*lab.CARGO, "test", "-p", package, *(["--features", ",".join(features)] if features else []),
                              *target_flags(target), "--", "--ignored", "--exact", *sorted(tests)])
     named = matching(area.harnesses, harnesses)
     if named:
@@ -188,7 +189,7 @@ def fallback(selection, workspace):
     packages and those depending on them), or the whole workspace's when a path reaches every area."""
     packages = None if selection.escalated else workspace.scope(selection.unmapped)
     chosen = ["--workspace"] if packages is None else [flag for name in sorted(packages) for flag in ("-p", name)]
-    return ["cargo", "test", *chosen, "--lib", "--bins", "--tests"]
+    return [*lab.CARGO, "test", *chosen, "--lib", "--bins", "--tests"]
 
 
 def changed(args):

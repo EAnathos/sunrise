@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import lab
 from tools.ci import ignored_inventory, ignored_shards, ignored_tests, rust_tests
 
 sys.path.insert(0, str(Path(__file__).with_name("vendor") / "pyyaml-6.0.3.zip"))
@@ -91,7 +92,7 @@ def own_sdk_daily_runs(root, row):
     enabled = (None, "true", "${{ true }}")
     quickstart = yaml.load(quickstart_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader) or {}
     job = quickstart.get("jobs", {}).get("quickstart", {})
-    command = ["cargo", "test", "--locked", "-p", row.package, "--test", row.reference[5:],
+    command = [*lab.CARGO, "test", "--locked", "-p", row.package, "--test", row.reference[5:],
                "--", "--ignored", "--exact", row.test]
     return job.get("if") in enabled and any(
         step.get("if") in ("inputs.own_sdk", "${{ inputs.own_sdk }}") and step.get("run", "").split() == command

@@ -71,7 +71,7 @@ def main():
         assert vanilla.read_text().splitlines() == [
             'true false 1 0 1', 'true true 1 0 1', 'false false 0 1 2', 'false true 0 1 2',
         ], 'vanilla readiness contract changed'
-        compiled = run(['cargo', 'test', '--locked', '-p', 'sunrise-world', '--lib', '--no-run',
+        compiled = run([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-world', '--lib', '--no-run',
                         '--message-format=json'], 'compile', cwd=lab.ROOT, env=env)
         binaries = []
         for line in compiled.read_text(encoding='utf-8').splitlines():

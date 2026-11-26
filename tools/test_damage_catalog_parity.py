@@ -24,7 +24,7 @@ def snapshot_tests(build):
     env = lab.game_env(SUNRISE_TEST_RESOURCES=lab.RESOURCES.resolve())
     # Written out whole: CI's named-harness step finds the lib tests to build first by these literal arguments.
     for command in (
-        ["cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib", "datapack_damage_", "--", "--include-ignored"],
+        [*lab.CARGO, "test", "--locked", "-p", "sunrise-client-lib", "--lib", "datapack_damage_", "--", "--include-ignored"],
         [lab.parity_fixtures(), "datapack_damage_", "--include-ignored"],
     ):
         run = subprocess.run(command, cwd=lab.ROOT, env=env, text=True, capture_output=True)
@@ -119,7 +119,7 @@ def main():
                            "dev.sunriselab.parity.VanillaDamageCatalogOracle"], input=inputs, text=True,
                           capture_output=True, check=True)
     (build / "java.log").write_text(java.stdout + java.stderr)
-    subprocess.run(["cargo", "build", "--offline", "-p", "sunrise-world", "--example", "damage_catalog_probe"], cwd=lab.ROOT, check=True)
+    subprocess.run([*lab.CARGO, "build", "--offline", "-p", "sunrise-world", "--example", "damage_catalog_probe"], cwd=lab.ROOT, check=True)
     probe = lab.cargo_target() / "debug/examples/damage_catalog_probe"
     rust = subprocess.run([str(probe)], input=inputs, text=True, capture_output=True, check=True)
     (build / "rust.jsonl").write_text(rust.stdout)

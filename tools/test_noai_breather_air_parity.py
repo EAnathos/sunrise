@@ -123,7 +123,7 @@ def main():
                    SUNRISE_NOAI_BREATHER_AIR_OUTPUT=str(build / 'rust.txt'))
         env.setdefault('CARGO_BUILD_JOBS', '1')
         env.setdefault('RUST_TEST_THREADS', '2')
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+        harness.run_logged([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
                             '--', '--ignored', '--exact', *TESTS], build, 'rust', env=env)
     rust_log = (build / 'rust.log').read_text(encoding='utf-8')
     expected_summary = f'{len(TESTS)} passed; 0 failed'

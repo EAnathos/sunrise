@@ -92,7 +92,7 @@ def main():
          '-d', classes, oracle], 'compile-java')
     os.environ.setdefault('CARGO_TARGET_DIR', str(lab.LOCAL / 'parity-target'))
     env = dict(os.environ)
-    run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-items',
+    run([*lab.CARGO, 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-items',
          '--example', 'enchantment_components_probe'], 'compile-rust', env=env)
     binary = lab.cargo_target() / 'fast/examples' / ('enchantment_components_probe.exe' if os.name == 'nt' else 'enchantment_components_probe')
     run([binary, lab.RESOURCES, inputs, build / 'rust.txt'], 'rust')

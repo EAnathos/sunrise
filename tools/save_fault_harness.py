@@ -31,7 +31,7 @@ OLD_ITEM = 'iron_ingot'
 
 def build():
     require_server_reports(lab.RESOURCES)
-    subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
+    subprocess.run([*lab.CARGO, 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
                    cwd=lab.ROOT, check=True)
     return lab.cargo_target() / 'fast' / 'sunrise-client'
 

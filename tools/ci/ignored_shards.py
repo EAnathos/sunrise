@@ -21,6 +21,7 @@ from pathlib import Path
 
 # The repository root, appended so a script run finds `tools` without shadowing anything already importable.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
+from tools import lab  # noqa: E402
 from tools.ci import rust_changes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,10 +42,10 @@ DAILY_ROWS_LEGS = {".": DAILY_ROWS}
 # from beside their test executable (target/debug/examples, the test profile's folder); every one of them is a daily
 # row, so `verify` builds nothing for them.
 PREPARE = {
-    "sunrise-mod-package": ["cargo", "build", "--locked", "--profile", "test", "-p", "sunrise-mod-package",
+    "sunrise-mod-package": [*lab.CARGO, "build", "--locked", "--profile", "test", "-p", "sunrise-mod-package",
                             "--features", "runtime-process", "--example", "holder_actor"],
     # tests/shader_fuzz_cli.rs drives the `shader_fuzz` example through its command line.
-    "sunrise-render-shaderpack": ["cargo", "build", "--locked", "--profile", "test", "-p", "sunrise-render-shaderpack",
+    "sunrise-render-shaderpack": [*lab.CARGO, "build", "--locked", "--profile", "test", "-p", "sunrise-render-shaderpack",
                                   "--example", "shader_fuzz"],
 }
 # A package too big for one test process's memory runs as several legs, `PACKAGE#NofM` (tools/ci/ignored_tests.py

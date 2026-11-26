@@ -240,7 +240,7 @@ def main():
 
     binary = args.binary
     if binary is None:
-        oracle_harness.run_logged(['cargo', 'build', '--locked', '--profile', 'fast',
+        oracle_harness.run_logged([*lab.CARGO, 'build', '--locked', '--profile', 'fast',
                                    '-p', 'sunrise-game', '--bin', 'sunrise-client'], work, 'build')
         binary = lab.binary(lab.cargo_target() / 'fast', 'sunrise-client')
     scratch = work / 'native'

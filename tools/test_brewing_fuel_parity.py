@@ -56,7 +56,7 @@ def main():
     run(["javac", "--release", lock["minecraft"]["java_major"], "-proc:none", "-cp",
          str(jars["server"]) + os.pathsep + dependency_path, "-d", classes,
          sources / "ParityData.java", sources / "VanillaBrewingFuelOracle.java"], "compile-java")
-    run(["cargo", "build", "--profile", args.profile, "-p", "sunrise-client-render",
+    run([*lab.CARGO, "build", "--profile", args.profile, "-p", "sunrise-client-render",
          "--example", "brewing_fuel_probe"], "compile-rust")
     target = lab.cargo_target() / ("debug" if args.profile == "dev" else "release")
     binary = target / "examples" / ("brewing_fuel_probe.exe" if os.name == "nt" else "brewing_fuel_probe")

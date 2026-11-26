@@ -46,7 +46,7 @@ def main():
     harness.java_run(build, classes, dependencies, 'VanillaInlineObjectOracle',
                      [inputs, build / 'client.txt'], 'client')
     # Text geometry needs neither an audio device nor controller system libraries.
-    harness.run_logged(['cargo', 'build', '--locked', '--no-default-features',
+    harness.run_logged([*lab.CARGO, 'build', '--locked', '--no-default-features',
                         '-p', 'sunrise-client-lib', '--example', 'client_probe'], build, 'compile-rust')
     harness.run_logged([lab.cargo_target() / 'debug/examples/client_probe', 'inline_object_fixture',
                         inputs, build / 'rust.txt'], build, 'rust')

@@ -21,7 +21,7 @@ def main():
     run=lambda cmd,name:harness.run_logged(cmd,build,name)
     run(['javac','--release',lock['minecraft']['java_major'],'-proc:none','-cp',cp,'-d',classes,source],'compile-java')
     run(['java','-cp',str(classes)+os.pathsep+cp,'dev.sunriselab.parity.VanillaDebugPacketOracle',build/'java.jsonl'],'java')
-    run(['cargo','build','-p','sunrise-protocol','--example','debug_packet_probe'],'compile-rust')
+    run([*lab.CARGO,'build','-p','sunrise-protocol','--example','debug_packet_probe'],'compile-rust')
     run([lab.cargo_target()/'debug/examples/debug_packet_probe',build/'java.jsonl',build/'rust.jsonl'],'rust')
     java=[json.loads(x) for x in (build/'java.jsonl').read_text().splitlines()]
     rust=[json.loads(x) for x in (build/'rust.jsonl').read_text().splitlines()]

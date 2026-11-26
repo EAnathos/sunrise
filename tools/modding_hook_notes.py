@@ -7,6 +7,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
+
 PAGE = "reference/hook-notes.md"
 
 
@@ -33,7 +37,7 @@ def generated(context, chapter):
     """The `cargo run -p xtask -- mod-api <chapter>` output, from mdBook's root."""
     root = Path(context["root"]).resolve().parents[1]
     return subprocess.run(
-        ["cargo", "run", "--quiet", "-p", "xtask", "--", "mod-api", chapter],
+        [*lab.CARGO, "run", "--quiet", "-p", "xtask", "--", "mod-api", chapter],
         cwd=root, check=True, stdout=subprocess.PIPE, text=True,
     ).stdout
 

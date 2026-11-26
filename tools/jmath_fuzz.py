@@ -57,14 +57,14 @@ def build(game):
     if not game:
         subprocess.run([java_tool("javac"), "-d", str(classes), str(lab.ROOT / "tools/jmath_fuzz/JmathFuzz.java")],
                        check=True)
-        subprocess.run(["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-core", "--example",
+        subprocess.run([*lab.CARGO, "build", "--locked", "--profile", "fast", "-p", "sunrise-core", "--example",
                         "jmath_fuzz"], cwd=lab.ROOT, check=True)
         return [java_tool("java"), "-cp", str(classes), "JmathFuzz"], [str(examples / "jmath_fuzz")]
     _, jars, libraries = base.verify_artifacts()
     path = os.pathsep.join(map(str, [jars["server"], *libraries]))
     subprocess.run([java_tool("javac"), "-proc:none", "-nowarn", "-cp", path, "-d", str(classes),
                     str(lab.ROOT / "tools/jmath_fuzz/VanillaMathFuzz.java")], check=True)
-    subprocess.run(["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-world", "--example",
+    subprocess.run([*lab.CARGO, "build", "--locked", "--profile", "fast", "-p", "sunrise-world", "--example",
                     "world_probe"], cwd=lab.ROOT, check=True)
     return ([java_tool("java"), "-cp", str(classes) + os.pathsep + path, "VanillaMathFuzz"],
             [str(examples / "world_probe"), "vanilla_math_fuzz"])

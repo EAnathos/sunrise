@@ -60,7 +60,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sunrise-shulker-space-parity-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         env.update(SUNRISE_SHULKER_SPACE_INPUT=str(inputs), SUNRISE_SHULKER_SPACE_OUTPUT=str(build / 'rust.txt'))
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
+        harness.run_logged([*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
                             'mobs::shulker::space_tests::shulker_space_parity_fixture',
                             '--', '--exact', '--ignored'], build, 'rust', env=env)
     matched = harness.compare(build / 'client.txt', build / 'rust.txt', len(rows))

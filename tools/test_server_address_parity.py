@@ -70,7 +70,7 @@ def main():
          '-cp', classpath, '-d', classes, oracle], 'compile-java')
     expected = run(['java', '-cp', str(classes) + os.pathsep + classpath,
                     'dev.sunriselab.parity.VanillaServerAddressOracle'], 'vanilla')
-    actual = run(['cargo', 'test', '-p', 'sunrise-protocol', '--lib',
+    actual = run([*lab.CARGO, 'test', '-p', 'sunrise-protocol', '--lib',
                   'resolver::tests::login_handshake_address_matches_vanilla', '--', '--nocapture'], 'rust')
     if len(expected) != 3 or actual != expected:
         raise AssertionError(f'vanilla: {expected!r}; Sunrise: {actual!r}')
@@ -78,7 +78,7 @@ def main():
     lab.write_json(build / 'addresses.json', inputs)
     run(['java', '-cp', str(classes) + os.pathsep + classpath,
          'dev.sunriselab.parity.VanillaServerAddressOracle', build / 'addresses.json', build / 'java-parse.json'], 'vanilla-parse')
-    run(['cargo', 'run', '--locked', '-p', 'sunrise-protocol', '--example', 'server_address_parse_probe', '--',
+    run([*lab.CARGO, 'run', '--locked', '-p', 'sunrise-protocol', '--example', 'server_address_parse_probe', '--',
          build / 'addresses.json', build / 'rust-parse.json'], 'rust-parse')
     java = json.loads((build / 'java-parse.json').read_text(encoding='utf-8'))
     rust = json.loads((build / 'rust-parse.json').read_text(encoding='utf-8'))

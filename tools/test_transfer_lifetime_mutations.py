@@ -9,6 +9,8 @@ from pathlib import Path
 import signal
 import subprocess
 
+import lab
+
 
 def terminate(signum, _frame):
     raise SystemExit(128 + signum)
@@ -23,7 +25,7 @@ levels = Path('crates/sunrise-client/src/game/world/levels.rs')
 originals = {p: p.read_text() for p in (join, travel, levels)}
 logs = Path('target/transfer-lifetime-proof')
 logs.mkdir(parents=True, exist_ok=True)
-command = ['cargo', 'test', '-p', 'sunrise-client', '--lib', '--no-default-features']
+command = [*lab.CARGO, 'test', '-p', 'sunrise-client', '--lib', '--no-default-features']
 removal = 'transfer_removal_retires_before_returning_the_vehicle'
 arrival = 'transfer_arrival_rebinds_only_bound_owners_with_the_same_id'
 cases = [

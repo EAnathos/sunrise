@@ -17,7 +17,7 @@ def main():
     target = prebuilt_game.ROOT / "target" / "standard-pack-gpu-entities"
     target.mkdir(parents=True, exist_ok=True)
     if args.check_only:
-        subprocess.run(["cargo", "check", "-p", "sunrise-client-render", "--example", "standard_pack_gpu_entities"],
+        subprocess.run([*lab.CARGO, "check", "-p", "sunrise-client-render", "--example", "standard_pack_gpu_entities"],
                        cwd=prebuilt_game.ROOT, env=lab.game_env(CARGO_TARGET_DIR=target / "build"), check=True)
         return
     output = args.output.resolve()
@@ -30,7 +30,7 @@ def main():
             path.mkdir(mode=0o700)
             homes[name] = str(path)
         env = lab.game_env(CARGO_TARGET_DIR=target / "build", **homes)
-        subprocess.run(["cargo", "run", "--profile", "dev", "-p", "sunrise-client-render",
+        subprocess.run([*lab.CARGO, "run", "--profile", "dev", "-p", "sunrise-client-render",
                         "--example", "standard_pack_gpu_entities", "--", str(output)],
                        cwd=prebuilt_game.ROOT, env=env, check=True)
 

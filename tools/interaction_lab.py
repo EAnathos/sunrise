@@ -47,7 +47,7 @@ class Vanilla:
 
 
 def cargo_example(package, example, *args, profile=None):
-    command = ['cargo', 'run', '-q', '-j3']
+    command = [*lab.CARGO, 'run', '-q', '-j3']
     if profile:
         command += ['--profile', profile]
     probe = package.removeprefix('sunrise-') + '_probe'  # each crate's probe example: client_probe, world_probe

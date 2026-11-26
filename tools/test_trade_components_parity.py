@@ -73,7 +73,7 @@ def main():
         print(f'{len(expected)} headless vanilla cases')
         return
     if not args.no_build:
-        subprocess.run(['cargo', 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'], check=True)
+        subprocess.run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'], check=True)
     binary = lab.cargo_target() / 'debug/examples/client_probe'
     with tempfile.TemporaryDirectory(prefix='sunrise-trade-components-rust-') as scratch:
         subprocess.run([str(binary), 'trade_components_probe', str(args.resources.resolve()), str(inputs), str(build / 'rust.jsonl')],

@@ -2,8 +2,11 @@
 """Kill production lookup, store-back and checked-update faults, restoring source."""
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 SOURCE = ROOT / "crates/sunrise-client/src/join_seq.rs"
 original = SOURCE.read_text()
 # Exact source anchors are unique; no test edits are made.
@@ -24,7 +27,7 @@ faults = [
     ("store_back lifetime", "std::mem::swap(old.attachment_lifetime(), new.attachment_lifetime());", ""),
     ("update registration", "before.is_none_or(|old| entity", "true || before.is_none_or(|old| entity"),
 ]
-cmd = ["cargo", "test", "--manifest-path", str(Path(__file__).with_name("Cargo.toml")),
+cmd = [*lab.CARGO, "test", "--manifest-path", str(Path(__file__).with_name("Cargo.toml")),
        "--lib", "join_seq::tests::"]
 try:
     subprocess.run(cmd, check=True, cwd=ROOT, capture_output=True)

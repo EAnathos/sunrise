@@ -151,8 +151,8 @@ def main():
     classes.mkdir()
     dependency_path = os.pathsep.join(map(str, libraries))
     test_rust_parity.run(["javac", "--release", "25", "-proc:none", "-cp", os.pathsep.join([str(jars["server"]), dependency_path]), "-d", str(classes), str(oracle), str(data_oracle)])
-    test_rust_parity.run(["cargo", "build", "--release", "--bin", "sunrise-tick-parity"])
-    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=lab.ROOT, text=True))
+    test_rust_parity.run([*lab.CARGO, "build", "--release", "--bin", "sunrise-tick-parity"])
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, "metadata", "--no-deps", "--format-version", "1"], cwd=lab.ROOT, text=True))
     binary = Path(metadata["target_directory"]) / "release" / ("sunrise-tick-parity.exe" if os.name == "nt" else "sunrise-tick-parity")
     candidate = base / "rust.txt"
     with inputs.open("rb") as stdin, candidate.open("wb") as stdout:
@@ -163,7 +163,7 @@ def main():
         completed.check_returncode()
         return completed.stdout
     data_java("server", "generate")
-    test_rust_parity.run(["cargo", "build", "--release", "-p", "sunrise-world", "--example", "world_probe"])
+    test_rust_parity.run([*lab.CARGO, "build", "--release", "-p", "sunrise-world", "--example", "world_probe"])
     fixture = Path(metadata["target_directory"]) / "release/examples" / ("world_probe.exe" if os.name=="nt" else "world_probe")
     test_rust_parity.run([str(fixture), "tick_fixture", str(base)])
     references = []

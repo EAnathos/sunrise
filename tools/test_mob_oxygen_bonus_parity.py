@@ -134,7 +134,7 @@ def main():
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_MOB_OXYGEN_BONUS_WITNESS'] = str(witness.resolve())
         log = run_logged(
-            ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', TEST],
+            [*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', TEST],
             build,
             'rust-test',
             cwd=lab.ROOT,

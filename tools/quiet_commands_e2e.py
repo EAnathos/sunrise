@@ -73,7 +73,7 @@ def main():
     if args.bin_dir:
         binary = Path(args.bin_dir) / 'sunrise-client'
     else:
-        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
+        subprocess.run([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
                        cwd=ROOT, check=True)
         binary = Path(lab.cargo_target()) / 'fast' / 'sunrise-client'
     port = lab.free_port()

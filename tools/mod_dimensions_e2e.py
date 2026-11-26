@@ -404,7 +404,7 @@ def main():
     if args.bin_dir:
         bins = Path(args.bin_dir).resolve()
     else:
-        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
+        subprocess.run([*lab.CARGO, 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
                         '-p', 'sunrise-mod-dimension-game', '--bin', 'sunrise-client', '--bin', 'sunrise-ctl',
                         '--bin', 'sunrise-mod-dimension-game'], cwd=ROOT, check=True)
         bins = Path(lab.cargo_target()).resolve() / 'fast'

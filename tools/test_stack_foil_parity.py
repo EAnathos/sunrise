@@ -61,9 +61,9 @@ def main():
     subprocess.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none',
                     '-sourcepath', str(lab.ROOT / 'mods/sunrise/src/test/java'),
                     '-cp', str(jars['client']) + os.pathsep + deps, '-d', str(classes), str(oracle), str(flags_oracle)], check=True)
-    subprocess.run(['cargo', 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'],
+    subprocess.run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe'],
                    cwd=lab.ROOT, check=True)
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps',
+    metadata = json.loads(subprocess.check_output([*lab.CARGO, 'metadata', '--locked', '--no-deps',
                                                   '--format-version', '1'], cwd=lab.ROOT, text=True))
     binary = Path(metadata['target_directory']) / 'debug/examples' / ('client_probe.exe' if os.name == 'nt' else 'client_probe')
     subprocess.run([str(binary), 'stack_foil_fixture', str(inputs), str(build / 'rust.jsonl')], check=True)

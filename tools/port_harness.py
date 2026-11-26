@@ -74,7 +74,7 @@ def prepare_resources(root, version, store):
     env = dict(os.environ, CARGO_TARGET_DIR=str(root / ".local" / "port-target"))
     jobs = os.environ.get("FLEET_LOAD_JOBS")
     try:
-        port_regen.run(["cargo", "build", "--release", "-p", "sunrise-prepare", *(["-j", jobs] if jobs else [])],
+        port_regen.run([*lab.CARGO, "build", "--release", "-p", "sunrise-prepare", *(["-j", jobs] if jobs else [])],
                        root, env=env)
         binary = root / ".local/port-target/release/sunrise-prepare"
         port_regen.run([binary, "--root", root], root, log=log)

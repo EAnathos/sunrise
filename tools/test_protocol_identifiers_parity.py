@@ -61,7 +61,7 @@ def main():
         {'client': jars['server']}, libraries, lock['minecraft']['java_major'])
     h.java_run(build, classes, dependencies, 'VanillaProtocolIdentifierOracle',
                [inputs, build / 'java.txt'], 'java')
-    h.run_logged(['cargo', 'build', '--locked', '-p', 'sunrise-protocol',
+    h.run_logged([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-protocol',
                   '--example', 'protocol_identifiers_probe'], build, 'compile-rust',
                  env=dict(os.environ, CARGO_BUILD_JOBS='2'))
     binary = lab.cargo_target() / 'debug/examples' / (

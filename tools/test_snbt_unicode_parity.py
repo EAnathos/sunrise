@@ -89,11 +89,11 @@ def main():
     classes, dependencies, _ = h.compile_oracle(build, 'VanillaSnbtUnicodeOracle',
         {'client': jars['server']}, libraries, lock['minecraft']['java_major'])
     h.java_run(build, classes, dependencies, 'VanillaSnbtUnicodeOracle', [inputs, build / 'java.txt'], 'java')
-    h.run_logged(['cargo', 'build', '--offline', '--locked', '-p', 'sunrise-world',
+    h.run_logged([*lab.CARGO, 'build', '--offline', '--locked', '-p', 'sunrise-world',
                   '--example', 'world_probe'], build, 'compile-rust',
                  env=dict(os.environ, CARGO_BUILD_JOBS='2'))
     metadata = json.loads(subprocess.check_output(
-        ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
+        [*lab.CARGO, 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     binary = Path(metadata['target_directory']) / 'debug/examples' / (
         'world_probe.exe' if os.name == 'nt' else 'world_probe')
     h.run_logged([binary, 'snbt_unicode_fixture', inputs, build / 'rust.txt'], build, 'rust')

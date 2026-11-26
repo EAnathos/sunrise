@@ -87,7 +87,7 @@ def main():
         run(['java', '-Xmx512M', '-Djava.awt.headless=true', '-Duser.home=' + tmp,
              '-cp', str(classes) + os.pathsep + cp, 'dev.sunriselab.parity.VanillaLavaCauldronItemOracle',
              inputs, expected], 'java', cwd=scratch, env=env)
-        run(['cargo', 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe',
+        run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-client-lib', '--example', 'client_probe',
              '--message-format=json'], 'compile', cwd=lab.ROOT, env=env)
         import json
         artifacts = [json.loads(line) for line in (work / 'compile.log').read_text(encoding='utf-8').splitlines()

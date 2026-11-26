@@ -22,7 +22,7 @@ def main():
     shutil.copy2(crate / "fixtures/world_views.rs",
                  crate / "examples/world_views.rs")
     if args.check_only:
-        subprocess.run(["cargo", "check", "-p", "sunrise-client-render", "--example", "world_views"],
+        subprocess.run([*lab.CARGO, "check", "-p", "sunrise-client-render", "--example", "world_views"],
                        cwd=staged, env=lab.game_env(CARGO_TARGET_DIR=target / "build"), check=True)
         return
     output = args.output.resolve()
@@ -35,7 +35,7 @@ def main():
             path.mkdir(mode=0o700)
             homes[name] = str(path)
         env = lab.game_env(CARGO_TARGET_DIR=target / "build", **homes)
-        subprocess.run(["cargo", "run", "--profile", "release" if args.bench else "dev", "-p",
+        subprocess.run([*lab.CARGO, "run", "--profile", "release" if args.bench else "dev", "-p",
                         "sunrise-client-render", "--example", "world_views", "--", str(output),
                         *(["--bench"] if args.bench else [])],
                        cwd=staged, env=env, check=True)

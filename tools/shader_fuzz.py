@@ -48,7 +48,7 @@ WORK = lab.LOCAL / "shader-fuzz"
 
 
 def build():
-    subprocess.run(["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-render-shaderpack",
+    subprocess.run([*lab.CARGO, "build", "--locked", "--profile", "fast", "-p", "sunrise-render-shaderpack",
                     "--example", "shader_fuzz"], cwd=lab.ROOT, check=True)
     return lab.binary(lab.cargo_target() / "fast" / "examples", "shader_fuzz")
 

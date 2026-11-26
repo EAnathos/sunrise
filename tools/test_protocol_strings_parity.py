@@ -84,7 +84,7 @@ def main():
          '-d', classes, source], 'compile-java')
     run(['java', '-cp', str(classes) + os.pathsep + cp,
          'dev.sunriselab.parity.VanillaProtocolStringsOracle', build / 'inputs.txt', build / 'java.txt'], 'java')
-    run(['cargo', 'build', '--locked', '-p', 'sunrise-protocol', '--example', 'protocol_strings_probe'], 'compile-rust')
+    run([*lab.CARGO, 'build', '--locked', '-p', 'sunrise-protocol', '--example', 'protocol_strings_probe'], 'compile-rust')
     binary = lab.cargo_target() / 'debug/examples' / ('protocol_strings_probe.exe' if os.name == 'nt' else 'protocol_strings_probe')
     run([binary, build / 'inputs.txt', build / 'rust.txt'], 'rust')
     matched = base.compare(build / 'java.txt', build / 'rust.txt')

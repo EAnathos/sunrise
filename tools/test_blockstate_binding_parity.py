@@ -70,8 +70,8 @@ def main():
     assert len(facts)==1288 and sum(len(v['states']) for v in facts.values())==35727, 'Incomplete state definitions'
     for i,row in enumerate(corpus(facts)):rows.append(dict(name=f'synthetic/{i}',**row))
     inputs=build/'inputs.jsonl';inputs.write_text(''.join(json.dumps(row)+'\n' for row in rows));fixtures=base.source_hashes([inputs,facts_path])
-    run(['cargo','build','--locked','-p','sunrise-assets','--example','blockstate_binding_fixture'],'compile-rust')
-    metadata=json.loads(subprocess.check_output(['cargo','metadata','--locked','--no-deps','--format-version','1'],cwd=lab.ROOT));binary=Path(metadata['target_directory'])/'debug/examples'/('blockstate_binding_fixture.exe' if os.name=='nt' else 'blockstate_binding_fixture')
+    run([*lab.CARGO,'build','--locked','-p','sunrise-assets','--example','blockstate_binding_fixture'],'compile-rust')
+    metadata=json.loads(subprocess.check_output([*lab.CARGO,'metadata','--locked','--no-deps','--format-version','1'],cwd=lab.ROOT));binary=Path(metadata['target_directory'])/'debug/examples'/('blockstate_binding_fixture.exe' if os.name=='nt' else 'blockstate_binding_fixture')
     run([binary,inputs,build/'rust.jsonl',facts_path],'rust');run(['java','-Xmx512M','-cp',classpath,'dev.sunriselab.parity.VanillaBlockStateBindingOracle',inputs,build/'client.jsonl'],'client')
     rejected=decoding.canonicalize(build/'client.jsonl');decoding.canonicalize(build/'rust.jsonl');native=[json.loads(line) for line in (build/'client.jsonl').read_text().splitlines()];rust=[json.loads(line) for line in (build/'rust.jsonl').read_text().splitlines()]
     for left,right in zip(native,rust,strict=True):

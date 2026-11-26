@@ -134,7 +134,7 @@ def main():
 
     run(["javac", "--release", lock["minecraft"]["java_major"], "-proc:none", "-cp", dependencies, "-d", classes,
          oracle], "compile-java")
-    run(["cargo", "build", "--profile", args.profile, "-p", "sunrise-client-render", "--example",
+    run([*lab.CARGO, "build", "--profile", args.profile, "-p", "sunrise-client-render", "--example",
          "gui_sprite_scaling_probe"], "compile-rust")
     target = lab.cargo_target() / ("debug" if args.profile == "dev" else "release")
     run([lab.binary(target / "examples", "gui_sprite_scaling_probe"), inputs, build / "rust.jsonl"], "rust")

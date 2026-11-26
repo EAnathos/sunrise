@@ -14,6 +14,7 @@ from pathlib import Path
 
 # The repository root, appended so a script run finds `tools` without shadowing anything already importable.
 sys.path.append(str(Path(__file__).resolve().parents[1]))
+from tools import lab  # noqa: E402
 from tools.ci import rust_changes, test_scope  # noqa: E402
 
 
@@ -35,9 +36,9 @@ def plan(workspace, paths):
     if chosen is None:
         why = ["the whole workspace: a changed file belongs to no crate (Cargo.lock, .cargo/, .github/, tools/ ...)"]
         return [
-            ["cargo", "fmt", "--all", "--", "--check"],
-            ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
-            ["cargo", "test", "--locked", "--workspace", "--lib", "--bins", "--tests"],
+            [*lab.CARGO, "fmt", "--all", "--", "--check"],
+            [*lab.CARGO, "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+            [*lab.CARGO, "test", "--locked", "--workspace", "--lib", "--bins", "--tests"],
         ], why
     changed = set()
     for path in paths:
@@ -48,9 +49,9 @@ def plan(workspace, paths):
     packages = [part for name in sorted(chosen) for part in ("-p", name)]
     fmt = [part for name in sorted(changed & chosen) for part in ("-p", name)]
     return [
-        ["cargo", "fmt", *fmt, "--", "--check"],
-        ["cargo", "clippy", *packages, "--all-targets", "--locked", "--", "-D", "warnings"],
-        ["cargo", "test", "--locked", *packages, "--lib", "--bins", "--tests"],
+        [*lab.CARGO, "fmt", *fmt, "--", "--check"],
+        [*lab.CARGO, "clippy", *packages, "--all-targets", "--locked", "--", "-D", "warnings"],
+        [*lab.CARGO, "test", "--locked", *packages, "--lib", "--bins", "--tests"],
     ], why
 
 

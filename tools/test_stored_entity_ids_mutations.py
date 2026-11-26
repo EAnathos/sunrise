@@ -10,6 +10,8 @@ import os
 import signal
 import subprocess
 
+import lab
+
 
 def terminate(signum, _frame):
     raise SystemExit(128 + signum)
@@ -166,7 +168,7 @@ for case in cases:
         assert found >= 0, name
     try:
         path.write_text(original[:found] + case.after + original[found + len(before):])
-        result = subprocess.run(['cargo', 'test', '-p', 'sunrise-client', '--lib', case.test, '--', '--ignored'], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        result = subprocess.run([*lab.CARGO, 'test', '-p', 'sunrise-client', '--lib', case.test, '--', '--ignored'], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout
         (artifacts / f'pr1e1-mutation-{name}.log').write_text(output)
         assert result.returncode == 101 and 'test result: FAILED.' in output and 'panicked at' in output, (name, output[-4000:])
@@ -174,7 +176,7 @@ for case in cases:
     finally:
         path.write_text(original)
 for test in ('pending_ids_keep_counter_order', 'native_roots_keep_the_loaded_id', 'portal_ids_follow_only', 'pending_assignment_refuses_a_bound_zero', 'joins_follow_insertion_order'):
-    result = subprocess.run(['cargo', 'test', '-p', 'sunrise-client', '--lib', test, '--', '--ignored'], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run([*lab.CARGO, 'test', '-p', 'sunrise-client', '--lib', test, '--', '--ignored'], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (artifacts / f'pr1e1-restored-{test}.log').write_text(result.stdout)
     assert result.returncode == 0, (test, result.stdout[-4000:])
 print('Restored production source: all five focused regressions pass', flush=True)

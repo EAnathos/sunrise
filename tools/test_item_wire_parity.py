@@ -236,7 +236,7 @@ def main():
         print(f'Recorded {count} tooltip_style wire cases for {lock["minecraft"]["version"]}: {witness}')
         return
     witness, _ = write_tooltip_style_witness(lock, jars, oracle, fixtures, vanilla_rows)
-    run(['cargo', 'build', '--release', '-p', 'sunrise-protocol', '--example', 'item_wire_probe'], 'compile-rust')
+    run([*lab.CARGO, 'build', '--release', '-p', 'sunrise-protocol', '--example', 'item_wire_probe'], 'compile-rust')
     binary = lab.cargo_target() / 'release/examples' / ('item_wire_probe.exe' if os.name == 'nt' else 'item_wire_probe')
     run([binary, vanilla_path, rust_path], 'rust')
     failures, stacks, covered = compare(vanilla_rows, read(rust_path))
@@ -247,7 +247,7 @@ def main():
     wire_log = build / 'tooltip-style-wire-test.log'
     with wire_log.open('w', encoding='utf-8') as log:
         result = subprocess.run(
-            ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact',
+            [*lab.CARGO, 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact',
              TOOLTIP_STYLE_WIRE_TEST],
             cwd=lab.ROOT, timeout=3600, stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, 'SUNRISE_TOOLTIP_STYLE_WIRE_WITNESS': str(witness.resolve())},

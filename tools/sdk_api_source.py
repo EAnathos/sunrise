@@ -42,6 +42,8 @@ else:
     import prebuilt_game
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 API = "sunrise-mod-api"
 GENERATED = "generated"
 ROOT_TOKEN = "{sunrise-api-source-root}"
@@ -303,7 +305,7 @@ def requested_features(metadata: dict, crate: Crate, manifest: dict,
 
 
 def tree(folder: Path, package: str, environment: dict | None = None) -> str:
-    return run(["cargo", "tree", "--locked", "--offline", "-p", package, "-e", "normal", "--target",
+    return run([*lab.CARGO, "tree", "--locked", "--offline", "-p", package, "-e", "normal", "--target",
                 prebuilt_game.rustc_host(), "--prefix", "depth", "-f", "{p}|{f}"], cwd=folder, env=environment)
 
 
@@ -374,7 +376,7 @@ def lock_disagreements(slice_lock: dict, game_lock: dict) -> list[str]:
 
 
 def build_messages(arguments: list[str], target_dir: Path) -> list[dict]:
-    output = run(["cargo", "check", "--locked", "-p", API, "--message-format", "json",
+    output = run([*lab.CARGO, "check", "--locked", "-p", API, "--message-format", "json",
                   *arguments], cwd=ROOT,
                  env={**os.environ, "CARGO_TARGET_DIR": str(target_dir)})
     return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
@@ -449,7 +451,7 @@ def build(out: Path) -> dict[str, bytes]:
     it first: a refused build leaves OUT as it was."""
     if out.exists() and any(out.iterdir()):
         raise Refusal("E_OUT_NOT_EMPTY", f"{out} is not empty")
-    metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
+    metadata = json.loads(run([*lab.CARGO, "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
     workspace_root = Path(metadata["workspace_root"])
     crates = closure(metadata)
     by_name = {crate.name: crate for crate in crates}
@@ -485,7 +487,7 @@ def build(out: Path) -> dict[str, bytes]:
             (staged / path).write_bytes(data)
         # Cargo keeps the game's pins and drops the packages the API does not use.
         shutil.copyfile(workspace_root / "Cargo.lock", staged / "Cargo.lock")
-        run(["cargo", "metadata", "--format-version", "1"], cwd=staged, env=isolated())
+        run([*lab.CARGO, "metadata", "--format-version", "1"], cwd=staged, env=isolated())
         files["Cargo.lock"] = (staged / "Cargo.lock").read_bytes()
         disagreeing = lock_disagreements(tomllib.loads(files["Cargo.lock"].decode()),
                                          tomllib.loads((workspace_root / "Cargo.lock").read_text()))
@@ -595,20 +597,20 @@ def check(api: Path, scratch: Path) -> None:
     # Each is the root of its own workspace: cargo climbs to no folder above it.
     for folder, expected in ((mod, mod / "Cargo.toml"),
                              (mod / MOD_PATH / "crates" / API, mod / MOD_PATH / "Cargo.toml")):
-        found = json.loads(run(["cargo", "locate-project", "--workspace"], cwd=folder, env=environment))["root"]
+        found = json.loads(run([*lab.CARGO, "locate-project", "--workspace"], cwd=folder, env=environment))["root"]
         if Path(found) != expected:
             raise Refusal("E_WORKSPACE_ESCAPE", f"{folder} belongs to {found}, not {expected}")
-    run(["cargo", "fetch"], cwd=mod, env=environment)
+    run([*lab.CARGO, "fetch"], cwd=mod, env=environment)
     timings = {}
     for label, command, folder in (
-            ("starter, host", ["cargo", "check", "--offline"], mod),
-            ("API source, host, all features", ["cargo", "check", "--offline", "--locked", "--workspace",
+            ("starter, host", [*lab.CARGO, "check", "--offline"], mod),
+            ("API source, host, all features", [*lab.CARGO, "check", "--offline", "--locked", "--workspace",
                                                 "--all-features"], mod / MOD_PATH)):
         started = time.monotonic()
         run(command, cwd=folder, env=environment)
         timings[label] = time.monotonic() - started
-    game = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
-    ours = json.loads(run(["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
+    game = json.loads(run([*lab.CARGO, "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
+    ours = json.loads(run([*lab.CARGO, "metadata", "--locked", "--offline", "--format-version", "1"],
                           cwd=mod / MOD_PATH, env=environment))
 
     game_tree = tree(ROOT, prebuilt_game.GAME)

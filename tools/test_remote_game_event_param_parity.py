@@ -60,7 +60,7 @@ def main():
                     'dev.sunriselab.parity.VanillaGameEventParamOracle', str(params), str(build / 'vanilla.txt')],
                    check=True)
     with (build / 'rust.txt').open('w') as out:
-        subprocess.run(['cargo', 'run', '--quiet', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
+        subprocess.run([*lab.CARGO, 'run', '--quiet', '-p', 'sunrise-client-lib', '--example', 'client_probe', '--',
                         'game_event_param_fixture', str(params)], cwd=lab.ROOT, stdout=out, check=True)
     matched = base.compare(build / 'vanilla.txt', build / 'rust.txt')
     print(f'Game event parameter parity passed: {matched} parameters give vanilla\'s game mode and curse sound')
