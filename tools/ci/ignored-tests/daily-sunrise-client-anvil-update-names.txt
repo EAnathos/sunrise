@@ -1,1 +1,2 @@
 sunrise-client game::stations::tests::anvil_update_restores_an_uncapped_result_with_too_expensive_false lib daily resources
+sunrise-client game::stations::tests::anvil_update_refuses_a_cheap_result_with_too_expensive_true lib daily resources

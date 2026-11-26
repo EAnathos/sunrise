@@ -3051,6 +3051,46 @@ mod tests {
         });
     }
 
+    /// A cheap result vanilla kept: a listener setting `too_expensive = true` refuses it, and the
+    /// cost stays what vanilla computed.
+    #[test]
+    #[ignore = "daily"]
+    fn anvil_update_refuses_a_cheap_result_with_too_expensive_true() {
+        use super::{AnvilResult, ItemStack, Kind, Station};
+        use mod_api::{AnvilUpdateEvent, Flow, Hooks, HostSide, ModEntry};
+
+        struct Listener;
+        #[mod_api::__subscriptions]
+        impl Hooks for Listener {
+            fn anvil_update(&self, _: HostSide<'_>, event: &mut AnvilUpdateEvent<'_>) -> Flow {
+                assert!(event.inputs.vanilla_result.output.is_some());
+                assert_eq!(event.inputs.vanilla_result.xp_cost, 3);
+                assert!(!event.edits.too_expensive);
+                event.edits.too_expensive = true;
+                Flow::Continue
+            }
+        }
+
+        let mods = vec![ModEntry::new("listener", Box::new(Listener))].into();
+        mod_platform::testing::with_mods(mods, || {
+            super::super::native_entity_refs::tests::with_game(|game| {
+                let mut station = Station::new(Kind::Anvil, [0; 3]);
+                let sword = ItemStack::new("minecraft:iron_sword", 1);
+                station.inputs[0] = Some(sword.clone());
+                station.anvil = AnvilResult {
+                    result: Some(sword),
+                    cost: 3,
+                    unclamped_cost: 3,
+                    ..Default::default()
+                };
+                game.update_anvil_answer(&mut station, "refuse");
+                assert_eq!(station.anvil.result, None);
+                assert!(station.anvil.too_expensive);
+                assert_eq!(station.anvil.cost, 3);
+            });
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn resource_tooltip_uses_inventory_lines_and_explicit_flags() {
