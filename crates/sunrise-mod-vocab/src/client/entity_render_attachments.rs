@@ -2,8 +2,8 @@
 use crate::{AttachmentError, AttachmentKey};
 use sunrise_mod_runtime::attachments::{Attachments, snapshot::SyncedAttachmentSnapshot};
 
-/// A general entity's last published generation of synced fields at render-state extraction.
-/// A refused generation does not replace the published one. Clones share the captured
+/// An entity's synced fields captured for render-state extraction.
+/// A refused sync does not replace received fields. Clones share the captured
 /// generation and do not see later sync updates.
 /// Snapshots compare by attachment key and canonical NBT value, regardless of generation
 /// identity within the same installation, compound iteration order, or which typed values

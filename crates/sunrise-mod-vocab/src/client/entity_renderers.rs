@@ -48,8 +48,10 @@ pub struct EntityRenderState {
     /// An item frame or glow item frame's own frame ([`ItemFrameRenderState`]); none for any
     /// other entity.
     pub item_frame: Option<ItemFrameRenderState>,
-    /// A general entity's immutable synced fields, including changes and removals received
-    /// since pairing. The snapshot stays fixed for this frame. `None` for other families.
+    /// The immutable synced attachments given to a registered general or living mob renderer.
+    /// The snapshot includes updates and removals received before extraction and never changes
+    /// afterwards, even if retained. It is empty when nothing was synced or the mob was made
+    /// just for a screen. `None` for other renderer families, living layers and pose hooks.
     pub attachments: Option<crate::EntityRenderAttachments>,
 }
 
@@ -140,9 +142,8 @@ pub struct ItemFrameRenderState {
 /// comes from [`EntityRenderState`].
 ///
 /// [`submit`](Self::submit) has no `Host`: it draws from what the state and `draw` give. A
-/// renderer that needs more reads it in a hook and keeps what it read. A general entity type's
-/// renderer (`declare_general_entity`) reads its synced fields from the snapshot in
-/// [`EntityRenderState::attachments`].
+/// renderer that needs more reads it in a hook and keeps what it read. General and living mob
+/// renderers read synced fields from the snapshot in [`EntityRenderState::attachments`].
 pub trait EntityRenderer: Send + Sync + 'static {
     /// `EntityRenderer.submit`: draw `entity` with `draw`'s helpers (`quad`, `cube`, `block`,
     /// `item`, `model_part`) under its pose stack, which starts at the entity's position, not

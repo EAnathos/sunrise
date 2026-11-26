@@ -13,7 +13,9 @@ pub use mod_api::game::{MobRender, PlayerRender};
 
 use super::{Game, native_block_entity_draw::BlockEntityDraw};
 use glam::{DVec3, Mat4};
-use mod_api::{EntityRenderState, FrameModel, HookId};
+use mod_api::{
+    __private::game::capture_entity_render_attachments, EntityRenderState, FrameModel, HookId,
+};
 use std::cell::RefCell;
 use sunrise_client::{
     block_entity_render::diffuse_lights,
@@ -21,6 +23,7 @@ use sunrise_client::{
     mesher::Vertex,
     mobs::{Mob, Species, anim, render, villager},
 };
+use sunrise_mod_runtime::attachments::{Attachments, Holder};
 
 /// What the frame's entity pass decided about the mods' render hooks: whether any mod listens to
 /// the pair (asked once a frame), and the entities a pre hook canceled.
@@ -242,6 +245,27 @@ impl Game<'_> {
         FRAME.with_borrow_mut(|frame| frame.canceled.insert(id));
         false
     }
+    /// Extract the state for a resolved replacement renderer, not for layers or pose hooks.
+    /// A live mob (including a preview of it) has a client attachment holder; a mob made for a
+    /// screen does not. Either way the renderer gets a frozen generation, empty if nothing was
+    /// synced. Use the same capture as general entity renderers, including the installation epoch.
+    pub(super) fn living_renderer_state(
+        &self,
+        mob: &Mob,
+        partial: f32,
+        camera: DVec3,
+        attachment_entity: Option<u32>,
+    ) -> EntityRenderState {
+        let synced = attachment_entity
+            .and_then(|id| self.remote.as_ref()?.attachments.get(&Holder::Entity(id)));
+        let mut state = entity_render_state(mob, mob.id, partial, camera);
+        state.attachments = Some(match synced {
+            Some(synced) => capture_entity_render_attachments(synced),
+            None => capture_entity_render_attachments(&Attachments::default()),
+        });
+        state
+    }
+
     /// The renderer a mod registered for `mob`'s type (`register_entity_renderers`), drawn in place
     /// of its model and its vanilla layers, from a draw at its feet, not turned: true when it
     /// drew. False when none is registered for the type, when it returns an `Err` for this draw
@@ -257,7 +281,14 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) -> bool {
         self.mod_living_renderer_geometry_with_view(
-            mob, partial, camera, None, light, in_level, out,
+            mob,
+            partial,
+            camera,
+            None,
+            Some(mob.id),
+            light,
+            in_level,
+            out,
         )
     }
 
@@ -269,6 +300,7 @@ impl Game<'_> {
         partial: f32,
         render_origin: DVec3,
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        attachment_entity: Option<u32>,
         light: u32,
         in_level: bool,
         out: &mut Vec<Vertex>,
@@ -277,7 +309,7 @@ impl Game<'_> {
             return false;
         };
         let view_camera = explicit_view.map_or(render_origin, |v| DVec3::from(v.camera.position));
-        let entity = entity_render_state(mob, mob.id, partial, view_camera);
+        let entity = self.living_renderer_state(mob, partial, view_camera, attachment_entity);
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);

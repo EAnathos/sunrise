@@ -255,6 +255,62 @@ fn a_registered_living_type_draws_its_renderer_in_place_of_its_model() {
 
 #[test]
 #[ignore = "daily"]
+fn a_living_renderer_keeps_its_client_synced_attachment_generation() {
+    use mod_api::{AttachmentCodec, AttachmentDescriptor, AttachmentError};
+    use sunrise_core::nbt::Tag;
+    use sunrise_mod_runtime::attachments::{AttachmentSync, Holder};
+    use sunrise_protocol::attachment_sync::Message;
+
+    mod_platform::testing::with_mods(Default::default(), || {
+        crate::game::item_entities::thrown_items_tests::with_remote_game(|game| {
+            let key = mod_api::testing::install_attachment_fixture(
+                "living_render",
+                AttachmentDescriptor::new("living_render:mark", || 0i32).sync(AttachmentCodec {
+                    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
+                    decode: |value| match value.get(&"n".into()) {
+                        Some(Tag::Int(n)) => Ok(*n),
+                        _ => Err(AttachmentError::Decode),
+                    },
+                }),
+            );
+            let id = 77;
+            game.spawn_entity(id as i32, "minecraft:zombie", [0.5, 64.0, 0.5], [0.0; 3]);
+            let capture = |game: &Game<'_>, attachment_entity| {
+                let mob = game.mobs.iter().find(|mob| mob.id == id).unwrap();
+                game.living_renderer_state(mob, 0.5, CAMERA, attachment_entity)
+                    .attachments
+                    .unwrap()
+            };
+            let sync = |game: &mut Game<'_>, replace, n: Option<i32>| {
+                game.remote_attachment_sync(Message {
+                    holder: Holder::Entity(id),
+                    replace,
+                    changes: vec![AttachmentSync {
+                        namespace: "living_render".into(),
+                        name: "mark".into(),
+                        value: n.map(|n| [("n".into(), Tag::Int(n))].into()),
+                    }],
+                });
+            };
+
+            assert_eq!(capture(game, Some(id)).get(&key), Ok(None));
+            sync(game, true, Some(7));
+            let paired = capture(game, Some(id));
+            assert_eq!(capture(game, None).get(&key), Ok(None));
+            sync(game, false, Some(11));
+            let updated = capture(game, Some(id));
+            sync(game, false, None);
+
+            assert_eq!(capture(game, Some(id)).get(&key), Ok(None));
+            // Read the held generations for the first time after the live binding is gone.
+            assert_eq!(paired.get(&key), Ok(Some(&7)));
+            assert_eq!(updated.get(&key), Ok(Some(&11)));
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn a_screens_entity_keeps_the_layers_beside_a_registered_renderer() {
     in_scene(
         "a_screens_entity_keeps_the_layers_beside_a_registered_renderer",
@@ -268,7 +324,7 @@ fn a_screens_entity_keeps_the_layers_beside_a_registered_renderer() {
             let at = sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5);
             let zombie = Mob::new_remote(93, kind, at, 0.0);
             let mut out = Vec::new();
-            game.gui_entity_geometry(&zombie, &mut out);
+            game.gui_entity_geometry(&zombie, None, &mut out);
             // Seen from its feet: the renderer's quad 100 up, then the layer's 200 up.
             let heights: Vec<f32> = out
                 .chunks(4)

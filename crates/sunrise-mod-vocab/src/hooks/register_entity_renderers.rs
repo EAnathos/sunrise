@@ -13,8 +13,8 @@ pub trait Hooks {
     /// experience orbs (in place of the billboarded orb quad) and of paintings (in place of the
     /// painting's quads) and of item frames and glow item frames (in place of the frame model and
     /// the item or map on its face);
-    /// general entity types draw only through their renderer, if registered. That renderer reads
-    /// the published generation of synced attachments through `EntityRenderState::attachments`.
+    /// general entity types draw only through their renderer, if registered. General and living
+    /// mob renderers read their frozen synced attachments through `EntityRenderState::attachments`.
     /// Other entity families keep their own drawing, including the dragon and end crystals. General, living,
     /// primed TNT and experience orb renderers submit at each entity's slot in level join order.
     /// If this listener panics, none of its registrations take effect.
@@ -62,9 +62,9 @@ reference's names. What it draws replaces the type's own drawing (a thrown type'
 type's model and its vanilla layers, held items and worn blocks included); the glowing outline still
 draws around it. Entities of a type share the one
 renderer, whose `submit` has no `Host` and no level: a renderer that needs the world reads it in a
-hook. A general entity type (`declare_general_entity`) draws only through its renderer. Its
-`EntityRenderState::attachments` holds the immutable generation captured before submission, and is
-`None` only for other entity families.
+hook. A general entity type (`declare_general_entity`) draws only through its renderer. The render state
+of a general entity or living mob holds a frozen snapshot of synced attachments in
+`EntityRenderState::attachments`, empty if nothing was synced.
 
 A later registration for a type replaces the earlier one, whichever mod made it, as in NeoForge. When
 resources load, a registration for a type the game does not know is logged with the type's id and left

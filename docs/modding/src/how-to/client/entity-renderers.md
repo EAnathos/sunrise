@@ -49,7 +49,7 @@ impl EntityRenderer for Bolt {
 | `orb_value` | An experience orb's value (`ExperienceOrb.DATA_VALUE`); none for any other entity. |
 | `painting` | A painting's own frame (`PaintingRenderState`, below); none for any other entity. |
 | `item_frame` | An item frame or glow item frame's own frame (`ItemFrameRenderState`, below); none for any other entity. |
-| `attachments` | A general entity's frozen synced attachments (below); none for other entity families. |
+| `attachments` | Frozen synced attachments for general and living mob renderers; none for other entity families. |
 
 The pose stack starts at the entity's interpolated position, in blocks, and is not turned. `draw`
 also has the partial tick, the game time and the entity's light. What `submit` draws replaces the
@@ -114,6 +114,12 @@ position.
 
 A living entity's state has `living: Some(LivingRenderState)`, NeoForge's `LivingEntityRenderState`
 under the same names. Angles are in degrees, interpolated to the frame.
+
+For a living mob drawn by its registered renderer, `attachments` is `Some` with the same frozen
+snapshot type used by general entities. It contains synced values already received by the client,
+including when previewing an existing mob in a screen. A mob made just for a screen has an empty
+snapshot. Read it with `snapshot.get(&key)` as above. Layers and `living_model_posed` do not receive
+these snapshots. Players, armour stands and the ender dragon still draw through their own routes.
 
 | `LivingRenderState` | Meaning |
 | --- | --- |

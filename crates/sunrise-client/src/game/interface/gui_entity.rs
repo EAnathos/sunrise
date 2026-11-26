@@ -8,8 +8,7 @@
 //!
 //! Nothing here runs unless a mod calls `DrawContext::entity`. The buffers and
 //! the entities made for `GuiEntity::Kind` are kept per thread and reused, so a
-//! screen drawing the same entity every frame makes it once and allocates
-//! nothing once the buffers have grown.
+//! screen drawing the same entity every frame makes it once.
 use super::stock_layer_mask::StockLayerMask;
 use super::{Game, commands::Target};
 use glam::{DVec3, Mat4, Vec3};
@@ -133,7 +132,8 @@ impl Game<'_> {
         };
         pose(mob, turned);
         scratch.verts.clear();
-        self.gui_entity_geometry(mob, &mut scratch.verts);
+        let attachment_entity = matches!(entity, GuiEntity::Existing(_)).then_some(mob.id);
+        self.gui_entity_geometry(mob, attachment_entity, &mut scratch.verts);
         let height = mob.height();
         // PictureInPictureRenderer: the box centre, (size, size, -size); then
         // the translation and Rz(pi) * Rx(the look's pitch).
@@ -244,7 +244,12 @@ impl Game<'_> {
     /// `mob`'s geometry around its feet, as the world draws it: a mod's
     /// renderer for its type in place of its model, else the model; then the
     /// mods' layers. Full bright, seen from its own position.
-    pub(in crate::game) fn gui_entity_geometry(&self, mob: &Mob, out: &mut Vec<Vertex>) {
+    pub(in crate::game) fn gui_entity_geometry(
+        &self,
+        mob: &Mob,
+        attachment_entity: Option<u32>,
+        out: &mut Vec<Vertex>,
+    ) {
         let p = mob.position;
         let origin = DVec3::new(p.x, p.y, p.z);
         let camera = mod_api::Camera {
@@ -270,17 +275,19 @@ impl Game<'_> {
             false,
             &[],
         );
-        self.gui_entity_geometry_at(mob, 1.0, origin, Some(&view), out);
+        self.gui_entity_geometry_at(mob, 1.0, origin, Some(&view), attachment_entity, out);
     }
 
     /// `gui_entity_geometry` at `partial` into the tick, around `camera`: what a screen
-    /// scene's entities submit, in the scene's own coordinates.
+    /// scene's entities submit, in the scene's own coordinates. Only a preview of an existing
+    /// entity names a client attachment holder in `attachment_entity`.
     pub(in crate::game) fn gui_entity_geometry_at(
         &self,
         mob: &Mob,
         partial: f32,
         camera: DVec3,
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        attachment_entity: Option<u32>,
         out: &mut Vec<Vertex>,
     ) {
         let is_player = &*mob.kind.id == "minecraft:player";
@@ -293,6 +300,7 @@ impl Game<'_> {
             partial,
             camera,
             explicit_view,
+            attachment_entity,
             FULL_BRIGHT,
             false,
             out,

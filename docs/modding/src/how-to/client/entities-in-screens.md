@@ -32,8 +32,8 @@ An entity made for a screen is built for drawing only, as a client's copy of a s
 `register_goals` or behaviour registration runs for it, with or without `data`.
 
 The game keeps the last few entities it made from a type and its data, so a screen that draws the same one every
-frame makes it once, as a Java screen that keeps its `LivingEntity` does. Drawing allocates nothing once its buffers
-have grown, except one copy of an existing entity a frame (vanilla's `createRenderState` makes one too).
+frame makes it once, as a Java screen that keeps its `LivingEntity` does. An existing entity is copied for
+each frame.
 
 ## How it is drawn
 
@@ -43,8 +43,9 @@ have grown, except one copy of an existing entity a frame (vanilla's `createRend
 - **Placed.** The entity's middle is at the box's centre, `size` GUI pixels a block, moved down by `offset_y`
   blocks, and what lies outside the box is cut off.
 - **Drawn as in the world.** A mod's renderer for the type ([entity renderers](entity-renderers.md)) draws in place of
-  the model, else the type's model; then, either way, the layers mods added ([entity layers](entity-layers.md)). Custom entity
-  model animations see `is_in_gui`.
+  the model, else the type's model; then, either way, the layers mods added ([entity layers](entity-layers.md)).
+  A registered renderer gets the synced attachment snapshot of an existing mob, or an empty snapshot for a mob
+  made for the screen. Custom entity model animations see `is_in_gui`.
 - **Lit as vanilla's.** Full bright, shaded by `Lighting.ENTITY_IN_UI`'s two lights, back faces culled, with a
   depth of its own.
 

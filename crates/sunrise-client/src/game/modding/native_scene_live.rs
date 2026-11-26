@@ -334,6 +334,7 @@ impl Game<'_> {
         let Live {
             tick,
             engine,
+            entities,
             mobs,
             verts,
             ..
@@ -346,14 +347,17 @@ impl Game<'_> {
             view,
             Some(scene_clock),
             |quads, render_view| {
-                for mob in mobs.iter() {
+                for (entity, mob) in entities.iter().zip(mobs.iter()) {
                     verts.clear();
                     // `DrawContext::entity`'s submission, in the scene's coordinates.
+                    let attachment_entity =
+                        matches!(entity, GuiEntity::Existing(_)).then_some(mob.id);
                     self.gui_entity_geometry_at(
                         mob,
                         partial,
                         DVec3::ZERO,
                         Some(render_view),
+                        attachment_entity,
                         verts,
                     );
                     entity_quads(verts, quads);
