@@ -703,6 +703,30 @@ impl Game<'_> {
         let state = self.level_block_state(level, pos)?;
         Some(self.res.behaviours().is_redstone_conductor(state))
     }
+    /// `BlockState.isSuffocating(level, pos)` of a supplied state at `pos`, through the
+    /// suffocation rules entities use: a closed-shulker rule reads the shulker box at `pos`
+    /// (`Blocks.shulkerBox`: no `ShulkerBoxBlockEntity` there counts as closed), a full-shape
+    /// rule reads the shape published or offset at `pos`. None for an unavailable level, an
+    /// unloaded or out-of-height `pos`, and a state outside the registry.
+    pub(super) fn level_state_is_suffocating(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockStateId,
+    ) -> Option<bool> {
+        let world = self.native_level_read_world(level)?;
+        if !world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return None;
+        }
+        let mut scene = sunrise_client::collisions::SceneCollisions {
+            world,
+            binding: self.collision,
+            subject: None,
+        };
+        self.level_suffocation()
+            .is_suffocating(&mut scene, state, pos)
+            .ok()
+    }
     /// Preview a held tool's transformation without changing the block or stack. The existing
     /// block-tool hook fires with `simulated` true; listeners must not mutate the level in a
     /// simulation. The player must be live in the level in place, and the block must be loaded;

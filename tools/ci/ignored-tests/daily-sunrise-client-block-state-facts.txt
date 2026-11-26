@@ -1,2 +1,4 @@
 # The level conductor read builds a game level over the prepared block registry.
 sunrise-client game::native_entity_refs::tests::level_reads_whether_a_block_conducts_redstone lib daily resources
+# The level suffocation read builds a game level over the prepared block registry.
+sunrise-client game::native_entity_refs::tests::level_reads_whether_a_supplied_state_suffocates_at_a_position lib daily resources
