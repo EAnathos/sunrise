@@ -155,6 +155,17 @@ struct ModRenderTarget {
     depth: Option<DepthAttachment>,
 }
 
+impl ModRenderTarget {
+    /// Whether `mip_level` is a level of this target's chain: the one level check of rendering
+    /// into a target.
+    fn check_mip_level(&self, mip_level: u32) -> Result<(), RenderTargetError> {
+        if mip_level >= self.mip_levels {
+            return Err(RenderTargetError::InvalidMipLevels);
+        }
+        Ok(())
+    }
+}
+
 /// Generational store of mod-owned offscreen GPU render targets (`RenderTargetRef`).
 pub struct ModRenderTargets {
     next_generation: u64,
@@ -562,6 +573,17 @@ impl ModRenderTargets {
         Ok((depth.view_id, depth.sample_view.clone()))
     }
 
+    /// Check that `owner` may render into mip level `mip_level` of `handle`, with the refusals
+    /// [`Self::resolve_target`] gives and without making any view.
+    pub fn validate_target(
+        &self,
+        owner: Option<&'static str>,
+        handle: RenderTargetRef,
+        mip_level: u32,
+    ) -> Result<(), RenderTargetError> {
+        self.get_owned(owner, handle)?.check_mip_level(mip_level)
+    }
+
     /// Snapshot the views of mip level `mip_level` and format metadata for executing an
     /// [`OffscreenPass`]; `size` is that level's size
     /// (`GpuTextureView.getWidth(mipLevel)`, `getHeight(mipLevel)`).
@@ -572,9 +594,7 @@ impl ModRenderTargets {
         mip_level: u32,
     ) -> Result<ResolvedOffscreenTarget, RenderTargetError> {
         let entry = self.get_owned(owner, handle)?;
-        if mip_level >= entry.mip_levels {
-            return Err(RenderTargetError::InvalidMipLevels);
-        }
+        entry.check_mip_level(mip_level)?;
         Ok(ResolvedOffscreenTarget {
             handle,
             size: [
@@ -846,6 +866,20 @@ impl super::mod_gpu::ModGpuResources {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve_depth(owner, target, filterable)
+    }
+
+    /// Check a pass's target, owner and mip level without making views (see
+    /// [`ModRenderTargets::validate_target`]).
+    pub fn validate_mod_render_target(
+        &self,
+        owner: Option<&'static str>,
+        target: RenderTargetRef,
+        mip_level: u32,
+    ) -> Result<(), RenderTargetError> {
+        self.render_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .validate_target(owner, target, mip_level)
     }
 
     /// Snapshot attachment views for executing an [`OffscreenPass`].

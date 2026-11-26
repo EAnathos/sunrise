@@ -1031,10 +1031,10 @@ impl FrameGraphContext for GameFrameGraphContext<'_, '_> {
         };
         let owner = mod_api::content::crash::current_native_mod();
         // Validate imported mod render target ownership/liveness, and the mip level the pass
-        // renders into, up front.
+        // renders into, up front; the views are resolved where the pass runs.
         if let FrameTarget::Mod(rt) = desc.target {
             renderer
-                .resolve_mod_render_target(owner, rt, desc.mip_level)
+                .validate_mod_render_target(owner, rt, desc.mip_level)
                 .map_err(FrameGraphError::InvalidTarget)?;
         }
         for &t in desc.reads.iter().chain(desc.writes.iter()) {
