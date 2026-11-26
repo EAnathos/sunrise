@@ -250,6 +250,13 @@ pub struct Appearance {
     pub faces: u8,
 }
 
+impl Appearance {
+    /// New.
+    pub const fn new(state: BlockState, faces: u8) -> Self {
+        Self { state, faces }
+    }
+}
+
 /// The result of previewing a tool's block transformation. Applying it is a separate action.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
