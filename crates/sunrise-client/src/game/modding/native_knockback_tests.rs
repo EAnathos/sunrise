@@ -130,6 +130,11 @@ const PUSH: Knock = Knock {
     z: 0.0,
 };
 
+// Probe doubles the strength in f32; the motion uses the widened result.
+fn doubled_push_velocity() -> Vec3 {
+    Vec3::new(f64::from(0.8_f32), 0.0, 0.0)
+}
+
 #[test]
 #[ignore = "daily"]
 fn the_bridge_names_the_attacker_and_what_it_holds() {
@@ -532,21 +537,21 @@ fn short_and_full_knockback_entries_fire_one_event_with_same_semantics() {
         with_detached_credit(game, 42, |level| {
             mob.knockback(level, 0.4, 1.0, 0.0, &hit, 0.0)
         });
-        assert_eq!(mob.velocity, Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(mob.velocity, doubled_push_velocity());
         assert_eq!(log.lock().unwrap().knocks.len(), 1, "mob, short entry");
 
         mob.velocity = Vec3::ZERO;
         with_detached_credit(game, 42, |level| {
             mob.knockback_full(level, 0.4, 1.0, 0.0, &hit, 0.0, false)
         });
-        assert_eq!(mob.velocity, Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(mob.velocity, doubled_push_velocity());
         assert_eq!(log.lock().unwrap().knocks.len(), 2, "mob, full entry");
 
         mob.velocity = Vec3::ZERO;
         with_detached_credit(game, 42, |level| {
             mob.knockback_full(level, 0.4, 1.0, 0.0, &hit, 0.0, true)
         });
-        assert_eq!(mob.velocity, Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(mob.velocity, doubled_push_velocity());
         assert_eq!(
             log.lock().unwrap().knocks.len(),
             3,
@@ -559,13 +564,13 @@ fn short_and_full_knockback_entries_fire_one_event_with_same_semantics() {
         game.knock_back_player(0.4, 1.0, 0.0, source(0), attack, 0.0);
         assert_eq!(
             game.player.as_ref().unwrap().velocity,
-            Vec3::new(0.8, 0.0, 0.0)
+            doubled_push_velocity()
         );
         game.player.as_mut().unwrap().velocity = Vec3::ZERO;
         game.knock_back_player_full(0.4, 1.0, 0.0, source(0), attack, 0.0, false);
         assert_eq!(
             game.player.as_ref().unwrap().velocity,
-            Vec3::new(0.8, 0.0, 0.0)
+            doubled_push_velocity()
         );
         assert_eq!(
             log.lock().unwrap().knocks.len(),
@@ -786,7 +791,7 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
         assert!(super::api_values::TryIntoApi::try_into_api(&broken_sword).is_err());
         game.inventory[game.selected] = Some(broken_sword);
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        assert_eq!(push(game), Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(push(game), doubled_push_velocity());
 
         log.lock().unwrap().cancel = true;
         assert_eq!(push(game), Vec3::ZERO);
@@ -794,11 +799,11 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
 
         game.inventory[game.selected] = Some(ItemStack::new("unknown:missing_blade", 1));
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        assert_eq!(push(game), Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(push(game), doubled_push_velocity());
 
         game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_sword", 0));
         game.offhand = Some(ItemStack::new("minecraft:air", 1));
-        assert_eq!(push(game), Vec3::new(0.8, 0.0, 0.0));
+        assert_eq!(push(game), doubled_push_velocity());
     });
 
     let sword = Some("minecraft:iron_sword".to_string());
@@ -964,7 +969,7 @@ fn credit_push(game: &mut super::Game<'_>) {
         &Damage::of(DamageKind::Generic),
         0.0,
     );
-    assert_eq!(mob.velocity, Vec3::new(0.8, 0.0, 0.0));
+    assert_eq!(mob.velocity, doubled_push_velocity());
 }
 
 #[test]
@@ -1100,7 +1105,7 @@ fn queued_player_hurts_select_the_current_source_not_an_older_hit_of_the_same_ty
         game.knock_back_player(0.4, 1.0, 0.0, source(0), &NO_ATTACK, 0.0);
         assert_eq!(
             game.player.as_ref().unwrap().velocity,
-            Vec3::new(0.8, 0.0, 0.0)
+            doubled_push_velocity()
         );
     });
     assert_eq!(
