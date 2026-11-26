@@ -889,7 +889,7 @@ pub(in crate::game) fn project_stack(
 ) -> Result<ApiStack, StackReadError> {
     #[cfg(test)]
     STACK_PROJECTIONS.set(STACK_PROJECTIONS.get() + 1);
-    let patch = sunrise_items::item_data::encode_extra_components(stack);
+    let patch = sunrise_items::item_data::live_component_patch(stack, false);
     projected_stack(metadata, patch)
 }
 
@@ -1312,7 +1312,7 @@ impl super::Game<'_> {
             vanilla_result: AnvilVanillaResult {
                 output: vanilla_output.as_ref(),
                 xp_cost: result.cost,
-                material_cost: i32::try_from(result.repair_item_count_cost).unwrap_or(i32::MAX),
+                material_cost: result.repair_item_count_cost,
                 uncapped_output: uncapped_output.as_ref(),
                 unclamped_xp_cost: result.unclamped_cost,
             },
@@ -1346,7 +1346,7 @@ impl super::Game<'_> {
             }
         }
         result.cost = edits.xp_cost.max(0);
-        result.repair_item_count_cost = edits.material_cost.max(0) as u32;
+        result.repair_item_count_cost = edits.material_cost.max(0);
         // `too_expensive` decides whether a result exists, as vanilla's drop does; taking it is
         // `AnvilMenu.mayPickup`'s, with no 40 check.
         result.too_expensive = edits.too_expensive;

@@ -20,7 +20,7 @@ pub struct AnvilResult {
     /// Level cost (the `cost` data slot).
     pub cost: i32,
     /// Material items consumed from the second slot on take.
-    pub repair_item_count_cost: u32,
+    pub repair_item_count_cost: i32,
     pub only_renaming: bool,
     /// The stack `createResult` made before the `cost >= 40` drop, finished as a kept result is
     /// (the repair cost and enchantments); `anvil_update`'s `uncapped_output`.

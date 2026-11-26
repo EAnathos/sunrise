@@ -530,7 +530,7 @@ impl Game<'_> {
             let snapshot = (pre || post).then(|| craft.try_into_api().ok()).flatten();
             // AnvilMenu.cost and repairItemCountCost, as onTake reads them first.
             let xp_cost = menu.data[0];
-            let material_cost = i32::try_from(menu.anvil.repair_count).unwrap_or(i32::MAX);
+            let material_cost = menu.anvil.repair_count;
             let inputs = snapshot
                 .as_ref()
                 .map(|(left, right, output)| AnvilCraftInputs {
@@ -1206,7 +1206,8 @@ impl Game<'_> {
     ) -> bool {
         let [x, y, z] = gs.pos;
         let name = &self.res.facts().get(self.world.block(x, y, z)).name;
-        StationKind::from_block(name) == Some(gs.kind) && g.within_block_range(gs.pos, 4.0)
+        StationKind::from_block(name) == Some(gs.kind)
+            && g.within_interaction_range(&self.loop_context, gs.pos, 4.0)
     }
 
     /// `LecternMenu.stillValid` (`Container.stillValidBlockEntity`): the block
@@ -1220,7 +1221,7 @@ impl Game<'_> {
         matches!(
             self.world.block_entities.get(&key),
             Some(BlockEntity::Lectern(l)) if l.book.is_some()
-        ) && g.within_block_range([key.0, key.1, key.2], 4.0)
+        ) && g.within_interaction_range(&self.loop_context, [key.0, key.1, key.2], 4.0)
     }
 
     /// One guest's lectern each tick: `stillValid` (the block entity, its book, the reach)

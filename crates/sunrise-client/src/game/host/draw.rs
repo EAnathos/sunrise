@@ -124,6 +124,7 @@ impl<'a, 'g> GameDrawContext<'a, 'g> {
     }
 }
 impl Drop for GameDrawContext<'_, '_> {
+    #[inline]
     fn drop(&mut self) {
         if let Some(clip) = self.clip.take() {
             clip.close(self.surface);
@@ -131,9 +132,11 @@ impl Drop for GameDrawContext<'_, '_> {
     }
 }
 impl DrawContext for GameDrawContext<'_, '_> {
+    #[inline]
     fn size(&self) -> [f32; 2] {
         self.game.native_size(&*self.surface)
     }
+    #[inline]
     fn item_model(&mut self, item: ItemKey, model: &str, at: [f32; 2], size: f32) -> bool {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
@@ -141,30 +144,37 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_item_model(&mut *self.surface, item, model, at, size)
     }
+    #[inline]
     fn quad(&mut self, points: [[f32; 2]; 4], argb: u32) {
         self.game.native_quad(&mut *self.surface, points, argb)
     }
+    #[inline]
     fn fill(&mut self, rect: [f32; 4], argb: u32) {
         self.game.native_fill(&mut *self.surface, rect, argb)
     }
+    #[inline]
     fn fill_gradient(&mut self, rect: [f32; 4], top: u32, bottom: u32) {
         self.game
             .native_fill_gradient(&mut *self.surface, rect, top, bottom)
     }
+    #[inline]
     fn sprite(&mut self, name: &str, src: [f32; 4], dst: [f32; 4], tint: Option<u32>) -> bool {
         self.game
             .native_sprite(&mut *self.surface, name, src, dst, tint)
     }
+    #[inline]
     fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
         };
         self.game.native_item(&mut *self.surface, item, at, size)
     }
+    #[inline]
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
         self.game
             .native_text(&mut *self.surface, text, at, argb, shadow)
     }
+    #[inline]
     fn text_with_font(
         &mut self,
         font: &Identifier,
@@ -195,6 +205,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
             name,
         ))
     }
+    #[inline]
     fn with_tooltip_font_raw(&self, font: &Identifier, f: &mut dyn FnMut(&dyn TooltipFont)) {
         if let Some(active) = self.tooltip_font.filter(|active| active.id == font) {
             f(active);
@@ -202,10 +213,12 @@ impl DrawContext for GameDrawContext<'_, '_> {
             f(&EngineTooltipFont::new(&self.game.gui.atlas.font, font));
         }
     }
+    #[inline]
     fn text_scaled(&mut self, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
         self.game
             .native_text_scaled(&mut *self.surface, text, at, scale, argb, shadow)
     }
+    #[inline]
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
         let Ok(stack) = crate::game::api_values::stack_value(stack) else {
             return false;
@@ -213,6 +226,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_item_stack(&mut *self.surface, &stack, at, size)
     }
+    #[inline]
     fn draw_gui(
         &mut self,
         draw: &mut dyn FnMut(&mut dyn GuiCanvas) -> Result<(), GuiDrawError>,
@@ -225,10 +239,12 @@ impl DrawContext for GameDrawContext<'_, '_> {
             draw,
         )
     }
+    #[inline]
     fn gui_nine_slice(&mut self, sprite: &str, rect: [f32; 4], color: u32) {
         self.game
             .native_gui_nine_slice(&mut *self.surface, sprite, rect, color)
     }
+    #[inline]
     fn gui_tooltip(
         &mut self,
         lines: &[Text],
@@ -241,12 +257,15 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game.native_gui_tooltip(&mut *self.surface, &lines, at);
         Ok(())
     }
+    #[inline]
     fn text_width(&self, text: &str) -> f32 {
         self.game.native_text_width(&*self.surface, text)
     }
+    #[inline]
     fn fluid(&mut self, fluid: &str, at: [f32; 2], size: f32) {
         self.game.native_fluid(&mut *self.surface, fluid, at, size)
     }
+    #[inline]
     fn draw_scene(
         &mut self,
         rect: [f32; 4],
@@ -257,6 +276,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_draw_scene(&mut *self.surface, rect, &blocks, scene, view)
     }
+    #[inline]
     fn model_3d(
         &mut self,
         subject: mod_api::Gui3dSubject<'_>,
@@ -264,6 +284,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
     ) -> Result<(), mod_api::Gui3dError> {
         self.game.native_model_3d(&mut *self.surface, subject, view)
     }
+    #[inline]
     fn with_scissor(
         &mut self,
         rect: [f32; 4],
@@ -278,18 +299,22 @@ impl DrawContext for GameDrawContext<'_, '_> {
         });
         Ok(())
     }
+    #[inline]
     fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
         self.game
             .native_draw_entity(&mut *self.surface, entity, view)
     }
+    #[inline]
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         self.game
             .native_draw_menu_background(&mut *self.surface, rect, in_world)
     }
+    #[inline]
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
         self.game
             .native_tiled_sprite(&mut *self.surface, sprite, rect, size, argb)
     }
+    #[inline]
     fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
         let Ok(stack) = crate::game::api_values::stack_value(stack) else {
             return;
@@ -299,63 +324,93 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
 }
 /// [`BlockEntityDrawContext`] on the game's `crate::game::native_block_entity_draw::BlockEntityDraw`.
-pub(crate) struct GameBlockEntityDrawContext<'a, 'g> {
+pub(crate) struct GameBlockEntityDrawContext<'a, 'g, 'v> {
     pub(crate) game: &'a Game<'g>,
-    pub(crate) surface: &'a mut crate::game::native_block_entity_draw::BlockEntityDraw,
+    pub(crate) surface: &'a mut crate::game::native_block_entity_draw::BlockEntityDraw<'v>,
 }
-impl<'a, 'g> GameBlockEntityDrawContext<'a, 'g> {
+impl<'a, 'g, 'v> GameBlockEntityDrawContext<'a, 'g, 'v> {
     pub(crate) fn new(
         game: &'a Game<'g>,
-        surface: &'a mut crate::game::native_block_entity_draw::BlockEntityDraw,
+        surface: &'a mut crate::game::native_block_entity_draw::BlockEntityDraw<'v>,
     ) -> Self {
         Self { game, surface }
     }
 }
-impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
+impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
+    #[inline]
     fn push(&mut self) {
         self.game.native_draw_push(&mut *self.surface)
     }
+    #[inline]
     fn pop(&mut self) {
         self.game.native_draw_pop(&mut *self.surface)
     }
+    #[inline]
     fn translate(&mut self, by: [f32; 3]) {
         self.game.native_draw_translate(&mut *self.surface, by)
     }
+    #[inline]
     fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, pivot: [f32; 3]) {
         self.game
             .native_draw_rotate_about(&mut *self.surface, axis, degrees, pivot)
     }
+    #[inline]
     fn scale(&mut self, by: [f32; 3]) {
         self.game.native_draw_scale(&mut *self.surface, by)
     }
+    #[inline]
     fn keep(&mut self) {
         self.game.native_draw_keep(&mut *self.surface)
     }
+    #[inline]
+    fn view(&self) -> &WorldRenderView<'_> {
+        self.surface.view()
+    }
+    #[inline]
     fn partial(&self) -> f32 {
         self.game.native_draw_partial(&*self.surface)
     }
+    #[inline]
     fn game_time(&self) -> i64 {
         self.game.native_draw_game_time(&*self.surface)
     }
+    #[inline]
     fn animation_time(&self) -> f64 {
         self.game.native_draw_animation_time(&*self.surface)
     }
+    #[inline]
     fn light(&self) -> u32 {
         self.game.native_draw_light(&*self.surface)
     }
+    #[inline]
     fn set_light(&mut self, light: u32) {
         self.game.native_draw_set_light(&mut *self.surface, light)
     }
+    #[inline]
     fn level_light(&mut self) {
         self.game.native_draw_level_light(&mut *self.surface)
     }
+    #[inline]
     fn unlit(&mut self, on: bool) {
         self.game.native_draw_unlit(&mut *self.surface, on)
     }
+    #[inline]
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.game
             .native_draw_quad(&mut *self.surface, sprite, corners, uv, tint)
     }
+    #[inline]
+    fn textured_quad(
+        &mut self,
+        render_type: RenderTypeRef,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        self.game
+            .native_draw_textured_quad(&mut *self.surface, render_type, corners, uv, tint)
+    }
+    #[inline]
     fn cube(
         &mut self,
         from: [f32; 3],
@@ -366,12 +421,14 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         self.game
             .native_draw_cube(&mut *self.surface, from, to, faces, tint)
     }
+    #[inline]
     fn block(&mut self, state: BlockState) -> bool {
         let Ok(id) = state.try_into_engine(&()) else {
             return false;
         };
         self.game.native_draw_block(&mut *self.surface, id)
     }
+    #[inline]
     fn item(
         &mut self,
         stack: &ItemStack,
@@ -388,16 +445,20 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         self.game
             .native_draw_item(&mut *self.surface, &stack, display, owner_yaw, seed)
     }
+    #[inline]
     fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], degrees_per_tick: f32, phase: f32) {
         self.game
             .native_draw_spin(&mut *self.surface, axis, pivot, degrees_per_tick, phase)
     }
+    #[inline]
     fn still(&mut self) {
         self.game.native_draw_still(&mut *self.surface)
     }
+    #[inline]
     fn model(&mut self, model: ModelRef, tint: u32) -> Result<(), ModelError> {
         self.game.native_draw_model(&mut *self.surface, model, tint)
     }
+    #[inline]
     fn text(
         &mut self,
         text: &Text,
@@ -411,6 +472,7 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
             .game
             .native_draw_text(&mut *self.surface, &text, at, color, glowing, outline))
     }
+    #[inline]
     fn terrain_model(
         &mut self,
         model: ModelRef,
@@ -419,20 +481,40 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         self.game
             .native_draw_terrain_model(&mut *self.surface, model, options)
     }
+    #[inline]
     fn text_width(&self, text: &Text) -> f32 {
         let text = sunrise_client_lib::api_text::to_engine_inprocess(text);
         self.game.native_draw_text_width(&*self.surface, &text)
     }
+    #[inline]
     fn model_part(&mut self, part: &ModelPart, sprite: &str, tint: u32) -> bool {
         self.game
             .native_draw_model_part(&mut *self.surface, part, sprite, tint)
     }
+    #[inline]
+    fn instance_group(&mut self, group: InstanceGroupRef) -> Result<(), GroupError> {
+        self.game
+            .native_draw_instance_group(&mut *self.surface, group)
+    }
+    #[inline]
+    fn prepared_item(&mut self, item: PreparedItemRef) -> Result<(), ModelError> {
+        self.game
+            .native_draw_prepared_item(&mut *self.surface, item)
+    }
+    #[inline]
     fn fluid_box(&mut self, stack: &FluidStack, bounds: [f32; 6], options: FluidBoxOptions) {
         self.game
             .native_draw_fluid_box(&mut *self.surface, stack, bounds, options)
     }
+    #[inline]
+    fn block_entity(&mut self, entity: &SceneBlockEntity) -> Result<(), BlockEntityDrawRefusal> {
+        let state = entity.state.try_into_engine(&()).ok();
+        self.game
+            .native_draw_block_entity(&mut *self.surface, state, entity)
+    }
 }
-impl HandDrawContext for GameBlockEntityDrawContext<'_, '_> {
+impl HandDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
+    #[inline]
     fn render_arm(&mut self, arm: MainHand) {
         if let Some(normals) = self.surface.normal_pose() {
             self.game.submit_first_person_arm(
@@ -499,6 +581,37 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         self.game
             .native_world_draw_pipeline_quads(&mut *self.surface, pipeline, quads)
     }
+    fn draw_mesh(
+        &mut self,
+        pipeline: RenderPipelineRef,
+        mesh: MeshRef,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<(), PipelineDrawError> {
+        self.game
+            .native_world_draw_mesh(&mut *self.surface, pipeline, mesh, draw, bindings)
+    }
+    fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
+        self.game
+            .native_world_draw_indirect(&mut *self.surface, draw)
+    }
+    fn draw_vertices(
+        &mut self,
+        pipeline: RenderPipelineRef,
+        vertices: &[&[u8]],
+        indices: Option<(IndexFormat, &[u8])>,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<(), PipelineDrawError> {
+        self.game.native_world_draw_vertices(
+            &mut *self.surface,
+            pipeline,
+            vertices,
+            indices,
+            draw,
+            bindings,
+        )
+    }
     fn name_tag(
         &mut self,
         at: [f64; 3],
@@ -516,6 +629,23 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         self.game
             .native_world_draw_model_instances(&mut *self.surface, model, instances)
     }
+    fn with_pipeline_modifier(
+        &mut self,
+        modifier: PipelineModifierRef,
+        draw: &mut dyn FnMut(&mut dyn WorldDrawContext),
+    ) {
+        use mod_api::__private::game::Fields;
+        let pushed = self.surface.push_pipeline_modifier(modifier.fields().slot);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            draw(self);
+        }));
+        if pushed {
+            self.surface.pop_pipeline_modifier();
+        }
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
     fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) -> bool {
         let Some((static_name, ty)) = sunrise_client::mod_pipelines::lookup_pack_uniform(name)
         else {
@@ -532,13 +662,7 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         pipeline: RenderPipelineRef,
     ) -> Result<PackOverrideState, RenderPipelineError> {
         let slot = self.game.pack.render.mod_pipelines.slot(pipeline)?;
-        Ok(self
-            .game
-            .renderer
-            .as_ref()
-            .map_or(PackOverrideState::NoPack, |renderer| {
-                renderer.pack_override_state(slot as usize)
-            }))
+        Ok(self.game.pack_override_state(slot as usize))
     }
 }
 /// The only mod surface that appends CPU geometry for named passes.
@@ -580,6 +704,133 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         }
         self.surface.prepare_draw(stage, |surface| {
             self.game.native_world_draw_quads(surface, quads)
+        })
+    }
+
+    fn pipeline_quads(
+        &mut self,
+        stage: RenderLevelStage,
+        pipeline: RenderPipelineRef,
+        quads: &[PipelineQuad],
+    ) -> Result<PreparedWorldDraw, PipelineDrawError> {
+        if !stage.has_render_pass() {
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        let slot = self
+            .game
+            .pack
+            .render
+            .mod_pipelines
+            .slot(pipeline)
+            .map_err(PipelineDrawError::Pipeline)?;
+        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
+        {
+            self.game
+                .pack
+                .render
+                .mod_pipelines
+                .warn_oit_ineligible(slot);
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        self.surface.prepare_draw(stage, |surface| {
+            self.game
+                .native_world_draw_pipeline_quads(surface, pipeline, quads)
+        })
+    }
+
+    fn draw_mesh(
+        &mut self,
+        stage: RenderLevelStage,
+        pipeline: RenderPipelineRef,
+        mesh: MeshRef,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<PreparedWorldDraw, PipelineDrawError> {
+        if !stage.has_render_pass() {
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        let slot = self
+            .game
+            .pack
+            .render
+            .mod_pipelines
+            .slot(pipeline)
+            .map_err(PipelineDrawError::Pipeline)?;
+        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
+        {
+            self.game
+                .pack
+                .render
+                .mod_pipelines
+                .warn_oit_ineligible(slot);
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        self.surface.prepare_draw(stage, |surface| {
+            self.game
+                .native_world_draw_mesh(surface, pipeline, mesh, draw, bindings)
+        })
+    }
+
+    fn draw_indirect(
+        &mut self,
+        stage: RenderLevelStage,
+        draw: &IndirectDraw<'_>,
+    ) -> Result<PreparedWorldDraw, PipelineDrawError> {
+        if !stage.has_render_pass() {
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        let slot = self
+            .game
+            .pack
+            .render
+            .mod_pipelines
+            .slot(draw.pipeline)
+            .map_err(PipelineDrawError::Pipeline)?;
+        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
+        {
+            self.game
+                .pack
+                .render
+                .mod_pipelines
+                .warn_oit_ineligible(slot);
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        self.surface.prepare_draw(stage, |surface| {
+            self.game.native_world_draw_indirect(surface, draw)
+        })
+    }
+
+    fn draw_vertices(
+        &mut self,
+        stage: RenderLevelStage,
+        pipeline: RenderPipelineRef,
+        vertices: &[&[u8]],
+        indices: Option<(IndexFormat, &[u8])>,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<PreparedWorldDraw, PipelineDrawError> {
+        if !stage.has_render_pass() {
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        let slot = self
+            .game
+            .pack
+            .render
+            .mod_pipelines
+            .slot(pipeline)
+            .map_err(PipelineDrawError::Pipeline)?;
+        if stage.oit_stage().is_some() && !self.game.pack.render.mod_pipelines.is_oit_eligible(slot)
+        {
+            self.game
+                .pack
+                .render
+                .mod_pipelines
+                .warn_oit_ineligible(slot);
+            return Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid));
+        }
+        self.surface.prepare_draw(stage, |surface| {
+            self.game
+                .native_world_draw_vertices(surface, pipeline, vertices, indices, draw, bindings)
         })
     }
 }
@@ -628,6 +879,242 @@ impl RenderLevelStageContext for GameRenderLevelStageContext<'_, '_> {
 
     fn has_render_pass(&self) -> bool {
         self.surface.stage().has_render_pass()
+    }
+}
+
+/// Offscreen pass draw recorder handed to a `FrameGraphContext::add_pass` callback.
+struct GameOffscreenDrawContext<'a, 'g> {
+    game: &'a Game<'g>,
+    pass: &'a mut sunrise_client::gfx::mod_frame_graph::RecordedFramePass,
+    transients: &'a [RenderTargetDescriptor],
+    camera: [f64; 3],
+}
+
+impl OffscreenDrawContext for GameOffscreenDrawContext<'_, '_> {
+    fn draw_mesh(
+        &mut self,
+        pipeline: RenderPipelineRef,
+        mesh: MeshRef,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<(), PipelineDrawError> {
+        self.game.native_offscreen_draw_mesh(
+            self.pass,
+            self.transients,
+            pipeline,
+            mesh,
+            draw,
+            bindings,
+        )
+    }
+
+    fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
+        self.game
+            .native_offscreen_draw_indirect(self.pass, self.transients, draw)
+    }
+
+    fn draw_vertices(
+        &mut self,
+        pipeline: RenderPipelineRef,
+        vertices: &[&[u8]],
+        indices: Option<(IndexFormat, &[u8])>,
+        draw: MeshDraw,
+        bindings: &DrawBindings<'_>,
+    ) -> Result<(), PipelineDrawError> {
+        self.game.native_offscreen_draw_vertices(
+            self.pass,
+            self.transients,
+            pipeline,
+            vertices,
+            indices,
+            draw,
+            bindings,
+        )
+    }
+
+    fn pipeline_quads(
+        &mut self,
+        pipeline: RenderPipelineRef,
+        quads: &[PipelineQuad],
+    ) -> Result<(), PipelineDrawError> {
+        self.game.native_offscreen_draw_pipeline_quads(
+            self.pass,
+            self.transients,
+            self.camera,
+            pipeline,
+            quads,
+        )
+    }
+}
+
+/// Dispatch recorder handed to a `FrameGraphContext::add_compute_pass` callback.
+struct GameComputeDispatchContext<'a, 'g> {
+    game: &'a Game<'g>,
+    pass: &'a mut sunrise_client::gfx::mod_frame_graph::RecordedFramePass,
+    transients: &'a [RenderTargetDescriptor],
+}
+
+impl ComputeDispatchContext for GameComputeDispatchContext<'_, '_> {
+    fn dispatch(
+        &mut self,
+        pipeline: ComputePipelineRef,
+        bindings: &DrawBindings<'_>,
+        workgroups: [u32; 3],
+    ) -> Result<(), ComputeDispatchError> {
+        self.game.native_compute_dispatch(
+            self.pass,
+            self.transients,
+            pipeline,
+            bindings,
+            Ok(workgroups),
+        )
+    }
+
+    fn dispatch_indirect(
+        &mut self,
+        pipeline: ComputePipelineRef,
+        bindings: &DrawBindings<'_>,
+        indirect: StorageBufferRef,
+        offset: u64,
+    ) -> Result<(), ComputeDispatchError> {
+        self.game.native_compute_dispatch(
+            self.pass,
+            self.transients,
+            pipeline,
+            bindings,
+            Err((indirect, offset)),
+        )
+    }
+}
+
+/// Frame-graph setup context lent to `Hooks::frame_graph_setup` (`FrameGraphSetupEvent`).
+pub(crate) struct GameFrameGraphContext<'a, 'g> {
+    game: &'a Game<'g>,
+    surface: &'a mut crate::world_geometry::FrameGraphSurface,
+}
+
+impl<'a, 'g> GameFrameGraphContext<'a, 'g> {
+    pub(crate) fn new(
+        game: &'a Game<'g>,
+        surface: &'a mut crate::world_geometry::FrameGraphSurface,
+    ) -> Self {
+        Self { game, surface }
+    }
+}
+
+impl FrameGraphContext for GameFrameGraphContext<'_, '_> {
+    fn create_transient(
+        &mut self,
+        desc: &RenderTargetDescriptor,
+    ) -> Result<TransientTargetId, RenderTargetError> {
+        let Some(renderer) = self.game.mod_gpu() else {
+            return Err(RenderTargetError::Unavailable);
+        };
+        desc.validate(renderer.max_texture_dimension_2d())?;
+        // Pooled transient targets have a single mip level and no storage access.
+        if desc.mip_levels != 1 {
+            return Err(RenderTargetError::InvalidMipLevels);
+        }
+        if desc.storage.is_some() {
+            return Err(RenderTargetError::UnsupportedStorage);
+        }
+        Ok(self.surface.graph.add_transient(desc.clone()))
+    }
+
+    fn add_pass(
+        &mut self,
+        desc: FramePassDescriptor,
+        record: &mut dyn FnMut(&mut dyn OffscreenDrawContext),
+    ) -> Result<FramePassId, FrameGraphError> {
+        let Some(renderer) = self.game.mod_gpu() else {
+            return Err(FrameGraphError::Unavailable);
+        };
+        let owner = mod_api::content::crash::current_native_mod();
+        // Validate imported mod render target ownership/liveness, and the mip level the pass
+        // renders into, up front.
+        if let FrameTarget::Mod(rt) = desc.target {
+            renderer
+                .resolve_mod_render_target(owner, rt, desc.mip_level)
+                .map_err(FrameGraphError::InvalidTarget)?;
+        }
+        for &t in desc.reads.iter().chain(desc.writes.iter()) {
+            if let FrameTarget::Mod(rt) = t {
+                renderer
+                    .render_target_size(owner, rt)
+                    .map_err(FrameGraphError::InvalidTarget)?;
+            }
+        }
+        if let Err(err) = self
+            .surface
+            .graph
+            .validate_new_pass(&desc, self.surface.oit_on)
+        {
+            if let FrameGraphError::Cycle { ref passes } = err {
+                renderer.warn_frame_graph_cycle_once(passes);
+            }
+            return Err(err);
+        }
+        if matches!(desc.target, FrameTarget::Transient(_)) && desc.mip_level != 0 {
+            return Err(FrameGraphError::InvalidTarget(
+                RenderTargetError::InvalidMipLevels,
+            ));
+        }
+        let mut recorded =
+            sunrise_client::gfx::mod_frame_graph::RecordedFramePass::from_descriptor(desc, owner);
+        {
+            let mut ctx = GameOffscreenDrawContext {
+                game: self.game,
+                pass: &mut recorded,
+                transients: &self.surface.graph.transients,
+                camera: self.surface.camera,
+            };
+            record(&mut ctx);
+        }
+        Ok(self.surface.graph.push_pass(recorded))
+    }
+
+    fn add_compute_pass(
+        &mut self,
+        desc: ComputePassDescriptor,
+        record: &mut dyn FnMut(&mut dyn ComputeDispatchContext),
+    ) -> Result<FramePassId, FrameGraphError> {
+        let Some(renderer) = self.game.mod_gpu() else {
+            return Err(FrameGraphError::Unavailable);
+        };
+        let owner = mod_api::content::crash::current_native_mod();
+        for &t in desc.reads.iter().chain(desc.writes.iter()) {
+            if let FrameTarget::Mod(rt) = t {
+                renderer
+                    .render_target_size(owner, rt)
+                    .map_err(FrameGraphError::InvalidTarget)?;
+            }
+        }
+        if let Err(err) = self
+            .surface
+            .graph
+            .validate_new_compute_pass(&desc, self.surface.oit_on)
+        {
+            if let FrameGraphError::Cycle { ref passes } = err {
+                renderer.warn_frame_graph_cycle_once(passes);
+            }
+            return Err(err);
+        }
+        let mut recorded =
+            sunrise_client::gfx::mod_frame_graph::RecordedFramePass::from_compute_descriptor(
+                desc, owner,
+            );
+        // Readbacks are accepted only while the node records: they are copies at its place.
+        let readbacks = renderer.begin_readback_recording();
+        {
+            let mut ctx = GameComputeDispatchContext {
+                game: self.game,
+                pass: &mut recorded,
+                transients: &self.surface.graph.transients,
+            };
+            record(&mut ctx);
+        }
+        recorded.readbacks = readbacks.finish();
+        Ok(self.surface.graph.push_pass(recorded))
     }
 }
 
