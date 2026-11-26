@@ -414,12 +414,9 @@ impl Hub {
                     for &(x, y, z) in &positions {
                         let changed = group_changes.remove(&(x, y, z));
                         if negotiated {
-                            let group = world.connection_group(x, y, z);
-                            if changed || group.is_some() {
-                                entries.push(Entry {
-                                    cell: Cell::of([x, y, z]),
-                                    group,
-                                });
+                            let cell = world.connection_cell(x, y, z);
+                            if changed || !cell.is_empty() {
+                                entries.push(entry([x, y, z], cell));
                             }
                         }
                     }
