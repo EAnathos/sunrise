@@ -347,6 +347,8 @@ pub(crate) fn register_all(
     registrar.refuse_unknown_generators_and_biome_sources();
     registrar.refuse_foreign_single_registrants(crate::HookId::RiderPosition, "rider_position");
     registrar
+        .refuse_foreign_single_registrants(crate::HookId::GeneralEntityHurt, "general_entity_hurt");
+    registrar
 }
 
 /// Builds the parts from every mod's [`Hooks::register`](crate::Hooks::register), in dispatch order. Once, at startup;

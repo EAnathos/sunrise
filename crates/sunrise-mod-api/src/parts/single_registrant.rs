@@ -153,6 +153,7 @@ mod tests {
                     crate::GeneralSavePolicy::Save,
                     true,
                     false,
+                    false,
                     None,
                     8,
                     3,

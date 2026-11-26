@@ -26,6 +26,37 @@ and never ask this hook. Server interaction checks remain reach-only.
 The existing family traversal order is retained; exact vanilla section and
 within-section insertion ordering is a separate engine correction.
 
+## Damage to a general entity
+
+Vanilla's `Entity.hurtServer` is where an entity class says what damage does to it, and its result tells
+the caller whether the hit counted. A mod's own general entity type does the same with an `EntityPart`'s
+`general_entity_hurt`:
+
+```rust,ignore
+struct Dummy;
+#[mod_api::sunrise_part]
+impl EntityPart for Dummy {
+    fn general_entity_hurt(&self, event: &mut GeneralEntityHurtEvent<'_>) {
+        // `event.source` names the damage type; tags are read through the host.
+        event.accepted = true;
+        event.mark_hurt();
+    }
+}
+```
+
+- **One answer per kind.** Only the mod that declares the type may attach the part; a part another mod, or any
+  mod on a vanilla type, attaches refuses the load. Other mods veto a hit with `entity_invulnerability_check`.
+- **Guards run first**, in vanilla's `isInvulnerableToBase` order: the row is removed; it is `Invulnerable` and
+  the source neither bypasses invulnerability nor is a creative player's; the source is `#is_fire` and the type is
+  fire immune; the source is `#is_fall` and the type is `#fall_damage_immune`. Then the check hook. A refusal never
+  calls the part.
+- **`accepted` starts false** and is the hit's result: `EntityRef::hurt`, `/damage`, a player's attack, a
+  vanilla projectile that hits the pickable row, an explosion in reach and a burning row's fire damage every
+  twentieth tick all read it. A refused arrow bounces off.
+- **Effects are the part's.** A row has no health, armour or knockback; the part discards it, drops items or sets
+  its own velocity through `event.subject`. `event.mark_hurt()` is `Entity.markHurt` and `event.damage_event()` is
+  `gameEvent(ENTITY_DAMAGE)`.
+
 ## Entity tags
 
 On the server, `entity.tags(host)` lends an `EntityTags<'_>` view of the entity's scoreboard

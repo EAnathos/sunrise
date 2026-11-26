@@ -504,6 +504,13 @@ impl<'r> Game<'r> {
                 if self.dropped.iter().any(|i| i.id == id) {
                     return Some("minecraft:item".to_owned());
                 }
+                if let Some(row) = self.resident_entities.general.row(id) {
+                    return Some(
+                        crate::game::general::general_type_catalog()
+                            .key(row.type_slot)
+                            .to_owned(),
+                    );
+                }
                 None
             }
         }
@@ -709,6 +716,20 @@ impl<'r> Game<'r> {
                     bounds: knot_bounds(o.position),
                     position: o.position,
                     order: TargetOrder::entity(o.position, o.join.get()),
+                });
+            }
+        }
+        // `Entity.canBeHitByProjectile`: a mod's general row that is alive and pickable.
+        for row in self.resident_entities.general.rows.iter() {
+            if row.is_pickable()
+                && !self.persist.removals.contains(&Target::General(row.id))
+                && allows(row.id, false)
+            {
+                visit(TargetCandidate {
+                    who: Who::Mob(row.id),
+                    bounds: row.bounds(),
+                    position: row.position,
+                    order: TargetOrder::entity(row.position, row.join.get()),
                 });
             }
         }
@@ -1148,6 +1169,36 @@ impl<'r> Game<'r> {
                 self.hurt_cart(i, info.amount, creative, false, hit);
             }
             return NonMobHit::Hurt;
+        }
+
+        // A mod's general entity (`Entity.hurtServer` as its type's hurt part answers): a flaming
+        // arrow sets it alight first, and a refused hit puts the fire back as it was.
+        if let Some(row) = self.resident_entities.general.row(id) {
+            let fire_before = row.base.fire_ticks;
+            let fire_immune =
+                crate::game::general::general_type_catalog().fire_immune(row.type_slot);
+            if let Some(secs) = info.ignite_seconds
+                && !fire_immune
+            {
+                let ticks = (secs * 20.0) as i32;
+                self.update_entity_base(Target::General(id), |b| {
+                    b.fire_ticks = b.fire_ticks.max(ticks)
+                });
+            }
+            let source = sunrise_client::health::HurtSource {
+                damage_type: info.damage_type,
+                causing: causing_id,
+                direct: info.direct_id as i32,
+                position: Some([info.position.x, info.position.y, info.position.z]),
+                direct_type: None,
+            };
+            if self.hurt_general_row_by(id, info.amount, source, creative) {
+                return NonMobHit::Hurt;
+            }
+            if info.ignite_seconds.is_some() {
+                self.update_entity_base(Target::General(id), |b| b.fire_ticks = fire_before);
+            }
+            return NonMobHit::Refused;
         }
 
         NonMobHit::NotObject

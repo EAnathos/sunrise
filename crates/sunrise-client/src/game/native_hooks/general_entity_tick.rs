@@ -69,10 +69,11 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
     }
 }
 
-struct GeneralTickAccess<'g, 'w, 'k> {
-    game: &'g mut Game<'w>,
-    subject: EntityRef,
-    kind: &'k str,
+/// The loan of one resident general row and the server host, for a part's hook of that row.
+pub(super) struct GeneralTickAccess<'g, 'w, 'k> {
+    pub(super) game: &'g mut Game<'w>,
+    pub(super) subject: EntityRef,
+    pub(super) kind: &'k str,
 }
 
 impl EntityServerAccess for GeneralTickAccess<'_, '_, '_> {

@@ -263,10 +263,12 @@ impl Game<'_> {
         true
     }
 
-    /// `Player.attack` on a named general row. A plain `Entity` declines `hurtServer`,
-    /// so the blow spends the charge and plays the no-damage sound, and hurts nothing.
+    /// `Player.attack` on a named general row: `hurtServer` answers through its type's hurt part.
+    /// A row nothing answers for, like a plain `Entity`, declines it, so the blow spends the
+    /// charge and plays the no-damage sound, and hurts nothing.
     pub(super) fn strike_general_row(&mut self, id: u32, kind: &str) {
-        let ((_, scale, _, _), admitted) = self.melee_damage_with_admission(kind, false, Some(id));
+        let ((amount, scale, _, _), admitted) =
+            self.melee_damage_with_admission(kind, false, Some(id));
         // Player.onAttack: the blow starts the attack strength again, hurt or not.
         self.attack_ticks = 0;
         if admitted {
@@ -274,7 +276,17 @@ impl Game<'_> {
                 self.play_at_feet("minecraft:entity.player.attack.knockback");
             }
             self.sweep_decision(scale, false, kind);
-            self.play_at_feet("minecraft:entity.player.attack.nodamage");
+            let attacker = self.own_entity_id();
+            let source = sunrise_client::health::HurtSource {
+                damage_type: "minecraft:player_attack",
+                causing: attacker,
+                direct: attacker,
+                position: None,
+                direct_type: None,
+            };
+            if !self.hurt_general_row_by(id, amount, source, self.creative) {
+                self.play_at_feet("minecraft:entity.player.attack.nodamage");
+            }
         }
         self.post_piercing_attack();
         self.swing_arm();

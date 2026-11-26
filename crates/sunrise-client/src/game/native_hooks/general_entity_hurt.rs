@@ -1,0 +1,53 @@
+use super::general_entity_tick::GeneralTickAccess;
+use super::*;
+use mod_api::{EntityRef, EntityServerScope};
+use sunrise_client::health::HurtSource;
+
+/// What the hurt part of a general row answered, and what it asked the engine to do after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::game) struct GeneralHurtAnswer {
+    /// `Entity.hurtServer`'s result.
+    pub accepted: bool,
+    /// `Entity.markHurt`.
+    pub mark_hurt: bool,
+    /// `gameEvent(ENTITY_DAMAGE)`.
+    pub damage_event: bool,
+}
+
+impl Game<'_> {
+    /// Ask the hurt part of the resident general row `subject`, of type `kind`, about one hit:
+    /// the row and the server host are lent sequentially, as to its tick. A hit nothing answers
+    /// is refused.
+    pub(in crate::game) fn hurt_general_row_scoped(
+        &mut self,
+        kind: &str,
+        subject: EntityRef,
+        source: &HurtSource<'_>,
+        amount: f32,
+    ) -> GeneralHurtAnswer {
+        let mut answer = GeneralHurtAnswer::default();
+        let mut access = GeneralTickAccess {
+            game: self,
+            subject,
+            kind,
+        };
+        Self::native_general_entity_hurt(mod_api::__private::GeneralEntityHurtCall {
+            kind,
+            subject: EntityServerScope::new(&mut access),
+            source,
+            amount,
+            accepted: &mut answer.accepted,
+            mark_requested: &mut answer.mark_hurt,
+            damage_event_requested: &mut answer.damage_event,
+        });
+        answer
+    }
+
+    /// `Entity.hurtServer` of a general entity row of type `call.kind`, once the engine's
+    /// guards have let the hit through. Server-side.
+    pub(in crate::game) fn native_general_entity_hurt(
+        call: mod_api::__private::GeneralEntityHurtCall<'_>,
+    ) {
+        Self::fire_general_entity_hurt(call);
+    }
+}

@@ -236,15 +236,21 @@ impl Game<'_> {
         if mount.is_some() {
             row.velocity = sunrise_core::geometry::Vec3::ZERO;
         }
-        // `Entity.baseTick`: a fire immune type puts the fire out, any other burns down. The
-        // damage every twentieth tick is vanilla's `hurt`, which general entities refuse until
-        // they have a hurt Part (#5084).
-        if row.base.fire_ticks > 0 {
-            row.base.fire_ticks = if general_type_catalog().fire_immune(row.type_slot) {
-                0
+        // `Entity.baseTick`: a fire immune type puts the fire out, any other burns down, and
+        // every twentieth tick out of lava the fire hurts it through its hurt part (#5084).
+        let (id, slot, fire, position) = (row.id, row.type_slot, row.base.fire_ticks, row.position);
+        if fire > 0 {
+            let catalog = general_type_catalog();
+            if catalog.fire_immune(slot) {
+                self.resident_entities.general.rows[index].base.fire_ticks = 0;
             } else {
-                row.base.fire_ticks - 1
-            };
+                if fire % 20 == 0 && !self.in_lava(catalog.bounds(slot, position)) {
+                    self.hurt_general_row(id, 1.0, "minecraft:on_fire", None, None, None);
+                }
+                // `setRemainingFireTicks(remainingFireTicks - 1)`, from what the hurt left.
+                let row = &mut self.resident_entities.general.rows[index];
+                row.base.fire_ticks -= 1;
+            }
         }
     }
 

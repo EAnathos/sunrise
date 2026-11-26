@@ -406,6 +406,8 @@ impl Game<'_> {
                 from,
             ),
             Target::Stand(id) => self.command_damage_stand(id, ty, cause),
+            // `Entity.hurtServer` of a mod's general entity: its type's hurt part answers.
+            Target::General(id) => self.hurt_general_row(id, amount, ty, by, cause, from),
             _ => false,
         }
     }

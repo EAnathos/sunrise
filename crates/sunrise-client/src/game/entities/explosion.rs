@@ -1507,6 +1507,19 @@ impl Game<'_> {
                             self.hurt_boat(i, amount, false);
                         }
                     }
+                    // `Entity.hurtServer` of a mod's general entity: its type's hurt part
+                    // answers, after the engine's guards.
+                    EntityHandle::General(_) => {
+                        let source = sunrise_client::health::HurtSource {
+                            damage_type,
+                            causing: attacker.as_ref().map_or(0, |(id, _)| *id as i32),
+                            direct: exploding.map_or(0, |id| id as i32),
+                            position: Some(center),
+                            direct_type: None,
+                        };
+                        let creative = self.creative_damage_source_id(source.causing);
+                        self.hurt_general_row_by(entity, amount, source, creative);
+                    }
                     // `hurtServer` does nothing to the rest.
                     _ => {}
                 }

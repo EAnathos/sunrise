@@ -49,6 +49,7 @@ impl Hooks for Declare {
             GeneralSavePolicy::Save,
             true,
             false,
+            false,
             None,
             8,
             3,
@@ -90,6 +91,7 @@ fn record_at(uuid: [i32; 4], riders: Vec<sunrise_core::nbt::Tag>) -> sunrise_cor
         owner: None,
         custom_name: None,
         custom_name_visible: false,
+        base: Default::default(),
         uuid,
         envelope: GeneralTypeEnvelope {
             type_key: "mymod:cart".to_owned(),

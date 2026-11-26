@@ -158,6 +158,19 @@ impl<'a> EntityServerScope<'a> {
     }
 }
 
+impl crate::GeneralEntityHurtEvent<'_> {
+    /// `Entity.markHurt`: the row's velocity is sent to clients with the next tracking pass,
+    /// as a vanilla entity class does after it moves itself in `hurtServer`.
+    pub fn mark_hurt(&mut self) {
+        *self.mark_requested = true;
+    }
+    /// `Entity.gameEvent(GameEvent.ENTITY_DAMAGE)`: the row's position tells the vibration
+    /// listeners (sculk sensors and wardens) that an entity was damaged there.
+    pub fn damage_event(&mut self) {
+        *self.damage_event_requested = true;
+    }
+}
+
 /// Read-only live view of a client-side entity during an entity-scoped client hook
 /// (`can_rider_interact`).
 // exhaustive: only the engine constructs a view.

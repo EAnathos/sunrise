@@ -665,6 +665,7 @@ impl Game<'_> {
     /// tracking pass are taken.
     pub(super) fn lan_syncs_looked(&mut self) {
         self.persist.sync_body_position.clear();
+        self.persist.sync_body_velocity.clear();
         for m in &mut self.mobs {
             m.needs_sync = false;
             m.sync_position = false;
@@ -731,6 +732,7 @@ impl Game<'_> {
             let (p, v) = (row.position, row.velocity);
             e.position = [p.x, p.y, p.z];
             e.velocity = [v.x, v.y, v.z];
+            e.sync_velocity = self.persist.sync_body_velocity.contains(&row.id);
             [e.yaw, e.pitch] = row.rotation;
             e.head_yaw = row.rotation[0];
             e.general = Some(catalog.tracking(row.type_slot));
