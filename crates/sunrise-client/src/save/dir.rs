@@ -726,6 +726,12 @@ impl SaveDir {
         }
         Ok(out)
     }
+    /// `PersistentEntitySectionManager.storeChunkSections`: failed reads leave entity
+    /// chunks pending, so they must not be snapshotted or removed during an unload.
+    pub fn failed_entity_reads_in(&self, keys: &HashSet<(i32, i32)>) -> HashSet<(i32, i32)> {
+        let failed = self.failed_entity_reads.lock().unwrap();
+        failed.intersection(keys).copied().collect()
+    }
     /// Write `chunks` into their region files and wait until they are on disk.
     pub fn save(
         &self,

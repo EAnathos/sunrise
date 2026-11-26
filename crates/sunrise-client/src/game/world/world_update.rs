@@ -224,6 +224,13 @@ impl Game<'_> {
             // complete before its live entities can replace the stored ones.
             plan.retain_unloading_columns(|key| !self.world.entities_pending.contains(key));
         }
+        if !plan.unloading_columns().is_empty() {
+            // A failed read remains pending even after the terrain has been admitted.
+            let failed = self.save.failed_entity_reads_in(plan.unloading_columns());
+            if !failed.is_empty() {
+                plan.retain_unloading_columns(|key| !failed.contains(key));
+            }
+        }
         let saved = (|| -> Result<_> {
             let keys = plan.unloading_columns();
             if keys.is_empty() {

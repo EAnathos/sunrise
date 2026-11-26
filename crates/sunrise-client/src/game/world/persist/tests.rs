@@ -3,6 +3,117 @@ use super::*;
 
 include!("position_load_tests.rs");
 
+#[test]
+#[ignore = "daily"]
+fn terrain_unload_keeps_entities_in_a_pending_entity_chunk() {
+    use crate::game::in_own_process;
+    use crate::game::native_entity_refs::tests::with_game;
+    use mod_api::{EntitiesUnloadEvent, Hooks, ModEntry, ServerHost};
+    use std::sync::Mutex;
+    use sunrise_client::save::{LevelShape, SaveDir};
+
+    struct Unloads(Arc<Mutex<Vec<([i32; 2], usize)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Unloads {
+        fn entities_unload(&self, _: &mut dyn ServerHost, event: &mut EntitiesUnloadEvent<'_>) {
+            self.0.lock().unwrap().push((event.chunk, event.count));
+        }
+    }
+
+    // The save admission gate is process-wide; another fixture's borrowed
+    // entity pass must not prevent this test's unload sweep from running.
+    in_own_process(
+        "game::persist::tests::terrain_unload_keeps_entities_in_a_pending_entity_chunk",
+        || {
+            // The chunks are neighbors in separate regions, so the failed read in B
+            // cannot affect accesses to A's file.
+            let a = (31, 0);
+            let b = (32, 0);
+            let at_a = [500.0, 64.0, 4.0];
+            let at_b: [f64; 3] = [516.0, 64.0, 4.0];
+            let disk = tempfile::tempdir().unwrap();
+            let open_save = || SaveDir::new(disk.path().to_owned(), LevelShape::OVERWORLD, None);
+            let stored = Tag::compound([
+                ("id", Tag::String("minecraft:text_display".into())),
+                ("UUID", Tag::IntArray(vec![0, 0, 0, 1])),
+                (
+                    "Pos",
+                    Tag::List(at_b.into_iter().map(|v| Tag::Double(v.to_bits())).collect()),
+                ),
+            ]);
+            open_save()
+                .save_entities(vec![(b, vec![stored.clone()])])
+                .unwrap();
+            let region = disk.path().join("entities/r.1.0.mca");
+            let saved = std::fs::read(&region).unwrap();
+            let mut broken = saved.clone();
+            let sector = u32::from_be_bytes(saved[..4].try_into().unwrap()) >> 8;
+            let compression = sector as usize * 4096 + 4;
+            // Make B fail decompression regardless of the configured save compression.
+            broken[compression..][..2]
+                .copy_from_slice(&[sunrise_world::compression::Compression::Zlib as u8, 0]);
+            std::fs::write(&region, &broken).unwrap();
+
+            let notices = Arc::new(Mutex::new(Vec::new()));
+            mod_platform::testing::with_mods(
+                vec![ModEntry::new(
+                    "pending_entity_unload",
+                    Box::new(Unloads(notices.clone())),
+                )]
+                .into(),
+                || {
+                    with_game(|game| {
+                        game.save = Arc::new(open_save());
+                        let chunk_a = Arc::new(Chunk::empty(a.0, a.1));
+                        game.world.chunks.insert(a, Arc::clone(&chunk_a));
+                        game.world
+                            .chunks
+                            .insert(b, Arc::new(Chunk::empty(b.0, b.1)));
+                        assert!(game.save.load_entities(b.0, b.1).is_err());
+                        let target = game
+                            .summon_with_nbt("minecraft:text_display", at_a, "{UUID:[I;0,0,0,2]}")
+                            .unwrap()
+                            .unwrap();
+                        let display = game
+                            .entity(game.resident_target_id(target).unwrap())
+                            .unwrap();
+                        game.save_entities(true).unwrap();
+                        assert_eq!(game.save.load_entities(a.0, a.1).unwrap().len(), 1);
+                        assert!(display.teleport_to(game, at_b, None));
+                        assert_eq!(display.position(game), Some(at_b));
+
+                        // The fixture starts with its streamer paused and no player area.
+                        // Leave both columns resident for a real, non-waiting unload sweep.
+                        game.streaming.paused = false;
+                        game.streaming.radius = -1;
+                        game.streaming.force_unload_sweep();
+                        game.update_world_with_eviction(false).unwrap();
+                        game.save.flush().unwrap();
+                        assert!(!game.world.chunks.contains_key(&a));
+                        assert_eq!(display.position(game), Some(at_b));
+                        assert!(game.world.chunks.contains_key(&b));
+                        assert!(game.save.load_entities(a.0, a.1).unwrap().is_empty());
+                        assert_eq!(std::fs::read(&region).unwrap(), broken);
+
+                        // Keep the unread record intact. The live display can be saved
+                        // once it moves back out of the failed entity chunk.
+                        std::fs::write(&region, &saved).unwrap();
+                        game.world.chunks.insert(a, chunk_a);
+                        assert!(display.teleport_to(game, at_a, None));
+                        game.save_entities(true).unwrap();
+                    })
+                },
+            );
+            assert_eq!(*notices.lock().unwrap(), [([a.0, a.1], 0)]);
+            let reopened = open_save();
+            let live = reopened.load_entities(a.0, a.1).unwrap();
+            assert_eq!(live.len(), 1);
+            assert_eq!(entity_nbt::uuid(&live[0]), Some([0, 0, 0, 2]));
+            assert_eq!(reopened.load_entities(b.0, b.1).unwrap(), vec![stored]);
+        },
+    );
+}
+
 mod transient_entities {
     use super::*;
     use crate::game::native_entity_refs::tests::{bind_local_player, with_game};
