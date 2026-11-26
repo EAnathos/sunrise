@@ -95,13 +95,21 @@ pub(super) fn mob_render<'a>(m: &'a Mob, id: u32, partial: f32) -> MobRender<'a>
 
 /// The frame of `m` at `partial` an entity renderer or layer reads, told as entity `id`:
 /// `LivingEntityRenderer.extractRenderState`'s `LivingEntityRenderState`.
-pub(super) fn entity_render_state(m: &Mob, id: u32, partial: f32) -> EntityRenderState {
+pub(super) fn entity_render_state(
+    m: &Mob,
+    id: u32,
+    partial: f32,
+    camera: DVec3,
+) -> EntityRenderState {
     let body_rot = anim::body_rot(m, partial);
     let pose = anim::state(m, partial);
     // `isEntityUpsideDown` turns the head's angles over with the body.
     let upside_down = anim::upside_down(m);
     let flip = if upside_down { -1.0 } else { 1.0 };
     let baby = m.is_baby();
+    let feet = m.previous.lerp(m.position, f64::from(partial));
+    let position = [feet.x, feet.y, feet.z];
+    let distance_to_camera_sq = (DVec3::from_array(position) - camera).length_squared();
     let living = mod_api::__private::built::LivingRenderState {
         body_rot,
         y_rot: pose.y_rot * flip,
@@ -131,6 +139,10 @@ pub(super) fn entity_render_state(m: &Mob, id: u32, partial: f32) -> EntityRende
         age: pose.age,
         yaw: m.previous_yaw + sunrise_client::mobs::living::wrap(m.yaw - m.previous_yaw) * partial,
         pitch: pose.x_rot,
+        position,
+        size: [m.width(), m.height()],
+        eye_height: m.eye_height() as f32,
+        distance_to_camera_sq,
         living: Some(living.into()),
         tnt_fuse: None,
         orb_value: None,
@@ -196,7 +208,7 @@ impl Game<'_> {
         if !living_pre && player_pre.is_none() {
             return true;
         }
-        let Some(model) = frame_draw.prepare(mob, self.res.mob_data()) else {
+        let Some(model) = frame_draw.prepare(mob, self) else {
             return true;
         };
         let local = who.as_ref().is_some_and(|who| who.local);
@@ -244,28 +256,48 @@ impl Game<'_> {
         in_level: bool,
         out: &mut Vec<Vertex>,
     ) -> bool {
+        self.mod_living_renderer_geometry_with_view(
+            mob, partial, camera, None, light, in_level, out,
+        )
+    }
+
+    /// [`Self::mod_living_renderer_geometry`] with an explicit [`mod_api::WorldRenderView`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn mod_living_renderer_geometry_with_view(
+        &self,
+        mob: &Mob,
+        partial: f32,
+        render_origin: DVec3,
+        explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        light: u32,
+        in_level: bool,
+        out: &mut Vec<Vertex>,
+    ) -> bool {
         let Some(resolved) = super::native_entity_renderers::living_renderer(mob) else {
             return false;
         };
-        let entity = entity_render_state(mob, mob.id, partial);
+        let view_camera = explicit_view.map_or(render_origin, |v| DVec3::from(v.camera.position));
+        let entity = entity_render_state(mob, mob.id, partial, view_camera);
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
-        self.mod_entity_renderer_geometry(
+        self.mod_entity_renderer_geometry_with_view(
             &resolved,
             &entity,
             &mob.kind.id,
-            feet - camera,
+            feet - render_origin,
             in_level.then_some(feet),
+            view_camera,
+            explicit_view,
             block,
             light,
             out,
         )
     }
     /// The layers mods added to `mob`'s type or player model (`register_entity_layers`), drawn
-    /// after its vanilla model and layers: `layers`, looked up once for the mob by `mod_layers`,
-    /// whose answer also decided whether the draw kept its model. `who` is set for a player, and
-    /// `model` lends the final model as the vanilla draw posed it, if one ran.
+    /// after its vanilla model and unhidden layers: `layers`, looked up once for the mob by
+    /// `entity_layers`, whose answer also decided whether the draw kept its model. `who` is set
+    /// for a player, and `model` lends the final model as the vanilla draw posed it, if one ran.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mod_layer_geometry(
         &self,
@@ -273,16 +305,49 @@ impl Game<'_> {
         who: Option<PlayerRender<'_>>,
         model: Option<&dyn FrameModel>,
         layers: Option<super::native_entity_layers::Layers>,
+        stock_ctx: &super::native_entity_layers::StockLayerContext<'_>,
         partial: f32,
         camera: DVec3,
         light: u32,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> Option<std::ops::Range<usize>> {
+        self.mod_layer_geometry_with_view(
+            mob, who, model, layers, stock_ctx, partial, camera, None, light, out,
+        )
+    }
+
+    /// [`Self::mod_layer_geometry`] with an explicit [`mod_api::WorldRenderView`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn mod_layer_geometry_with_view(
+        &self,
+        mob: &Mob,
+        who: Option<PlayerRender<'_>>,
+        model: Option<&dyn FrameModel>,
+        layers: Option<super::native_entity_layers::Layers>,
+        stock_ctx: &super::native_entity_layers::StockLayerContext<'_>,
+        partial: f32,
+        render_origin: DVec3,
+        explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        light: u32,
+        out: &mut Vec<Vertex>,
+    ) -> Option<std::ops::Range<usize>> {
         if let Some(layers) = layers {
             let local = who.as_ref().is_some_and(|who| who.local);
             let id = render_id(mob.id, local, self.own_entity_id());
-            self.registered_layer_geometry(mob, id, &layers, model, partial, camera, light, out);
+            return self.registered_layer_geometry_with_view(
+                mob,
+                id,
+                &layers,
+                model,
+                stock_ctx,
+                partial,
+                render_origin,
+                explicit_view,
+                light,
+                out,
+            );
         }
+        None
     }
     /// The mods' post hooks for `mob`, whose pre hooks weren't canceled: `render_living_post`,
     /// then, for a player (`who`), `render_player_post`. Asked whether or not its layers drew (a
@@ -325,28 +390,109 @@ impl Game<'_> {
         camera: DVec3,
         light: u32,
         out: &mut Vec<Vertex>,
-        hook: impl FnOnce(&MobRender<'_>, &mut BlockEntityDraw),
+        hook: impl FnOnce(&MobRender<'_>, &mut BlockEntityDraw<'_>),
     ) {
         let render = mob_render(mob, render_id(mob.id, local, self.own_entity_id()), partial);
         let a = f64::from(partial);
         let feet = mob.previous.lerp(mob.position, a);
         let feet = DVec3::new(feet.x, feet.y, feet.z);
-        let mut draw = BlockEntityDraw::posed(
-            partial,
-            self.world.game_time,
-            light,
-            [feet.x, feet.y, feet.z].map(|c| c.floor() as i32),
-            mob_pose(feet - camera, render.body_yaw),
-            diffuse_lights(self.nether_lighting()),
-            std::mem::take(out),
-        )
-        .with_quad_budget(
-            self.entity_quad_capacity(),
-            self.entity_batch_reserved_quads(),
-        )
-        .animated(self.animation_time());
-        hook(&render, &mut draw);
-        *out = draw.into_vertices();
+        let pose = mob_pose(feet - camera, render.body_yaw);
+        self.entity_draw(camera, partial, light, feet, pose, out, |draw| {
+            hook(&render, draw);
+        });
+    }
+    /// Gives `hook` a draw posed by `pose` (camera-relative) for an entity at `origin`, lit by
+    /// `light`, whose geometry is added to `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn entity_draw(
+        &self,
+        camera: DVec3,
+        partial: f32,
+        light: u32,
+        origin: DVec3,
+        pose: Mat4,
+        out: &mut Vec<Vertex>,
+        hook: impl FnOnce(&mut BlockEntityDraw<'_>),
+    ) {
+        self.with_world_view(camera, partial, None, |view| {
+            let mut draw = BlockEntityDraw::posed_with_view(
+                view,
+                light,
+                [origin.x, origin.y, origin.z].map(|c| c.floor() as i32),
+                pose,
+                diffuse_lights(self.nether_lighting()),
+                std::mem::take(out),
+            )
+            .with_quad_budget(
+                self.entity_quad_capacity(),
+                self.entity_batch_reserved_quads(),
+            )
+            .animated(self.animation_time());
+            hook(&mut draw);
+            *out = draw.into_vertices();
+        });
+    }
+    /// `render_name_tag_do_render` for one line of a name tag (`EntityRenderer.submitNameDisplay`):
+    /// a draw at the entity's render `origin`, not turned, raised by the line's `lift`, as vanilla's
+    /// pose is at `submitNameTag`. True when a listener canceled vanilla's drawing of the line.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game) fn mod_name_tag_line(
+        &self,
+        entity_id: u32,
+        kind: &str,
+        line: mod_api::NameTagLine,
+        content: &str,
+        origin: DVec3,
+        lift: f64,
+        attachment: DVec3,
+        partial: f32,
+        camera: DVec3,
+        light: u8,
+        out: &mut Vec<Vertex>,
+    ) -> bool {
+        let mut canceled = false;
+        // The entity's light as `packed_light` packs it.
+        let light = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+        let pose = Mat4::from_translation((origin - camera + DVec3::new(0.0, lift, 0.0)).as_vec3());
+        self.entity_draw(camera, partial, light, origin, pose, out, |draw| {
+            self.native_render_name_tag_do_render(
+                entity_id,
+                kind,
+                line,
+                content,
+                attachment.to_array(),
+                partial,
+                draw,
+                &mut canceled,
+            );
+        });
+        canceled
+    }
+}
+
+/// The draw's models, posed (`living_model_posed`): the entity's render state as seen from this
+/// window's eye, then the listeners, with the client's loop context and no `Host`.
+impl render::ModelPosed for Game<'_> {
+    fn posed(
+        &self,
+        mob: &Mob,
+        partial: f32,
+        camera: Option<DVec3>,
+        layer: &str,
+        model: &mut dyn mod_api::FrameModelPoseEdit,
+    ) {
+        // The draw's own camera, as its Pre and Post hooks see it; a draw placed without one
+        // (a screen's) measures from the eye.
+        let camera = camera.unwrap_or_else(|| {
+            self.eye_position().map_or_else(
+                || DVec3::new(mob.position.x, mob.position.y, mob.position.z),
+                DVec3::from,
+            )
+        });
+        // This window's own player is drawn from a model made for the frame (id 0).
+        let id = render_id(mob.id, mob.id == 0, self.own_entity_id());
+        let entity = entity_render_state(mob, id, partial, camera);
+        render::native_living_model_posed(&self.loop_context, &entity, layer, model);
     }
 }
 
