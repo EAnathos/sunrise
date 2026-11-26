@@ -395,6 +395,9 @@ pub(super) struct GameLevel<'g, 'a> {
     /// The spawner block whose tick this pass is, told to the spawn checks;
     /// None for natural spawning and the other passes.
     pub(super) spawner: Option<mod_api::Spawner>,
+    /// What the spawner tick decided `isNearPlayer` is, a mod's `spawner_active` included: the
+    /// spawner's own `serverTick` reads it rather than asking again. None outside a spawner tick.
+    pub(super) spawner_active: Option<bool>,
     /// The mob a listened position check created and lent, which the spawn
     /// that follows takes rather than creating it again ([`Checked`]).
     checked: std::cell::RefCell<Option<Checked>>,
@@ -681,10 +684,39 @@ impl sunrise_client::mobs::finalize::FinalizeLevel for PassLevel<'_, '_, '_> {
         let Some(b) = self.l.biome(pos[0], pos[1], pos[2]) else {
             return false;
         };
+        if let Some(tags) = self
+            .l
+            .game
+            .world_tables
+            .as_ref()
+            .and_then(|t| t.pack_tags.get("worldgen/biome"))
+        {
+            return tags
+                .get(tag)
+                .is_some_and(|members| members.contains(&b.name));
+        }
         self.l.game.res.mob_data().biome_has(tag, &b.name)
     }
     fn structures_with_piece_at(&self, pos: [i32; 3]) -> Vec<String> {
         self.l.game.structures_at(pos)
+    }
+    fn structure_tag(&self, tag: &str, structure: &str) -> bool {
+        if let Some(tags) = self
+            .l
+            .game
+            .world_tables
+            .as_ref()
+            .and_then(|t| t.pack_tags.get("worldgen/structure"))
+        {
+            return tags
+                .get(tag)
+                .is_some_and(|members| members.contains(structure));
+        }
+        self.l
+            .game
+            .structure_tag(tag)
+            .iter()
+            .any(|m| m == structure)
     }
     fn moon_phase(&self, _: [i32; 3]) -> usize {
         self.l.game.finalize_moon_phase()
@@ -1128,6 +1160,10 @@ impl sunrise_client::mobs::spawner::SpawnerLevel for GameLevel<'_, '_> {
             .any(|p| p.alive_near(x, y, z, range))
     }
     #[inline]
+    fn spawner_active(&self, near: bool) -> bool {
+        self.spawner_active.unwrap_or(near)
+    }
+    #[inline]
     fn spawner_blocks_work(&self) -> bool {
         self.game
             .ui
@@ -1267,6 +1303,7 @@ impl<'a> Game<'a> {
             box_queries: Default::default(),
             costed,
             spawner: None,
+            spawner_active: None,
             checked: Default::default(),
             last_chunk: Default::default(),
         }

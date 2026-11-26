@@ -107,6 +107,9 @@ impl ReloadContext for Game<'_> {
     fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName> {
         <Self as prelude::KeysBackend>::entity_type_key_id(self, key)
     }
+    fn entity_type_category(&self, key: EntityTypeKey) -> Option<MobCategory> {
+        <Self as prelude::KeysBackend>::entity_type_category(self, key)
+    }
     fn menu_key_id(&self, key: MenuKey) -> Option<RegistryName> {
         <Self as prelude::KeysBackend>::menu_key_id(self, key)
     }
@@ -136,6 +139,14 @@ impl ClientReloadHost for Game<'_> {
     }
     fn item_uses_block_light(&self, stack: &ItemStack, context: ItemDisplayContext) -> bool {
         <Self as prelude::ClientRenderClientHost>::item_uses_block_light(self, stack, context)
+    }
+    fn prepare_item(
+        &self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        seed: i32,
+    ) -> Result<PreparedItemRef, ModelError> {
+        <Self as prelude::ClientRenderClientHost>::prepare_item(self, stack, display, seed)
     }
     fn block_sprites(&self, blocks: &[BlockState]) -> Vec<Option<BlockSprites>> {
         <Self as prelude::ClientRenderClientHost>::block_sprites(self, blocks)

@@ -49,7 +49,7 @@ impl Game<'_> {
         let Some(item) = mob.extra.body_id() else {
             return;
         };
-        if super::armor_stands::skull_kind(item).is_some() {
+        if super::armor_stands::skull_kind(&self.pack.item_renderer.models, item).is_some() {
             return;
         }
         // shortcut: the body slot retains only an item id; preserve the stack
@@ -441,7 +441,8 @@ mod off_level_tests {
                     0.0,
                 );
                 m.extra.set_body(Some("minecraft:tnt".into()));
-                m.extra.armor_attributes = game.motion.attributes.create(&m.kind.id).map(Box::new);
+                m.extra.generic_attributes =
+                    game.motion.attributes.create(&m.kind.id).map(Box::new);
                 sulfur_cube::adopt_body(&mut m);
                 m.extra.mount = mount;
                 game.mobs.push(m);

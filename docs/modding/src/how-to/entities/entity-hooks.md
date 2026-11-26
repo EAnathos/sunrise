@@ -168,6 +168,14 @@ The server does not send a separate position correction for a listener's edit or
 clamp later movement reports on a veto: vanilla's ordinary movement checks
 decide.
 
+`living_travel_moved` is the moment after the branch's own move (movement phase 4):
+the collision has happened and the branch's drag and gravity have not. A listener
+replaces `velocity` with a finite vector and the drag and gravity then act on it;
+`moved`, `on_ground_before`, `on_ground` and `jumping` say what the move did. It
+fires once per branch that moves, with a zero `moved` when `entity_move` vetoed the
+move, takes the loop context and no `Host`, and runs on every side that simulates the
+body. A `side = "server"` mod's listener is not called for a body a client controls.
+
 On an observing client, `EntityRef::interpolate_to(host, position, rotation)`
 updates client display state for a body the server owns (`Entity.moveOrInterpolateTo`),
 routing to the family's own interpolation handler or setting the pose directly
@@ -361,3 +369,10 @@ guests alike: there is no take animation, the stat and criterion run.
 For a quest counter or custom pickup sound, count the amount as it stood when the notice arrived:
 after any listener edits `remaining`, `original` less `remaining` need not equal what the inventory
 took.
+
+A client of a server never runs the server's pickup hooks. There, listen to the client hook
+`client_take_item_entity` (vanilla's `ClientPacketListener.handleTakeItemEntity`): the server told
+this client that `collector` took `amount` of `collected`, an item, orb, arrow or trident the client
+tracks. It runs before the client shrinks or removes `collected`, so the host still reads it.
+`collector` is the local player's entity for its own pickups, another player or a mob for theirs,
+and None when the client doesn't track the collector.

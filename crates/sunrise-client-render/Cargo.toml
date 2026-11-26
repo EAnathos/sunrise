@@ -15,7 +15,6 @@ sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
 # The GUI atlas's pixels, kept compressed once uploaded (hud/atlas.rs `pack_pixels`).
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 sunrise-assets = { path = "../sunrise-assets" }
-sunrise-audio-input = { path = "../sunrise-audio-input", optional = true }
 sunrise-client-core = { path = "../sunrise-client-core" }
 sunrise-client-input = { path = "../sunrise-client-input" }
 sunrise-command = { path = "../sunrise-command" }
@@ -37,7 +36,6 @@ sunrise-protocol = { path = "../sunrise-protocol" }
 sunrise-render-core = { path = "../sunrise-render-core" }
 sunrise-render-shaderpack = { path = "../sunrise-render-shaderpack" }
 sunrise-mod-pipeline = { path = "../sunrise-mod-pipeline" }
-sunrise-shader-api = { path = "../sunrise-shader-api" }
 sunrise-glsl = { path = "../sunrise-glsl" }
 sunrise-shaders = { path = "../sunrise-shaders" }
 sunrise-system = { path = "../sunrise-system" }
@@ -81,6 +79,11 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 alsa = { version = "0.9", optional = true }
 libc = { version = "0.2", optional = true }
 
+# The microphone's native APIs (audio/mic.rs): ALSA's capture controls on Linux and the BSDs, CoreAudio's input
+# streams on macOS. Windows' microphone goes through cpal alone.
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "macos"))'.dependencies]
+sunrise-audio-input = { path = "../sunrise-audio-input", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 
@@ -120,6 +123,7 @@ sunrise-perf = { path = "../sunrise-perf" }
 # Tests: a TrueType font to load, and the design system the menus' motion curves match.
 sunrise-theme = { path = "../sunrise-theme" }
 sunrise-items = { path = "../sunrise-items", features = ["test-support"] }
+sunrise-client-core = { path = "../sunrise-client-core", features = ["test-effect-registry"] }
 naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out", "glsl-out", "msl-out", "spv-out"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

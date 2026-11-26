@@ -7,11 +7,12 @@ use super::{
     native_world_read::{api_fluid_state, engine_fluid_kind},
 };
 use mod_api::{
-    BlockKey, BlockSoundType, BlockState, BlockStateRange, FluidDefinition, FluidKey, FluidState,
-    FluidStateError, FluidTypeProperties, StateConstraint, StateMatchError, StateProperties,
-    WeatheringAge,
+    BlockKey, BlockLanding, BlockSoundType, BlockState, BlockStateRange, FluidDefinition, FluidKey,
+    FluidState, FluidStateError, FluidTypeProperties, PathType, StateCollision, StateConstraint,
+    StateMatchError, StateProperties, WeatheringAge,
 };
 use sunrise_client::items::ItemStack;
+use sunrise_core::geometry::VoxelShape;
 use sunrise_mod_package::content::FluidMeasures;
 use sunrise_world::fluid::FluidKind;
 use sunrise_world::level::{fluid_drip_particle, fluid_explosion_resistance, fluid_randomly_ticks};
@@ -326,12 +327,9 @@ impl<'a> BlockTables<'a> {
             return Some(unwaxed);
         }
         let registry = self.pack.assets.registry;
+        let transformers = self.res.transformers();
         registry
-            .resolve(
-                &rest
-                    .transformers
-                    .unwaxed(registry, registry.state(state)?)?,
-            )
+            .resolve(&transformers.unwaxed(registry, registry.state(state)?)?)
             .ok()
     }
 
@@ -409,10 +407,59 @@ impl<'a> BlockTables<'a> {
         let block = self.res.motion().blocks.get(state).ok()?;
         Some(block.coefficients.jump_factor)
     }
+    /// The state's collision boxes with an empty collision context, and whether they hold at every
+    /// position. None for an unknown state.
+    pub(in crate::game) fn block_state_collision(
+        &self,
+        state: BlockStateId,
+    ) -> Option<StateCollision> {
+        self.pack.assets.registry.state(state)?;
+        let collision = self.res.collision();
+        Some(match collision.empty_context_shape(state).ok()? {
+            None => StateCollision::Positional,
+            Some(shape) if collision.has_context_rule(state) => {
+                StateCollision::Contextual(voxel_shape_boxes(&shape))
+            }
+            Some(shape) => StateCollision::Fixed(voxel_shape_boxes(&shape)),
+        })
+    }
+    /// The bounce restitution and fall-distance reduction the state's block declares. None for an
+    /// unknown state.
+    pub(in crate::game) fn block_state_landing(&self, state: BlockStateId) -> Option<BlockLanding> {
+        self.pack.assets.registry.state(state)?;
+        let coefficients = self.res.motion().blocks.get(state).ok()?.coefficients;
+        Some(BlockLanding {
+            bounce_restitution: coefficients.bounce_restitution,
+            fall_distance_reduction: coefficients.fall_distance_reduction,
+        })
+    }
+    /// Static walking path type of the state after per-state `isPathfindable` resolution. None for
+    /// an unknown state, and before the game's remaining resources are loaded.
+    pub(in crate::game) fn block_state_path_type(&self, state: BlockStateId) -> Option<PathType> {
+        self.pack.assets.registry.state(state)?;
+        Some(self.res.rest.get()?.mob_data.path_type(state))
+    }
     /// `BlockState.isSolidRender()`. None for an unknown state.
     pub(in crate::game) fn block_state_is_solid_render(&self, state: BlockStateId) -> Option<bool> {
         self.pack.assets.registry.state(state)?;
         Some(self.res.facts().get(state).solid_render)
+    }
+    /// `BlockState.isSolid()`, the exported `legacySolid`. None for an unknown state.
+    pub(in crate::game) fn block_state_is_solid(&self, state: BlockStateId) -> Option<bool> {
+        self.pack.assets.registry.state(state)?;
+        Some(self.res.facts().get(state).legacy_solid)
+    }
+    /// The cached `isCollisionShapeFullBlock` at the origin with an empty getter. None for an
+    /// unknown state, and for a block with a dynamic shape, which vanilla never caches.
+    pub(in crate::game) fn block_state_collision_is_full_block(
+        &self,
+        state: BlockStateId,
+    ) -> Option<bool> {
+        self.pack.assets.registry.state(state)?;
+        if self.res.behaviours().data(state).dynamic_shape {
+            return None;
+        }
+        Some(self.res.facts().get(state).full_collision)
     }
     /// `BlockState.propagatesSkylightDown()`. None for an unknown state.
     pub(in crate::game) fn block_state_propagates_skylight_down(
@@ -426,6 +473,16 @@ impl<'a> BlockTables<'a> {
     pub(in crate::game) fn block_state_is_air(&self, state: BlockStateId) -> Option<bool> {
         self.pack.assets.registry.state(state)?;
         Some(self.res.behaviours().is_air(state))
+    }
+    /// `PoiTypes.forState`, mods' additions included. None for an unknown state or one in no
+    /// POI type.
+    pub(in crate::game) fn block_state_poi_type(
+        &self,
+        state: BlockStateId,
+    ) -> Option<mod_api::Identifier> {
+        let table = &self.res.stations().professions;
+        let state = self.pack.assets.registry.state(state)?;
+        mod_api::Identifier::parse(table.pois.name(table.pois.classify(state)?)?).ok()
     }
     /// `BlockState.isRedstoneConductor` for a state alone, not a block in a level.
     pub(in crate::game) fn block_state_is_redstone_conductor(
@@ -455,7 +512,34 @@ impl<'a> BlockTables<'a> {
             BlockClass::StainedGlassPane => data.is(Class::StainedGlassPane),
             BlockClass::TrapDoor => data.is(Class::TrapDoor),
             BlockClass::Bonemealable => data.implements(Interface::Bonemealable),
+            BlockClass::Slab => data.is(Class::Slab),
+            BlockClass::Wall => data.is(Class::Wall),
+            BlockClass::Fence => data.is(Class::Fence),
         }))
+    }
+    /// `instanceof LiquidBlockContainer`, `SimpleWaterloggedBlock` included as its subinterface.
+    /// None for an unknown state.
+    pub(in crate::game) fn block_state_is_liquid_block_container(
+        &self,
+        state: BlockStateId,
+    ) -> Option<bool> {
+        self.pack.assets.registry.state(state)?;
+        Some(self.res.behaviours().is_liquid_container(state))
+    }
+    /// `instanceof SimpleWaterloggedBlock`, from the block's exported interfaces. None for an
+    /// unknown state.
+    pub(in crate::game) fn block_state_is_simple_waterlogged(
+        &self,
+        state: BlockStateId,
+    ) -> Option<bool> {
+        use sunrise_world::level::classes::Interface;
+        self.pack.assets.registry.state(state)?;
+        Some(
+            self.res
+                .behaviours()
+                .data(state)
+                .implements(Interface::SimpleWaterlogged),
+        )
     }
     /// The immutable local ordinals of `block`, independent of current world ID order.
     pub(in crate::game) fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
@@ -526,6 +610,17 @@ impl<'a> BlockTables<'a> {
     ) -> Result<Option<&'static str>, mod_api::BlockStateError> {
         mod_api::BlockMetadata::property(super::api_values::block_metadata_table()?, state, name)
     }
+    pub(in crate::game) fn block_metadata_visit_properties(
+        &self,
+        state: BlockState,
+        visit: &mut dyn FnMut(&str, &str),
+    ) -> Result<(), mod_api::BlockStateError> {
+        mod_api::BlockMetadata::visit_properties(
+            super::api_values::block_metadata_table()?,
+            state,
+            visit,
+        )
+    }
     pub(in crate::game) fn block_metadata_with(
         &self,
         state: BlockState,
@@ -550,6 +645,22 @@ impl<'a> BlockTables<'a> {
             properties,
         )
     }
+    pub(in crate::game) fn block_metadata_key(&self, id: &str) -> Option<mod_api::BlockKey> {
+        mod_api::BlockMetadata::key(super::api_values::block_metadata_table().ok()?, id)
+    }
+    pub(in crate::game) fn block_metadata_state_definition(
+        &self,
+        block: mod_api::BlockKey,
+    ) -> Result<StateProperties<'static>, mod_api::BlockStateError> {
+        mod_api::BlockMetadata::state_definition(super::api_values::block_metadata_table()?, block)
+    }
+    /// The published definitions themselves, shared: the same immutable tables every read here
+    /// borrows.
+    pub(in crate::game) fn block_metadata_snapshot(
+        &self,
+    ) -> Option<std::sync::Arc<dyn mod_api::BlockMetadata + Send + Sync>> {
+        Some(mod_api::__private::block_definitions_shared()?)
+    }
 
     /// The waxed twin of `state`, its properties kept: the world's
     /// `neoforge:waxables` value first (`DataMapHooks.getBlockWaxed`), else
@@ -566,6 +677,19 @@ impl<'a> BlockTables<'a> {
             .waxed(registry, registry.state(state)?)?;
         registry.resolve(&waxed).ok()
     }
+}
+
+/// Convert a `VoxelShape`'s AABBs into `[min_x, min_y, min_z, max_x, max_y, max_z]` tuples.
+pub(in crate::game) fn voxel_shape_boxes(shape: &VoxelShape) -> Vec<[f64; 6]> {
+    shape
+        .boxes()
+        .iter()
+        .map(|bounds| {
+            let min = bounds.min_position();
+            let max = bounds.max_position();
+            [min.x, min.y, min.z, max.x, max.y, max.z]
+        })
+        .collect()
 }
 
 /// `FluidType.getTemperature`, `getDensity`, `getViscosity` and `getLightLevel` of the registered fluid `id`,

@@ -38,6 +38,7 @@ pub fn slime_step_on_scale(velocity_y: f64) -> Option<f64> {
     (abs_delta_y < 0.1).then_some(0.4 + abs_delta_y * 0.2)
 }
 
+pub mod arrows;
 mod fluids;
 mod item_environment;
 mod item_fall;
@@ -47,7 +48,8 @@ mod item_no_physics;
 pub mod nameplate;
 mod obstacles;
 pub use fluids::{
-    fall_reset_hit, fluid_flow, swept_fluid_contact, update_entity_fluids, water_clip,
+    fall_reset_hit, fluid_flow, scan_entity_fluids, swept_fluid_contact, update_entity_fluids,
+    water_clip,
 };
 pub use item_merge::{ItemCells, merge_with_neighbours, merge_with_neighbours_recording};
 pub use obstacles::ObstacleGrid;

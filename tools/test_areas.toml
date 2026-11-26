@@ -188,6 +188,7 @@ name = "saves"
 about = "saving and loading worlds, entities and players, region files, datafix"
 paths = [
   "crates/sunrise-client/src/save.rs", "crates/sunrise-client/src/save/*", "crates/sunrise-client/src/entity_nbt.rs",
+  "crates/sunrise-client/src/entity_nbt/*",
   "crates/sunrise-client/src/game/world/saving.rs", "crates/sunrise-client/src/game/world/persist*",
   "crates/sunrise-client/src/game/world/storage.rs", "crates/sunrise-client/src/game/world/autosave.rs",
   "crates/sunrise-world/src/region.rs", "crates/sunrise-world/src/datafix/*", "crates/sunrise-core/src/nbt.rs",
@@ -211,7 +212,7 @@ lan = ["sleep-reload", "leash_reload", "reopen_player"]
 name = "motion"
 about = "entity and player movement, collision, vehicles and riding, projectiles"
 paths = [
-  "crates/sunrise-client/src/motion*", "crates/sunrise-client/src/projectiles.rs", "crates/sunrise-client/src/arrows.rs",
+  "crates/sunrise-client/src/motion*", "crates/sunrise-client/src/projectiles.rs", "crates/sunrise-client/src/entities/arrows*",
   "crates/sunrise-world/src/entity_move.rs", "crates/sunrise-world/src/player_travel.rs",
   "crates/sunrise-world/src/*collision*", "crates/sunrise-world/src/movement_*", "crates/sunrise-world/src/living_motion.rs",
   "crates/sunrise-world/src/swimming.rs", "crates/sunrise-world/src/climbing.rs",
@@ -281,12 +282,15 @@ paths = [
   "crates/sunrise-command/*", "crates/sunrise-client/src/game/administration/*", "crates/sunrise-client/src/scoreboard_cmd.rs",
   "crates/sunrise-client/src/data_cmd.rs", "crates/sunrise-client-core/src/scoreboard.rs",
   "crates/sunrise-*/src/nbt_path.rs", "crates/sunrise-client/src/game/world/server_reload/*",
+  "crates/sunrise-client-render/src/datapack*",
   "tools/command_exec_corpus.py", "tools/command_parse_corpus.py",
 ]
 cargo = [
   { package = "sunrise-command", target = "lib", filter = "" },
   { package = "sunrise-world", target = "lib", filter = "nbt_path::" },
+  { package = "sunrise-client-render", target = "lib", filter = "datapack::" },
   { package = "sunrise-client", target = "lib", filter = "game::commands::" },
+  { package = "sunrise-client", target = "lib", filter = "game::functions::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_reload::" },
   { package = "sunrise-client", target = "lib", filter = "game::mob_discard_tests::" },
 ]

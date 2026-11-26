@@ -6,7 +6,9 @@
 //! running) and reports it once via an error log line and error toast naming the mod and hook;
 //! any other failure or refusal is reported each time and never latched.
 use super::*;
-use crate::catalog::{DispatchStyle, EFFECT_TICK_TARGET, Receiver, RegistrationAppend};
+use crate::catalog::{
+    DispatchStyle, EFFECT_TICK_TARGET, ListenerTransaction, Receiver, RegistrationAppend,
+};
 
 pub(super) struct HookSources {
     pub traits: String,
@@ -247,6 +249,16 @@ pub(super) fn emit<'a>(
                 param,
             )
         });
+        if hook.listener_transaction.is_some()
+            && (hook.dispatch != DispatchStyle::Flat
+                || !host
+                    .as_ref()
+                    .is_some_and(|(_, param)| param.ty == "&mut dyn ServerHost"))
+        {
+            return Err(format!(
+                "{name}: listener_transaction requires a flat hook with a mutable ServerHost"
+            ));
+        }
         let staged_host = hook.staged_surface.as_deref() == Some("host")
             && !args.iter().any(|(arg, _)| arg == "host");
         let mut staged_draw = false;
@@ -691,6 +703,8 @@ pub(super) fn emit<'a>(
                             | ("StepOnEvent", "writes")
                             | ("ExtractBlockScreenEffectEvent", "renderer")
                             | ("RegisterDebugRenderersEvent", "entries")
+                            | ("RegisterRenderPipelinesEvent", "render_types")
+                            | ("RegisterRenderPipelinesEvent", "compute_pipelines")
                     ) =>
                 {
                     "pub(super)"
@@ -1078,8 +1092,11 @@ pub(super) fn emit<'a>(
                 .as_ref()
                 .is_some_and(|(_, param)| param.ty == "LevelRandomSide");
         let filtered_subscribers = name == "add_pack_finders";
-        let movement_side_filter = matches!(name.as_str(), "entity_move" | "living_travel");
-        let contact_side_filter = matches!(name.as_str(), "after_fall_on" | "entity_inside");
+        let movement_side_filter = matches!(
+            name,
+            "entity_move" | "living_travel" | "living_travel_moved"
+        );
+        let contact_side_filter = matches!(name, "after_fall_on" | "entity_inside");
         let allow_subscriber = fresh_name("allow", &mut used);
         let client_controlled = fresh_name("client_controlled", &mut used);
         let invoke_part = fresh_name("invoke_part", &mut used);
@@ -1322,7 +1339,10 @@ pub(super) fn emit<'a>(
                 restores_in_place.push(restore);
                 continue;
             }
-            if registration_append.is_some() && Some(field.as_str()) == out {
+            if (registration_append.is_some() && Some(field.as_str()) == out)
+                || (event_type == "RegisterRenderPipelinesEvent" && field == "render_types")
+                || (event_type == "RegisterRenderPipelinesEvent" && field == "compute_pipelines")
+            {
                 // Only the tail is writable; never clone or restore earlier registrations.
                 snaps.push(format!("{event}.{field}.len()"));
                 let restore = format!("{event}.{field}.truncate({saved}.{index});");
@@ -1502,27 +1522,30 @@ pub(super) fn emit<'a>(
                 format!(
                     "{{ let answer = {expression}; super::client::tooltip_components::retain_gather_tooltip_payloads({mod_id_expr}, {event}.elements.as_slice()); answer }}"
                 )
-            } else if matches!(
-                name,
-                "contents_changed"
-                    | "farmland_trample"
-                    | "on_sheared"
-                    | "register_configuration_tasks"
-                    | "register_goals"
-                    | "register_behaviors"
-                    | "server_about_to_start"
-                    | "server_starting"
-                    | "server_started"
-                    | "server_stopping"
-                    | "server_stopped"
-                    | "config_unloading"
-                    | "level_load"
-                    | "level_save"
-                    | "level_unload"
-                    | "create_spawn_position"
-                    | "player_save_to_file"
-                    | "world_saved"
-            ) {
+            } else if let Some(transaction) = hook.listener_transaction.or_else(|| {
+                matches!(
+                    name,
+                    "contents_changed"
+                        | "farmland_trample"
+                        | "on_sheared"
+                        | "register_configuration_tasks"
+                        | "register_goals"
+                        | "register_behaviors"
+                        | "server_about_to_start"
+                        | "server_starting"
+                        | "server_started"
+                        | "server_stopping"
+                        | "server_stopped"
+                        | "config_unloading"
+                        | "level_load"
+                        | "level_save"
+                        | "level_unload"
+                        | "create_spawn_position"
+                        | "player_save_to_file"
+                        | "world_saved"
+                )
+                .then_some(ListenerTransaction::Always)
+            }) {
                 // Let the existing journal see the unwind before invoke catches it.
                 let (host, host_param) = host.as_ref().unwrap();
                 let sided = host_param.ty == "HostSide";
@@ -1553,19 +1576,25 @@ pub(super) fn emit<'a>(
                          }}"
                     )
                 } else {
-                    format!(
+                    let journalled = format!(
                         "{{\
-                         use super::item::transaction::{{HostTransaction, TransactionError}};\
-                         match HostTransaction::transaction(&mut *{host}, |{host}, _| -> Result<_, core::convert::Infallible> {{ {commit} }}) {{\
-                             Ok(answer) => answer,\
-                             Err(TransactionError::Aborted(never)) => match never {{}},\
-                             Err(error @ (TransactionError::InvalidContext | TransactionError::Unavailable | TransactionError::CommitRefused)) => {{\
-                                 log::warn!(\"mod {{}}: {name} callback refused: {{error:?}}\", {mod_id_expr});\
-                                 {restore_in_place} {no_answer}\
+                             use super::item::transaction::{{HostTransaction, TransactionError}};\
+                             match HostTransaction::transaction(&mut *{host}, |{host}, _| -> Result<_, core::convert::Infallible> {{ {commit} }}) {{\
+                                 Ok(answer) => answer,\
+                                 Err(TransactionError::Aborted(never)) => match never {{}},\
+                                 Err(error @ (TransactionError::InvalidContext | TransactionError::Unavailable | TransactionError::CommitRefused)) => {{\
+                                     log::warn!(\"mod {{}}: {name} callback refused: {{error:?}}\", {mod_id_expr});\
+                                     {restore_in_place} {no_answer}\
+                                 }}\
                              }}\
-                         }}\
-                     }}"
-                    )
+                         }}"
+                    );
+                    match transaction {
+                        ListenerTransaction::Always => journalled,
+                        ListenerTransaction::WhenOpen => format!(
+                            "if !{host}.transaction_matches(None) {{ {journalled} }} else {{ {expression} }}"
+                        ),
+                    }
                 }
             } else if matches!(name, "level_tick_pre" | "level_tick_post") {
                 // Only the server Host owns a journal. The client side still uses invoke
@@ -1679,11 +1708,10 @@ pub(super) fn emit<'a>(
                 Contract::Collect if attributed_append => {
                     format!("{event}.mod_id = {mod_id_expr}; {plain_call};")
                 }
-                Contract::Listen => match &validate_proposal {
+                Contract::Listen | Contract::Collect => match &validate_proposal {
                     Some(validate) => format!("{plain_call}; {}", validate(mod_id_expr)),
                     None => format!("{plain_call};"),
                 },
-                _ => format!("{plain_call};"),
             };
             format!("{local_event} {snapshot_statement}{invocation} {local_write_back}")
         };
@@ -1818,7 +1846,7 @@ pub(super) fn emit<'a>(
                 let active = enter_active(&format!("{mod_entry}.id"));
                 let side_guard = if movement_side_filter {
                     format!(
-                        "if {client_controlled} && {mod_entry}.side == super::Side::Server {{ continue; }} "
+                        "if {client_controlled} && {mod_entry}.side == super::Side::Server {{ continue; }}\n"
                     )
                 } else {
                     String::new()
@@ -1827,6 +1855,19 @@ pub(super) fn emit<'a>(
                     String::new(),
                     format!(
                         "{{ let mut {entered} = super::runtime::ListenerScope::new(); for ({receives}, {mod_entry}) in {each} {{ {side_guard}if {accepted} && !{receives} {{ continue; }} {active} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {local_event} {cancel_step} {publish_each} }} }} {publish_end}"
+                    ),
+                )
+            }
+            None if movement_side_filter => {
+                let side_guard = format!(
+                    "if {client_controlled} && {mod_entry}.side == super::Side::Server {{ continue; }}"
+                );
+                let active = enter_active(&format!("{mod_entry}.id"));
+                (
+                    String::new(),
+                    format!(
+                        "{{ let mut {entered} = super::runtime::ListenerScope::new(); for (_, {mod_entry}) in super::listening(HookId::{hook_id}) {{ {side_guard} {active} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {} }} }}",
+                        call(&mod_item, &format!("{mod_entry}.id"), "continue;", "break"),
                     ),
                 )
             }
@@ -1937,18 +1978,34 @@ pub(super) fn emit<'a>(
                     } else {
                         "continue;".to_owned()
                     };
-                    // A contact on a body a client controls skips a `side = "server"` mod's part.
-                    let parts = if contact_side_filter {
+                    let part_call = call(&part_item, &listener_id, &on_abort, "break");
+                    if name == "menu_slot_rules" {
+                        // A Part's refusal stands: a later Part may not turn it back. A Part may
+                        // still allow what the slot's own rule refuses.
+                        let refused = fresh_name("refused", &mut used);
+                        let before = fresh_name("before", &mut used);
                         format!(
-                            "super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", {client_controlled})"
+                            "let mut {refused} = (false, false); for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{ let {before} = ({event}.may_place, {event}.may_pickup); {part_call} {refused}.0 |= {before}.0 && !{event}.may_place; {refused}.1 |= {before}.1 && !{event}.may_pickup; }} {event}.may_place &= !{refused}.0; {event}.may_pickup &= !{refused}.1;"
+                        )
+                    } else if name == "menu_pick_all" {
+                        // As for slot rules: a Part's refusal stands.
+                        let refused = fresh_name("refused", &mut used);
+                        format!(
+                            "let mut {refused} = false; for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{ {part_call} {refused} |= !{event}.allowed; }} {event}.allowed &= !{refused};"
                         )
                     } else {
-                        format!("super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\")")
-                    };
-                    format!(
-                        "for ({listener_id}, {part_item}) in {parts} {{ {} }}",
-                        call(&part_item, &listener_id, &on_abort, "break"),
-                    )
+                        // A contact on a body a client controls skips a `side = "server"` mod's part.
+                        let parts = if contact_side_filter {
+                            format!(
+                                "super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", {client_controlled})"
+                            )
+                        } else {
+                            format!(
+                                "super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\")"
+                            )
+                        };
+                        format!("for ({listener_id}, {part_item}) in {parts} {{ {part_call} }}")
+                    }
                 },
             ),
         };

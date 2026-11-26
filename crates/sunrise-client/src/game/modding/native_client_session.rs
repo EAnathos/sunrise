@@ -5,8 +5,8 @@ use core::ops::ControlFlow;
 #[cfg(test)]
 use mod_api::prelude::*;
 use mod_api::{
-    BlockBreakingState, BlockPos, ClientFrameStats, ClientServer, ClientTabList,
-    ClientTabListEntry, GameMode, PlayerRef, Text, TextFormError,
+    BlockBreakingState, BlockPos, ClientFrameStats, ClientServer, ClientSessionReadError,
+    ClientTabList, ClientTabListEntry, GameMode, PlayerRef, Text, TextFormError,
 };
 use std::sync::Arc;
 use sunrise_client::{
@@ -50,6 +50,19 @@ impl Game<'_> {
         Some(u32::try_from(latency).unwrap_or(0))
     }
 
+    /// The locator bar's tracked waypoints; None outside a logged-in client world.
+    pub(super) fn native_client_waypoints(&self) -> Option<mod_api::ClientWaypoints> {
+        self.native_session()?;
+        Some(waypoints(&self.waypoints, self.camera_entity_position()))
+    }
+
+    /// The listed players' skins as the Tab overlay draws them; None outside a logged-in
+    /// client world.
+    pub(super) fn native_client_player_skins(&self) -> Option<mod_api::ClientPlayerSkins> {
+        let remote = self.native_session()?;
+        Some(player_skins(&remote.listed_player_skins()))
+    }
+
     /// The local player's item use (`isUsingItem`, `getUsedItemHand`, `getTicksUsingItem`,
     /// `getUseItemRemainingTicks`); None when no item is in use or outside a logged-in client
     /// world.
@@ -68,9 +81,33 @@ impl Game<'_> {
         ))
     }
 
+    /// The local player's fishing hook: its position and whether a fish is biting. None
+    /// when no hook is out or outside a logged-in client world.
+    pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
+        self.native_session()?;
+        let (position, biting) = self.local_fishing_hook()?;
+        Some(mod_api::ClientFishingHook::new(
+            mod_api::Vec3::new(position.x, position.y, position.z),
+            biting,
+        ))
+    }
+
     /// `setYRot` / `setXRot` of the local player by a client mod: yaw as given, pitch `% 360`
     /// clamped to -90..90, the previous angles moved by as much (`Entity.turn`). Sends nothing:
     /// the tick's player sync (`remote_send_state`) carries the look.
+    /// `Minecraft.rightClickDelay`, which `startUseItem` sets to 4 and the client tick counts
+    /// down; None outside a client world.
+    pub(in crate::game) fn right_click_delay(&self) -> Option<u32> {
+        (self.native_session().is_some() && self.player.is_some()).then_some(self.use_delay)
+    }
+    /// Sets `Minecraft.rightClickDelay`; false, changing nothing, outside a client world.
+    pub(in crate::game) fn set_right_click_delay(&mut self, ticks: u32) -> bool {
+        if self.native_session().is_none() || self.player.is_none() {
+            return false;
+        }
+        self.use_delay = ticks;
+        true
+    }
     pub(in crate::game) fn set_local_rotation(
         &mut self,
         yaw: f32,
@@ -108,6 +145,52 @@ impl Game<'_> {
                 .latest()
                 .and_then(|time| u64::try_from(time).ok()),
         })
+    }
+
+    /// The title, subtitle and action bar on screen now: a title or action bar whose time has
+    /// run out reads as None, and a subtitle shows only with its title. None outside a
+    /// logged-in client world. A text the API cannot carry is returned as an error, never
+    /// as plain words.
+    pub(super) fn native_client_titles(
+        &self,
+    ) -> Result<Option<mod_api::ClientTitles>, ClientSessionReadError> {
+        if self.native_session().is_none() {
+            return Ok(None);
+        }
+        let t = &self.titles;
+        let title = t.title.clone().filter(|_| t.time > 0);
+        let subtitle = title.as_ref().and(t.subtitle.clone());
+        let action_bar = t.overlay.clone().filter(|_| t.overlay_time > 0);
+        let text = |text: &sunrise_client::text::Text| text.try_into_api();
+        Ok(Some(mod_api::ClientTitles::new(
+            title.as_ref().map(text).transpose()?,
+            subtitle.as_ref().map(text).transpose()?,
+            action_bar.as_ref().map(text).transpose()?,
+        )))
+    }
+
+    /// Every boss bar the client holds, in server order. The HUD draws only those that fit
+    /// within `guiHeight / 3`. None outside a
+    /// logged-in client world. A text the API cannot carry is returned as an error, never
+    /// as plain words.
+    pub(super) fn native_client_boss_bars(
+        &self,
+    ) -> Result<Option<Vec<mod_api::ClientBossBarEntry>>, ClientSessionReadError> {
+        if self.native_session().is_none() {
+            return Ok(None);
+        }
+        let bars = self
+            .boss_overlay
+            .bars(sunrise_client::boss_overlay::now_millis())
+            .into_iter()
+            .map(|bar| {
+                Ok(mod_api::ClientBossBarEntry::new(
+                    bar.name.try_into_api()?,
+                    bar.progress,
+                ))
+            })
+            .collect::<Result<Vec<_>, ClientSessionReadError>>()?;
+        Ok(Some(bars))
     }
 
     pub(super) fn native_local_status(&self, player: PlayerRef) -> Option<()> {
@@ -206,12 +289,74 @@ impl ClientTabListEntry for TabEntryView<'_> {
     }
 }
 
+/// `ClientWaypointManager`'s table, in `forEachWaypoint`'s read order: farthest first by
+/// `distanceSquared` with a camera entity, no promised order without one, so the read cannot
+/// drift from what the bar draws.
+fn waypoints(
+    waypoints: &sunrise_client::locator_bar::ClientWaypoints,
+    camera_entity_pos: Option<[f64; 3]>,
+) -> mod_api::ClientWaypoints {
+    use sunrise_protocol::packets::play::{WaypointId, WaypointTarget};
+    let rows = waypoints.for_read(camera_entity_pos);
+    let entries = rows
+        .iter()
+        .filter_map(|w| {
+            let id = match &w.id {
+                WaypointId::Uuid(uuid) => mod_api::ClientWaypointId::Uuid(*uuid),
+                WaypointId::Name(name) => mod_api::ClientWaypointId::Name(name.clone()),
+            };
+            let target = match w.target {
+                WaypointTarget::Empty => mod_api::ClientWaypointTarget::Empty,
+                WaypointTarget::Block([x, y, z]) => {
+                    mod_api::ClientWaypointTarget::Block(mod_api::BlockPos::new(x, y, z))
+                }
+                WaypointTarget::Chunk([x, z]) => mod_api::ClientWaypointTarget::Chunk([x, z]),
+                WaypointTarget::Azimuth(angle) => mod_api::ClientWaypointTarget::Azimuth(angle),
+            };
+            // A style the wire validator did not accept skips the entry instead of
+            // panicking on peer data.
+            let style = mod_api::Identifier::parse(&w.style).ok()?;
+            Some(mod_api::ClientWaypointEntry::new(
+                id,
+                target,
+                style,
+                // The packet stores the colour as ARGB; the API takes RGB, as
+                // `living_set_waypoint_color` does.
+                w.color.map(|c| (c as u32) & 0x00FF_FFFF),
+            ))
+        })
+        .collect();
+    mod_api::ClientWaypoints::new(entries)
+}
+
+/// `Remote::listed_player_skins` as `ClientPlayerSkin`s, so the read cannot drift from what the
+/// tab list draws.
+fn player_skins(skins: &[(u128, String, bool)]) -> mod_api::ClientPlayerSkins {
+    let entries = skins
+        .iter()
+        .map(|(uuid, skin, slim)| mod_api::ClientPlayerSkin::new(*uuid, skin.clone(), *slim))
+        .collect();
+    mod_api::ClientPlayerSkins::new(entries)
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::native_entity_refs::tests::with_client_game;
     use super::*;
     use sunrise_client::scoreboard::tag_to_json;
     use sunrise_core::nbt::Tag;
+
+    /// Plain text of a display value: the literal words plus the children's, in order.
+    fn plain(text: &Text) -> String {
+        let own = match &text.content {
+            mod_api::text::TextContent::Literal(words) => words.as_str(),
+            _ => "",
+        };
+        text.children
+            .iter()
+            .map(plain)
+            .fold(own.to_owned(), |all, c| all + &c)
+    }
 
     /// The Tab overlay's borrowed rows, order, cap and rich names.
     #[test]
@@ -235,16 +380,6 @@ pub(super) mod tests {
         let mut wrapping = TabPlayer::new(5, "Wrap");
         wrapping.list_order = i32::MIN;
         let players = [watcher, named, teamed, first, wrapping];
-        fn plain(text: &Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         let mut names = Vec::new();
         assert_eq!(
             visit_tab_entries(&players, &board, &mut |row| {
@@ -345,6 +480,274 @@ pub(super) mod tests {
             }),
             ControlFlow::Break(())
         );
+    }
+
+    /// `LocalPlayer.permissionLevel` (#5529): on a client the local player's level is the one the
+    /// server's entity events 24 to 28 last set, and another player's is unknown.
+    #[test]
+    #[ignore = "daily"]
+    fn the_local_players_permission_level_follows_the_servers_events() {
+        use mod_api::{EntityRef, WorldEpoch};
+        use sunrise_protocol::packets::play::{self, Clientbound as C};
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let _server = logged_client(game);
+            let player = game.local_player().unwrap();
+            assert_eq!(player.permission_level(game), Some(0));
+            for (event, level) in [(26, 2), (28, 4), (24, 0)] {
+                game.handle_packet(C::EntityEvent(play::EntityEvent { id: 7, event }))
+                    .unwrap();
+                assert_eq!(player.permission_level(game), Some(level), "event {event}");
+            }
+            // Another entity's event leaves the local player's level alone.
+            game.handle_packet(C::EntityEvent(play::EntityEvent { id: 8, event: 28 }))
+                .unwrap();
+            assert_eq!(player.permission_level(game), Some(0));
+            let epoch: WorldEpoch = player.entity().epoch();
+            let other = mod_api::__private::game::player_ref(EntityRef::new(epoch, 99), 5);
+            assert_eq!(other.permission_level(game), None);
+        });
+    }
+
+    /// The waypoint table as `client_waypoints` reads it: every tracked entry, in sent order.
+    #[test]
+    fn the_waypoints_read_as_the_bar_holds_them() {
+        use sunrise_client::locator_bar::ClientWaypoints;
+        use sunrise_protocol::packets::play::{
+            TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
+        };
+        let tracked = |id, style: &str, color, target| TrackedWaypoint {
+            operation: waypoint_operation::TRACK,
+            id,
+            style: style.into(),
+            color,
+            target,
+        };
+        let mut table = ClientWaypoints::default();
+        // Sent nearest-first, with the azimuth in the middle: nothing here depends on sent order.
+        table.apply(&tracked(
+            WaypointId::Uuid(7),
+            "minecraft:default",
+            Some(0xFF10_2030u32 as i32),
+            WaypointTarget::Block([2, 64, 3]), // nearest
+        ));
+        table.apply(&tracked(
+            WaypointId::Name("home".into()),
+            "minecraft:default",
+            None,
+            WaypointTarget::Azimuth(0.5),
+        ));
+        table.apply(&tracked(
+            WaypointId::Uuid(9),
+            "minecraft:default",
+            Some(0xFF00_FF00u32 as i32),
+            WaypointTarget::Block([0, 64, 20]), // middle
+        ));
+        table.apply(&tracked(
+            WaypointId::Uuid(11),
+            "minecraft:default",
+            Some(0xFF10_2040u32 as i32),
+            WaypointTarget::Block([30, 64, 0]), // farthest
+        ));
+        let list = waypoints(&table, Some([0.0, 64.0, 0.0]));
+        assert_eq!(
+            list.entries.len(),
+            4,
+            "every tracked waypoint, in the bar's read order"
+        );
+        // With a camera at [0, 64, 0] the read is farthest first by squared distance from the
+        // block centres: the azimuth (no distance at all) first, then [30, 64, 0] (centre
+        // 930.75), [0, 64, 20] (420.75) and [2, 64, 3] (18.75) — the reverse of sent order.
+        let order: Vec<_> = list.entries.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(
+            order,
+            [
+                mod_api::ClientWaypointId::Name("home".into()),
+                mod_api::ClientWaypointId::Uuid(11),
+                mod_api::ClientWaypointId::Uuid(9),
+                mod_api::ClientWaypointId::Uuid(7),
+            ],
+            "the read shares the locator bar's farthest-first sort"
+        );
+        let azimuth = &list.entries[0];
+        assert_eq!(azimuth.target, mod_api::ClientWaypointTarget::Azimuth(0.5));
+        assert_eq!(azimuth.color, None, "no colour sent stays none");
+        let far = &list.entries[1];
+        assert_eq!(
+            far.target,
+            mod_api::ClientWaypointTarget::Block(mod_api::BlockPos::new(30, 64, 0))
+        );
+        assert_eq!(far.style.to_string(), "minecraft:default");
+        assert_eq!(far.color, Some(0x10_2040), "ARGB on the wire reads as RGB");
+        let mid = &list.entries[2];
+        assert_eq!(
+            mid.target,
+            mod_api::ClientWaypointTarget::Block(mod_api::BlockPos::new(0, 64, 20))
+        );
+        assert_eq!(mid.color, Some(0x00_FF00));
+        let near = &list.entries[3];
+        assert_eq!(
+            near.target,
+            mod_api::ClientWaypointTarget::Block(mod_api::BlockPos::new(2, 64, 3))
+        );
+        assert_eq!(near.color, Some(0x10_2030));
+        // Untracking drops the entry; without a camera entity no order is promised.
+        table.apply(&TrackedWaypoint {
+            operation: waypoint_operation::UNTRACK,
+            id: WaypointId::Uuid(11),
+            style: "minecraft:default".into(),
+            color: None,
+            target: WaypointTarget::Empty,
+        });
+        let list = waypoints(&table, None);
+        assert_eq!(list.entries.len(), 3, "untracked waypoints leave the table");
+        assert_eq!(
+            list.entries[1].id,
+            mod_api::ClientWaypointId::Name("home".into())
+        );
+    }
+
+    /// The listed players' skins as `client_player_skins` reads them: the resolved path and the
+    /// slim flag, joined on UUID.
+    #[test]
+    fn the_player_skins_read_as_the_tab_list_draws_them() {
+        use sunrise_client::skins::ResolvedSkin;
+        use sunrise_client::tab_list::TabPlayer;
+        // Listed uuids need a tab entry to be drawn; 4 has none and must not appear.
+        let listed: [u128; 4] = [1, 2, 3, 4];
+        let tab_players: std::collections::HashMap<u128, TabPlayer> = [
+            (1, TabPlayer::new(1, "Slim")),
+            (2, TabPlayer::new(2, "Wide")),
+            (3, TabPlayer::new(3, "Default")),
+        ]
+        .into();
+        let resolved: std::collections::HashMap<u128, ResolvedSkin> = [
+            (
+                1,
+                ResolvedSkin {
+                    custom_body: Some(("skins/abc123".into(), true)),
+                    ..ResolvedSkin::default()
+                },
+            ),
+            (
+                2,
+                ResolvedSkin {
+                    custom_body: Some(("skins/wide42".into(), false)),
+                    ..ResolvedSkin::default()
+                },
+            ),
+        ]
+        .into();
+        let mut rows =
+            crate::game::remote::listed_player_skins(listed.iter(), &tab_players, &resolved);
+        rows.sort_by_key(|row| row.0);
+        assert_eq!(
+            rows,
+            vec![
+                (1, "skins/abc123".to_owned(), true),
+                (2, "skins/wide42".to_owned(), false),
+                // No resolved skin: the UUID's default body and its own slim flag.
+                (3, "entity/player/slim/kai".to_owned(), true),
+            ],
+            "every drawn player's skin, and no skin for the uuid without a tab entry"
+        );
+        let skins = player_skins(
+            &rows
+                .iter()
+                .map(|(uuid, skin, slim)| (*uuid, skin.clone(), *slim))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(skins.entries.len(), 3);
+        assert_eq!(skins.entries[0].uuid, 1);
+        assert_eq!(skins.entries[0].skin, "skins/abc123");
+        assert!(skins.entries[0].slim, "a downloaded slim skin stays slim");
+        assert_eq!(skins.entries[1].uuid, 2);
+        assert!(!skins.entries[1].slim, "a wide skin is not slim");
+        assert_eq!(skins.entries[2].uuid, 3);
+        assert_eq!(skins.entries[2].skin, rows[2].1.clone());
+        assert_eq!(
+            skins.entries[2].slim, rows[2].2,
+            "the default path keeps its slim flag"
+        );
+    }
+
+    /// The fishing hook a client reads is the local player's own, and its bite follows
+    /// what the server sent.
+    #[test]
+    #[ignore = "daily"]
+    fn fishing_hook_read_follows_the_local_players_bobber() {
+        use sunrise_protocol::{
+            entity_data::{Value, serializer},
+            packets::play::{self, Clientbound as C},
+        };
+
+        with_client_game(|game| {
+            assert_eq!(game.client_session().client_fishing_hook(), None);
+            let _server = logged_client(game);
+            // No hook out yet.
+            assert_eq!(game.client_session().client_fishing_hook(), None);
+
+            let kind = game
+                .remote
+                .as_ref()
+                .unwrap()
+                .builtin
+                .get("minecraft:entity_type")
+                .and_then(|ids| ids.id("minecraft:fishing_bobber"))
+                .expect("the builtin registries list the fishing bobber");
+            // The server's add packet for the local player's bobber: the owner's id
+            // is the data, and the local player's entity id is 7 here.
+            game.handle_packet(C::AddEntity(play::AddEntity {
+                id: 11,
+                uuid: 1,
+                kind,
+                position: [4.0, 5.0, 6.0],
+                velocity: [0.0, 0.0, 0.0],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 7,
+            }))
+            .unwrap();
+            let hook = game.client_session().client_fishing_hook().unwrap();
+            assert_eq!(hook.position, mod_api::Vec3::new(4.0, 5.0, 6.0));
+            assert!(!hook.biting, "no bite yet");
+
+            // DATA_BITING from the server.
+            game.handle_packet(C::SetEntityData(play::SetEntityData {
+                id: 11,
+                values: vec![(9, serializer::BOOLEAN, Value::Bool(true))],
+            }))
+            .unwrap();
+            assert!(
+                game.client_session().client_fishing_hook().unwrap().biting,
+                "the server's bite shows"
+            );
+            game.handle_packet(C::SetEntityData(play::SetEntityData {
+                id: 11,
+                values: vec![(9, serializer::BOOLEAN, Value::Bool(false))],
+            }))
+            .unwrap();
+            assert!(
+                !game.client_session().client_fishing_hook().unwrap().biting,
+                "the bite ends"
+            );
+
+            // Another player's bobber does not move the read.
+            game.handle_packet(C::AddEntity(play::AddEntity {
+                id: 12,
+                uuid: 2,
+                kind,
+                position: [40.0, 50.0, 60.0],
+                velocity: [0.0, 0.0, 0.0],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 8,
+            }))
+            .unwrap();
+            let hook = game.client_session().client_fishing_hook().unwrap();
+            assert_eq!(hook.position, mod_api::Vec3::new(4.0, 5.0, 6.0));
+        });
     }
 
     pub(in crate::game) fn logged_client(
@@ -602,6 +1005,95 @@ pub(super) mod tests {
                 ScoreboardClientHost::client_scoreboard(game),
                 Ok(None)
             ));
+        });
+    }
+
+    /// The titles and boss bars a client reads are the ones the server sent it.
+    #[test]
+    #[ignore = "daily"]
+    fn title_and_boss_bar_reads_follow_what_the_server_sent() {
+        use sunrise_core::nbt::Tag;
+        use sunrise_protocol::packets::play::{self, Clientbound as C};
+
+        fn s(text: &str) -> Tag {
+            Tag::String(text.into())
+        }
+
+        with_client_game(|game| {
+            assert!(matches!(game.client_session().client_titles(), Ok(None)));
+            assert!(matches!(game.client_session().client_boss_bars(), Ok(None)));
+            let _server = logged_client(game);
+            // Nothing shown yet: an empty snapshot, not None.
+            let titles = game.client_session().client_titles().unwrap().unwrap();
+            assert!(titles.title.is_none());
+            assert!(titles.subtitle.is_none());
+            assert!(titles.action_bar.is_none());
+            assert_eq!(
+                game.client_session().client_boss_bars(),
+                Ok(Some(Vec::new()))
+            );
+
+            // Titles and an action bar.
+            game.handle_packet(C::SetSubtitleText(play::Text { text: s("sub") }))
+                .unwrap();
+            // A subtitle alone is not shown: the HUD draws it under a title.
+            assert!(
+                game.client_session()
+                    .client_titles()
+                    .unwrap()
+                    .unwrap()
+                    .subtitle
+                    .is_none()
+            );
+            game.handle_packet(C::SetTitleText(play::Text { text: s("big") }))
+                .unwrap();
+            game.handle_packet(C::SetActionBarText(play::Text { text: s("bar") }))
+                .unwrap();
+            let titles = game.client_session().client_titles().unwrap().unwrap();
+            assert_eq!(titles.title.as_ref().map(plain).as_deref(), Some("big"));
+            assert_eq!(titles.subtitle.as_ref().map(plain).as_deref(), Some("sub"));
+            assert_eq!(
+                titles.action_bar.as_ref().map(plain).as_deref(),
+                Some("bar")
+            );
+            // The timers run out through the game's own tick: the action bar's 60 ticks
+            // end first, the title's 10 + 70 + 20 after them.
+            for _ in 0..60 {
+                game.titles.tick();
+            }
+            let titles = game.client_session().client_titles().unwrap().unwrap();
+            assert!(titles.action_bar.is_none());
+            assert!(titles.title.is_some());
+            for _ in 0..40 {
+                game.titles.tick();
+            }
+            let titles = game.client_session().client_titles().unwrap().unwrap();
+            assert!(titles.title.is_none());
+            assert!(titles.subtitle.is_none());
+            assert!(titles.action_bar.is_none());
+
+            // Boss bars, in the order the server added them, with their progress.
+            for (id, name, progress) in [(1u128, "Dragon", 0.5f32), (2u128, "Wither", 0.25f32)] {
+                game.handle_packet(C::BossEvent(play::BossEvent {
+                    id,
+                    action: play::BossAction::Add {
+                        name: s(name),
+                        progress,
+                        color: 5,
+                        overlay: 0,
+                        darken: false,
+                        music: false,
+                        fog: false,
+                    },
+                }))
+                .unwrap();
+            }
+            let bars = game.client_session().client_boss_bars().unwrap().unwrap();
+            assert_eq!(bars.len(), 2);
+            assert_eq!(plain(&bars[0].name), "Dragon");
+            assert_eq!(bars[0].progress, 0.5);
+            assert_eq!(plain(&bars[1].name), "Wither");
+            assert_eq!(bars[1].progress, 0.25);
         });
     }
 

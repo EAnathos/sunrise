@@ -1702,7 +1702,8 @@ fn collect(root: &Path, lists: &[(&str, String)], discovery: bool) -> Result<Pas
             }
         }
     }
-    for (origin, path) in crate::replace::marked(root)? {
+    // Each marked function where its item is: a method under its `impl`'s file module.
+    for (origin, path) in crate::replace::marked_items(root)? {
         pass.lower(root, &path, true)
             .map_err(|e| format!("{origin}: {path}: {e}"))?;
     }
@@ -2703,8 +2704,7 @@ const LABEL: &str = "é"; struct AfterUnicode;
     }
 
     /// Only fragments some build compiles are opened, and only the standard `include!` is
-    /// followed; an inline module's fragments are widened with the module, and no file outside
-    /// the staging root is read or edited.
+    /// followed; an inline module's fragments are widened with the module.
     #[test]
     fn lower_scopes_follow_only_compilable_standard_includes_inside_the_root() {
         let fixture = Fixture::new("");
@@ -2741,9 +2741,16 @@ fn on_unix() {}
         pass.finish().unwrap();
         let child = fs::read_to_string(fixture.0.join("crates/lower/src/child.rs")).unwrap();
         assert_eq!(child, "pub fn helper() {}\n");
+    }
 
-        // A module reached from a fragment through a link out of the root is refused, and
-        // the file it names is left as it was.
+    /// A module reached from a fragment through a link out of the root is refused, and the file
+    /// it names is left as it was. Unix only: creating a link on Windows needs Developer Mode or
+    /// an administrator, so the test could not set its fixture up there.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_reached_through_a_link_out_of_the_root_is_refused() {
+        let fixture = Fixture::new("");
+        fixture.lower();
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("elsewhere.rs");
         fs::write(&target, "fn far() {}\n").unwrap();
@@ -2751,7 +2758,15 @@ fn on_unix() {}
             "crates/lower/src/child.rs",
             "#[path = \"link.rs\"] pub(super) mod linked;\n",
         );
-        std::os::unix::fs::symlink(&target, fixture.0.join("crates/lower/src/link.rs")).unwrap();
+        let link = fixture.0.join("crates/lower/src/link.rs");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Windows makes file links only with Developer Mode on (or as an administrator).
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+            eprintln!("skipping the link-out-of-the-root check: no symlink here ({error})");
+            return;
+        }
         fixture.put(
             "crates/lower/src/hidden.rs",
             "mod child { include!(\"child.rs\"); }\nfn selected() {}\n",
