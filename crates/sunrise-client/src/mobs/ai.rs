@@ -2736,10 +2736,11 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         if let Some(hooks) = crate::block_contact::HOOKS.get()
             && let Some(dimension) = crate::block_contact::current_level()
             && (hooks.inside_listens)(state)
+            && self.w.loop_context.side() == LoopSide::Server
         {
             let id = self.m.id as i32;
             (hooks.inside_fire)(
-                self.level,
+                crate::block_contact::StepLevel::Server(&mut *self.level),
                 dimension,
                 id,
                 &self.m.kind.id,

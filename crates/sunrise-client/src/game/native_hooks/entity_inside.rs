@@ -1,18 +1,52 @@
 use super::*;
 
-/// The hook points. Each does nothing in Sunrise.
-impl HitLevel<'_> {
+pub(super) struct InsideView<'a>(pub(super) mod_api::LevelRandomSide<'a>);
+
+impl InsideView<'_> {
     /// `Block.entityInside`: an entity's sweep crossed a block with a part for it
     /// (`precise` is `Entity.checkInsideBlocks`' flag), told mid-sweep, on the level
-    /// host a hit or a landing uses. The part draws the level's random in vanilla's
-    /// order and queues effects and owned callbacks on `event.apply`, `event.run_before`,
-    /// and `event.run_after`, which flush at the end of the sweep via
+    /// random host of the side that runs the move: the server's level, or the read-only
+    /// level of a client predicting its own player. The part draws the level's random in
+    /// vanilla's order and queues effects and owned callbacks on `event.apply`,
+    /// `event.run_before`, and `event.run_after`, which flush at the end of the sweep via
     /// `InsideEffects::apply_and_clear` with live entity and level access.
-    pub(in crate::game) fn native_entity_inside(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn native_entity_inside(
         &mut self,
-        call: super::fire::EntityInsideCall<'_>,
+        dimension: &str,
+        entity: i32,
+        kind: &str,
+        state: sunrise_world::registry::BlockStateId,
+        pos: sunrise_core::position::BlockPos,
+        precise: bool,
+        effects: &mut mod_api::InsideEffects,
     ) {
-        self.fire_entity_inside(call);
+        use crate::game::api_values::TryIntoApi;
+        let Ok(state) = state.try_into_api() else {
+            return;
+        };
+        let (level, side) = match &mut self.0 {
+            mod_api::LevelRandomSide::Server(level) => (
+                mod_api::LevelRandomSide::Server(*level),
+                mod_api::ContactSide::Server,
+            ),
+            mod_api::LevelRandomSide::Client(level) => (
+                mod_api::LevelRandomSide::Client(*level),
+                mod_api::ContactSide::Predicting,
+            ),
+        };
+        mod_api::dispatch_entity_inside(
+            level,
+            dimension,
+            entity,
+            kind,
+            state,
+            mod_api::BlockPos::new(pos.x, pos.y, pos.z),
+            precise,
+            side,
+            effects,
+            |part, level, event| part.entity_inside(level, event),
+        );
     }
 }
 
@@ -148,7 +182,7 @@ mod sweep_tests {
     impl mod_api::BlockPart for InsidePart {
         fn entity_inside(
             &self,
-            host: &mut dyn mod_api::LevelRandomHost,
+            host: mod_api::LevelRandomSide<'_>,
             event: &mut mod_api::EntityInsideEvent<'_>,
         ) {
             let mut contacts = self.contacts.lock().unwrap();
@@ -156,7 +190,9 @@ mod sweep_tests {
             let seen = contacts.len();
             drop(contacts);
             // A level draw, in vanilla's order: between the vanilla contacts.
-            let _ = host.with_random(|random| random.next_long());
+            if let mod_api::LevelRandomSide::Server(host) = host {
+                let _ = host.with_random(|random| random.next_long());
+            }
             if self.panic_after.is_some_and(|after| seen > after) {
                 // Unlike an owned closure, this effect would not be skipped by owner poisoning
                 // if a failed listener accidentally published its staged collector.
@@ -783,7 +819,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for FireProbe {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let seen = self.0.clone();
@@ -1373,7 +1409,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for LevelWritePart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let WriteStates {
@@ -1524,7 +1560,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for SourcePart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let dirt = self.dirt.lock().unwrap().unwrap();
@@ -1645,7 +1681,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for PanickingPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 self.part_calls.fetch_add(1, Ordering::SeqCst);
@@ -1675,7 +1711,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for HealthyPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 self.part_calls.fetch_add(1, Ordering::SeqCst);
@@ -1794,7 +1830,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for LivePlayerPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let dirt = self.dirt.lock().unwrap().unwrap();
@@ -1924,7 +1960,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for Contact {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let (subject, causing) = self.source.lock().unwrap().unwrap();
@@ -2061,7 +2097,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for TeleportPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let seen = self.0.clone();
@@ -2223,7 +2259,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for HurtEntityPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let fatal = *self.fatal_item.lock().unwrap();
@@ -2343,7 +2379,7 @@ mod sweep_tests {
         impl mod_api::BlockPart for BuiltinOrderPart {
             fn entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
                 let kill = *self.kill_in_snow.lock().unwrap();
@@ -2495,6 +2531,218 @@ mod sweep_tests {
                         .unwrap()
                         .is_some_and(|t| t > 0),
                     "run_after(FireIgnite) observes post-ignition fire_ticks"
+                );
+            });
+        });
+    }
+
+    /// The part the both-sides tests attach to short grass: a movement edit (`StuckIn`)
+    /// and a hurt request in the same callback, recording who told it and what the
+    /// hurt answered.
+    #[derive(Clone, Default)]
+    struct SidePart {
+        told: std::sync::Arc<std::sync::Mutex<Vec<(String, mod_api::ContactSide)>>>,
+        hurts: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+    }
+    #[mod_api::sunrise_part]
+    impl mod_api::BlockPart for SidePart {
+        fn entity_inside(
+            &self,
+            _: mod_api::LevelRandomSide<'_>,
+            event: &mut mod_api::EntityInsideEvent<'_>,
+        ) {
+            self.told
+                .lock()
+                .unwrap()
+                .push((event.kind.to_owned(), event.side));
+            let hurts = self.hurts.clone();
+            event.run_before(mod_api::InsideEffect::Freeze, move |view| {
+                view.make_stuck_in_block([0.25, 0.05, 0.25]);
+                hurts
+                    .lock()
+                    .unwrap()
+                    .push(view.hurt("minecraft:generic", 1.0));
+            });
+        }
+    }
+    struct SideMod(SidePart);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for SideMod {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            let grass = r.block_key("minecraft:short_grass");
+            r.block_part(grass, self.0.clone());
+        }
+    }
+
+    fn install_side_mod(part: &SidePart, side: mod_api::Side) -> mod_api::Mods {
+        let entry = |part: &SidePart| {
+            mod_api::__private::with_mod_side(
+                mod_api::ModEntry::new("inside-sides", Box::new(SideMod(part.clone()))),
+                side,
+            )
+        };
+        crate::game::api_values::install_parts(&[entry(part)]).unwrap();
+        vec![entry(part)].into()
+    }
+
+    /// Puts short grass at (1, 100, 0) and a player inside it whose last move crossed it.
+    fn player_in_grass(game: &mut Game<'_>) -> sunrise_world::registry::BlockStateId {
+        game.options.dedicated = Some(Vec::new());
+        let grass = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:short_grass")
+            .unwrap();
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(sunrise_client::chunk::Chunk::empty(0, 0)),
+        );
+        game.world.set(1, 100, 0, grass).unwrap();
+        let mut player = sunrise_client::motion::PlayerMotion::new(
+            game.motion,
+            sunrise_core::geometry::Vec3::new(1.5, 100.0, 0.5),
+        )
+        .unwrap();
+        player
+            .history
+            .add(sunrise_world::entity_move::MovementRecord {
+                from: sunrise_core::geometry::Vec3::new(1.2, 100.0, 0.5),
+                to: sunrise_core::geometry::Vec3::new(1.5, 100.0, 0.5),
+                original: None,
+            });
+        game.player = Some(player);
+        grass
+    }
+
+    /// A mod block's `StuckIn` slows the window's own player in the tick the server slows its
+    /// copy, and the part's hurt request is refused on the client and applied on the server.
+    #[test]
+    #[ignore = "daily"]
+    fn a_predicting_client_takes_stuck_in_and_refuses_hurt() {
+        if fresh("a_predicting_client_takes_stuck_in_and_refuses_hurt") {
+            return;
+        }
+        let part = SidePart::default();
+        let mods = install_side_mod(&part, mod_api::Side::Both);
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let _ = sunrise_client::block_contact::HOOKS.set(super::BLOCK_CONTACT_HOOKS);
+                let from = sunrise_core::geometry::Vec3::new(1.2, 100.0, 0.5);
+
+                // The server's turn for the player.
+                player_in_grass(game);
+                sweep_game_player_live(game, from, false);
+                let on_server = game.player.as_ref().unwrap().stuck_multiplier;
+                assert_ne!(
+                    on_server,
+                    sunrise_core::geometry::Vec3::new(0.0, 0.0, 0.0),
+                    "the server's player is stuck in the grass"
+                );
+                assert_eq!(part.hurts.lock().unwrap().as_slice(), &[true]);
+
+                // The window's own player, moving itself, in the same tick.
+                part.told.lock().unwrap().clear();
+                part.hurts.lock().unwrap().clear();
+                player_in_grass(game);
+                game.loop_context = std::sync::Arc::new(
+                    crate::game::test_server_load()
+                        .loop_context(sunrise_world::native_load_context::LoopSide::Client, []),
+                );
+                let crate::game::Game {
+                    world,
+                    pack,
+                    motion,
+                    health_resources,
+                    damage_hooks,
+                    loop_context,
+                    collision,
+                    player,
+                    ..
+                } = game;
+                let entities: [sunrise_core::geometry::Aabb; 0] = [];
+                sunrise_client::block_contact::in_level(
+                    sunrise_client::parallel::TickThread::mint(),
+                    Some("minecraft:overworld"),
+                    || {
+                        sunrise_client::motion::MotionWorld {
+                            side: sunrise_client::motion::dry_side(),
+                            tag_items: None,
+                            block_registries: Some(&pack.block_registries),
+                            loop_context,
+                            damage_hooks,
+                            entities: &entities,
+                            player: player.as_mut().unwrap(),
+                            scene: world,
+                            assets: &pack.assets,
+                            collision_binding: collision,
+                            resources: motion,
+                            health: health_resources,
+                        }
+                        .apply_effects_from_blocks()
+                        .unwrap();
+                    },
+                );
+                assert_eq!(
+                    player.as_ref().unwrap().stuck_multiplier,
+                    on_server,
+                    "the client slows its player by what the server does"
+                );
+                assert_eq!(
+                    part.told.lock().unwrap().as_slice(),
+                    &[(
+                        "minecraft:player".to_owned(),
+                        mod_api::ContactSide::Predicting
+                    )]
+                );
+                assert_eq!(
+                    part.hurts.lock().unwrap().as_slice(),
+                    &[false],
+                    "a client refuses the part's hurt request"
+                );
+            });
+        });
+    }
+
+    /// A `side = "server"` mod's `entity_inside` part is told of a zombie and not of a player.
+    #[test]
+    #[ignore = "daily"]
+    fn a_server_only_mod_hears_a_zombie_and_not_a_player() {
+        if fresh("a_server_only_mod_hears_a_zombie_and_not_a_player") {
+            return;
+        }
+        let part = SidePart::default();
+        let mods = install_side_mod(&part, mod_api::Side::Server);
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let _ = sunrise_client::block_contact::HOOKS.set(super::BLOCK_CONTACT_HOOKS);
+                let grass = player_in_grass(game);
+                sweep_game_player_live(
+                    game,
+                    sunrise_core::geometry::Vec3::new(1.2, 100.0, 0.5),
+                    false,
+                );
+                assert!(
+                    part.told.lock().unwrap().is_empty(),
+                    "a body a client controls is not told of a server-only mod's part"
+                );
+                sunrise_client::block_contact::in_level(
+                    sunrise_client::parallel::TickThread::mint(),
+                    Some("minecraft:overworld"),
+                    || {
+                        game.fire_batch_inside(
+                            99,
+                            "minecraft:zombie",
+                            grass,
+                            sunrise_core::position::BlockPos::new(1, 100, 0),
+                            true,
+                            &mut mod_api::InsideEffects::default(),
+                        );
+                    },
+                );
+                assert_eq!(
+                    part.told.lock().unwrap().as_slice(),
+                    &[("minecraft:zombie".to_owned(), mod_api::ContactSide::Server)]
                 );
             });
         });

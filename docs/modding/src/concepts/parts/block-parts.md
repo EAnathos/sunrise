@@ -239,7 +239,12 @@ preserves the requested resource-drop flag.
 
 ## Inside-block effects
 
-`BlockPart::entity_inside` (version 4) runs on the server as the entity's sweep reaches the block.
+`BlockPart::entity_inside` (version 5) runs as the entity's sweep reaches the block, on the server for
+every body it simulates and on a client for the window's own player and the vehicle it drives
+(`event.side` is `ContactSide::Server` or `ContactSide::Predicting`). A predicting client applies
+movement edits only (`Push`, `SetMovement`, `StuckIn`, and `run_before`/`run_after` closures that make
+them) and refuses effects, hurt and level requests; the server applies them all. A `side = "server"`
+mod's part is not called for a body a client controls.
 Use `event.run_before` or `event.run_after` to queue an owned closure around an `InsideEffect` slot.
 The closure receives a short-lived `&mut InsideEntityView` when the sweep flushes, even if no
 `event.apply` was requested for that slot. Built-in effects use the same ordered slots, and

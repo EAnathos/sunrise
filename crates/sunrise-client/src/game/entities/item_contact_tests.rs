@@ -628,11 +628,7 @@ impl BlockPart for StepProbe {
         }
     }
 
-    fn entity_inside(
-        &self,
-        _: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::EntityInsideEvent<'_>,
-    ) {
+    fn entity_inside(&self, _: LevelRandomSide<'_>, event: &mut mod_api::EntityInsideEvent<'_>) {
         // A later inside write wins over the step; settle then drags this movement.
         event.run_after(mod_api::InsideEffect::Freeze, |view| {
             view.set_velocity([0.5, 0.0, 0.0]);

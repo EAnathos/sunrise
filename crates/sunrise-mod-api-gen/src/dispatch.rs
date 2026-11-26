@@ -1079,7 +1079,7 @@ pub(super) fn emit<'a>(
                 .is_some_and(|(_, param)| param.ty == "LevelRandomSide");
         let filtered_subscribers = name == "add_pack_finders";
         let movement_side_filter = matches!(name.as_str(), "entity_move" | "living_travel");
-        let contact_side_filter = name == "after_fall_on";
+        let contact_side_filter = matches!(name.as_str(), "after_fall_on" | "entity_inside");
         let allow_subscriber = fresh_name("allow", &mut used);
         let client_controlled = fresh_name("client_controlled", &mut used);
         let invoke_part = fresh_name("invoke_part", &mut used);
@@ -1915,9 +1915,9 @@ pub(super) fn emit<'a>(
                     let inside_stage = fresh_name("inside_stage", &mut used);
                     let invoke_inside = call(&part_item, &listener_id, "return false;", "break");
                     format!(
-                        "for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{
+                        "for ({listener_id}, {part_item}) in super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", matches!(side, ContactSide::Predicting) || kind == \"minecraft:player\") {{
                              effects.stage({listener_id}, |{inside_stage}| {{
-                                 let mut {event} = {event_type} {{ dimension, entity, kind, state, pos, precise, effects: {inside_stage} }};
+                                 let mut {event} = {event_type} {{ dimension, entity, kind, state, pos, precise, side, effects: {inside_stage} }};
                                  {invoke_inside}
                                  true
                              }});

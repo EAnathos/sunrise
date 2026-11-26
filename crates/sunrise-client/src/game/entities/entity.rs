@@ -1946,6 +1946,10 @@ impl Game<'_> {
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) {
+        // A client copy of a body runs no contact: only the body's owner does.
+        if self.options.execution_role.is_client() || self.remote.is_some() {
+            return;
+        }
         let Some(dimension) = sunrise_client::block_contact::current_level() else {
             return;
         };
@@ -1968,7 +1972,14 @@ impl Game<'_> {
         .with_reads(crate::game::entity::hit_reads_of!(self));
         if let Some(hooks) = sunrise_client::block_contact::HOOKS.get() {
             (hooks.inside_fire)(
-                &mut level, dimension, entity, kind, state, at, precise, effects,
+                sunrise_client::block_contact::StepLevel::Server(&mut level),
+                dimension,
+                entity,
+                kind,
+                state,
+                at,
+                precise,
+                effects,
             );
         }
         lent.give_back(&mut self.world);

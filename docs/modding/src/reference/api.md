@@ -24,7 +24,7 @@ cargo doc -p sunrise-mod-api --no-deps --open
 
 ## Block contact callbacks
 
-`BlockPart::entity_inside` is called as the entity sweeps across the block. Use `event.apply` to
+`BlockPart::entity_inside` is called as the entity sweeps across the block, on both sides (a predicting client takes movement edits only). Use `event.apply` to
 request a vanilla `InsideEffect`. Use `event.run_before` and `event.run_after` to run a closure at an
 effect slot, even if nothing requested the effect itself. The closure receives an `InsideEntityView`
 when the sweep flushes. Each step runs in effect order and stops when the swept entity dies.

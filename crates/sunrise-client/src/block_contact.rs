@@ -650,7 +650,7 @@ pub struct Hooks {
     /// `Block.entityInside` told mid-walk: generated dispatch isolates each
     /// part into a staged collector and absorbs it on return.
     pub inside_fire: fn(
-        &mut DamageLevel<'_>,
+        StepLevel<'_, '_>,
         &'static str,
         i32,
         &str,

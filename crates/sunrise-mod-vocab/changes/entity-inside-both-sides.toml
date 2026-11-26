@@ -1,0 +1,11 @@
+ids = [
+    "hook:entity_inside",
+    "hook:entity_inside.side",
+    "method:BlockPart::entity_inside",
+]
+why = "Vanilla's Entity.move runs Block.entityInside in the client's own movement as well as the server's, so cobweb, honey and powder snow are predicted. entity_inside now runs on both sides: on a client for the window's own player and the vehicle it drives, replayed ticks included, and its event carries `side` (ContactSide::Server or ContactSide::Predicting). A predicting client applies movement edits only (Push, SetMovement, StuckIn and run_before/run_after closures that make them) and refuses effects, hurt and level requests. A side = \"server\" mod's part is not called for a body a client controls."
+migrate = '''
+- Change the host parameter of `BlockPart::entity_inside` from `&mut dyn LevelRandomHost` to `LevelRandomSide`; match `LevelRandomSide::Server(level)` where you draw the level's random.
+- Read `event.side` where the part must behave differently on a predicting client, and keep movement answers a pure function of the event and the level.
+- Rebuild for entity_inside version 5.
+'''

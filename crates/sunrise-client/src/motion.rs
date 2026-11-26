@@ -1832,27 +1832,44 @@ impl MotionWorld<'_, '_, '_> {
             return;
         }
         // Generated dispatch isolates each part into its own staged collector
-        // and absorbs it only on normal return.
-        let mut level = crate::health::DamageLevel::of(
-            &mut *self.scene,
-            self.assets.registry,
-            self.tag_items,
-            self.block_registries,
-            self.damage_hooks,
-        )
-        .with_reads(self.side.hit_reads());
-        if let Some(hooks) = crate::block_contact::HOOKS.get() {
-            (hooks.inside_fire)(
-                &mut level,
-                dimension,
-                entity,
-                "minecraft:player",
-                state,
-                p,
-                precise,
-                effects,
-            );
-        }
+        // and absorbs it only on normal return. The server's player takes the level's
+        // writes; the window's own player is predicted on a read-only level and its
+        // flush takes movement edits only.
+        let Some(hooks) = crate::block_contact::HOOKS.get() else {
+            return;
+        };
+        let blocks = &self.resources.blocks;
+        let mut damage;
+        let level =
+            if self.loop_context.side() == sunrise_world::native_load_context::LoopSide::Server {
+                damage = crate::health::DamageLevel::of(
+                    &mut *self.scene,
+                    self.assets.registry,
+                    self.tag_items,
+                    self.block_registries,
+                    self.damage_hooks,
+                )
+                .with_reads(self.side.hit_reads());
+                crate::block_contact::StepLevel::Server(&mut damage)
+            } else {
+                crate::block_contact::StepLevel::Client(FrictionLevel {
+                    world: self.scene,
+                    registry: self.assets.registry,
+                    context: self.loop_context,
+                    side: self.side,
+                    coefficient: &|id| Some(blocks.get(id).ok()?.coefficients.friction),
+                })
+            };
+        (hooks.inside_fire)(
+            level,
+            dimension,
+            entity,
+            "minecraft:player",
+            state,
+            p,
+            precise,
+            effects,
+        );
     }
 
     /// `HoneyBlock.entityInside`: a falling player touching a side of the block
@@ -3301,53 +3318,15 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         false
     }
 
+    /// A predicting client refuses hurt: only the server applies it.
     fn hurt_with_source(
         &mut self,
-        damage_type: &str,
-        amount: f32,
-        direct: Option<mod_api::EntityRef>,
-        causing: Option<mod_api::EntityRef>,
+        _damage_type: &str,
+        _amount: f32,
+        _direct: Option<mod_api::EntityRef>,
+        _causing: Option<mod_api::EntityRef>,
     ) -> bool {
-        if !amount.is_finite() || amount < 0.0 || direct.is_some() || causing.is_some() {
-            return false;
-        }
-        if crate::health::resolve_damage_kind(Some(&self.m.health.damage), damage_type).is_none() {
-            return false;
-        }
-        if self.m.player.invulnerable || self.m.player.spectator {
-            return false;
-        }
-        let id = self.m.health.damage.id(damage_type).or_else(|| {
-            (!damage_type.contains(':'))
-                .then(|| format!("minecraft:{damage_type}"))
-                .and_then(|full| self.m.health.damage.id(&full))
-        });
-        let Some(id) = id else {
-            return false;
-        };
-        let rules = self.m.scene.health_rules;
-        match self.m.player.hurt(
-            &mut crate::health::DamageLevel::of(
-                self.m.scene,
-                self.m.assets.registry,
-                self.m.tag_items,
-                self.m.block_registries,
-                self.m.damage_hooks,
-            )
-            .with_player_equipment(self.m.side.player_equipment()),
-            self.m.health,
-            rules,
-            id,
-            amount,
-        ) {
-            Ok(hurt) => hurt,
-            Err(err) => {
-                if self.error.is_none() {
-                    self.error = Some(err);
-                }
-                false
-            }
-        }
+        false
     }
 
     fn set_block(&mut self, _pos: [i32; 3], _state: mod_api::BlockState) -> bool {
