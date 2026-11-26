@@ -19,7 +19,9 @@ pub trait Hooks {
     /// the answer until the cell's state changes or the chunk unloads, its workers
     /// read only that answer, and it never asks on its own: an answer that reads more
     /// than the state (the block below, the depth) calls `check_light` when that
-    /// changes. A client also asks its own parts again, at most once per cell, for the
+    /// changes, on a client too: there it asks the client's own parts again and queues on the
+    /// client's own light engine, and sends nothing to the server, so a client part reading
+    /// data the client receives (a block entity's synced data) calls it when that arrives. A client also asks its own parts again, at most once per cell, for the
     /// sections a server's light update changed: a Sunrise addition, as the contract
     /// asks on no light packet, for an answer that reads data the client receives
     /// later. Not asked for the block's own rendered light, ambient occlusion or the

@@ -44,14 +44,17 @@ pub trait LevelLightBackend {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait LevelLightBackendMut {
-    /// Side: server.
+    /// Side: both.
     /// Check the block light at `pos` again (`LevelLightEngine.checkBlock`), at the level's
     /// next light update, as an edit there is checked; checking the same position again before
     /// then queues nothing. A block declaring `dynamic_light` is asked `light_emission` again
     /// first: the light engine never asks on its own, so a part whose answer reads more than
-    /// the block's state (the block below, the depth) calls this when that changes. Clients take the new light from the server's light update and ask
-    /// their own parts again. False, with nothing queued, off the level in place, for a stale
-    /// handle, on a client and for a position that isn't loaded.
+    /// the block's state (the block below, the depth) calls this when that changes. On a client it does the same on the client's own copy of the
+    /// level it shows: its own parts are asked again and its own light engine relights, and nothing
+    /// goes to the server. A client part whose answer reads data the client receives (a block
+    /// entity's synced data) calls it when that data arrives. A server's light update also makes a
+    /// client ask its parts again. False, with nothing queued, off the level in place (on a
+    /// client, off the level it shows), for a stale handle and for a position that isn't loaded.
     fn level_check_light(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
     /// Queues the loaded chunks `chunks` (chunk coordinates) of any open server level (active or

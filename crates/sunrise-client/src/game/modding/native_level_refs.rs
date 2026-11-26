@@ -968,13 +968,21 @@ impl Game<'_> {
     /// update asks a `dynamic_light` block's parts again (`ask_edited_light_emission`) and
     /// relights the cell, which `LightTables::differs` lets through for such a state set to
     /// itself. A check already queued there since the last ask queues nothing, as vanilla's
-    /// queue is a set. False off the level in place, for a stale handle, on a client and for a
+    /// queue is a set. A client queues on its own copy of the level it shows, which its own
+    /// light engine relights (as `ClientLevel`'s `checkBlock` does), and sends nothing. False
+    /// off the level in place (a client: off the level it shows), for a stale handle and for a
     /// position that isn't loaded.
     pub(super) fn level_check_light(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
-        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
+        let [x, y, z] = pos;
+        let allowed = if self.is_logical_server() {
+            self.native_level_write_allowed(level, pos) && self.dim.key() == level.dimension()
+        } else {
+            self.native_level_read_world(level)
+                .is_some_and(|world| world.loaded(x, z) && world.shape.contains_y(y))
+        };
+        if !allowed {
             return false;
         }
-        let [x, y, z] = pos;
         let edits = &self.world.light_edits;
         if let Some(&i) = self.world.light_checks.get(&(x, y, z))
             && edits.get(i).is_some_and(|edit| edit.0 == (x, y, z))

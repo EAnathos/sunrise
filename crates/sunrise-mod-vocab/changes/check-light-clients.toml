@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::check_light"]
+why = "LevelRef::check_light was server only, so a client part whose light_emission answer reads data the client receives (a block entity's synced data) had no way to relight when that data changed. It now works on clients: it asks the client's own light_emission part again and queues on the client's own light engine, and nothing goes to the server. `check_light` now works on clients."
+migrate = "No change for existing callers. A client mod may call `level.check_light(host, pos)` on the level it shows; it returns false for a level the client is not showing, a stale handle and a position that isn't loaded."
