@@ -38,6 +38,10 @@ pub trait Hooks {
     /// matching vanilla `Inventory`). Bound linked slots read their actual storage; a
     /// prepared crafting result belongs to the grid that was shown with it.
     /// A client without this mod predicts vanilla here; the server corrects it.
+    /// A stack the API cannot carry (an item no registry names, which a save from a
+    /// removed mod keeps) is never asked about: the slot's own answers stand and the
+    /// game logs a warning naming the menu and slot. `context.slot` reads such a
+    /// stack as empty and logs the same.
     ///
     /// `may_pickup` is `Slot.mayPickup`, answered only for a registered mod
     /// menu type (its own slots and the player's inventory slots in it) and

@@ -101,7 +101,9 @@ fn menu_slot_rules(&self, host: &dyn mod_api::Host, event: &mut mod_api::MenuSlo
 `player` is None where no player is known and `pos` None for a menu that is not a block's (one
 opened with no block by `PlayerRef::open_mod_menu`, a vehicle's). `slot` converts just the requested
 stack and returns it as an owned `ItemStack`. It returns `None` for an empty, absent, or
-unrepresentable stack. There is no matrix to enumerate or retain. `event.max_stack` is bounded
+unrepresentable stack (an item no registry names, which a save from a removed mod keeps; the game
+logs a warning naming the menu and slot). A click on such a stack asks no part: the slot's own
+answers stand, and the log says so. There is no matrix to enumerate or retain. `event.max_stack` is bounded
 to `0..=99` and the item's stack limit (matching vanilla `Slot.getMaxStackSize` and
 `Container.getMaxStackSize`): setting `0` allows no items to be placed into the slot. Each live
 `mayPlace`, `mayPickup` and `getMaxStackSize` check during a click queries the parts directly
