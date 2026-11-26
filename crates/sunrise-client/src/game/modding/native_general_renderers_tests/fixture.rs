@@ -9,8 +9,8 @@ use std::sync::Mutex;
 pub const KIND: &str = "general_render_fixture:render_probe";
 
 const FUEL_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |tag| match tag.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |tag, _| match tag.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },

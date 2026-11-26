@@ -1178,8 +1178,8 @@ mod tests {
             name: "keep",
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-                decode: |c| match c.get(&"count".into()) {
+                encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+                decode: |c, _| match c.get(&"count".into()) {
                     Some(Tag::Int(n)) => Ok(*n),
                     _ => Err(AttachmentError::Decode),
                 },

@@ -400,8 +400,8 @@ mod tests {
         name: "retained",
         default: || 0,
         codec: Some(mod_api::AttachmentCodec {
-            encode: |value| Ok([("value".into(), Tag::Int(*value))].into()),
-            decode: |value| match value.get(&JavaString::from("value")) {
+            encode: |value, _| Ok(Some([("value".into(), Tag::Int(*value))].into())),
+            decode: |value, _| match value.get(&JavaString::from("value")) {
                 Some(Tag::Int(value)) => Ok(*value),
                 _ => Err(mod_api::AttachmentError::Decode),
             },
@@ -824,8 +824,7 @@ mod tests {
                         .guests
                         .attachments_mut(12)
                         .unwrap()
-                        .try_to_nbt()
-                        .unwrap(),
+                        .to_nbt(&"test"),
                 );
                 assert_eq!(
                     saved.get("removed_package").unwrap().get("opaque"),
@@ -1515,7 +1514,7 @@ mod tests {
                     let attachments = host.hub.guests.attachments_mut(12).unwrap();
                     RETAINED.set(attachments, Holder::Level, 17).unwrap();
                     SAVED.set(attachments, Holder::Level, 31).unwrap();
-                    let saved = Attachments::from_nbt(attachments.try_to_nbt().unwrap());
+                    let saved = Attachments::from_nbt(attachments.to_nbt(&"test"));
                     attachments.replace_contents(saved);
                     VALUE.set(attachments, Holder::Level, 73).unwrap();
                     game.guest_respawn(12);

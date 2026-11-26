@@ -53,8 +53,8 @@ mod tests {
 
     fn i32_codec() -> AttachmentCodec<i32> {
         AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -98,7 +98,7 @@ mod tests {
         let fresh = crate::parts::install_attachment_fixture(
             "render_test",
             AttachmentDescriptor::new("render_test:glow", || 0i32).sync(AttachmentCodec {
-                decode: |tag| (i32_codec().decode)(tag).map(|n| n + 100),
+                decode: |tag, _| (i32_codec().decode)(tag).map(|n| n + 100),
                 ..i32_codec()
             }),
         );

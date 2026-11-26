@@ -3956,8 +3956,8 @@ pub(in crate::game) mod tests {
                 r.register_attachment_type(
                     mod_api::AttachmentDescriptor::new("runes:charge", || ()).sync(
                         mod_api::AttachmentCodec {
-                            encode: |_| Ok(Default::default()),
-                            decode: |_| Ok(()),
+                            encode: |_, _| Ok(Some(Default::default())),
+                            decode: |_, _| Ok(()),
                         },
                     ),
                 )

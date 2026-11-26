@@ -499,10 +499,16 @@ fn server_players_initialize_on_join_and_new_respawn_but_not_rebind() {
     });
 }
 
-fn encode(n: &i32) -> Result<sunrise_core::nbt::Compound, mod_api::AttachmentError> {
-    Ok([("value".into(), Tag::Int(*n))].into())
+fn encode(
+    n: &i32,
+    _: &EncodeContext,
+) -> Result<Option<sunrise_core::nbt::Compound>, mod_api::AttachmentError> {
+    Ok(Some([("value".into(), Tag::Int(*n))].into()))
 }
-fn decode(c: &sunrise_core::nbt::Compound) -> Result<i32, mod_api::AttachmentError> {
+fn decode(
+    c: &sunrise_core::nbt::Compound,
+    _: &DecodeContext,
+) -> Result<i32, mod_api::AttachmentError> {
     match c.get(&"value".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
@@ -696,7 +702,7 @@ fn player_construction_precedes_disk_load_and_clone() {
                 write_dat(
                     &playerdata::path(&game.world_root, 12),
                     Tag::compound([
-                        (ATTACHMENTS_KEY, Tag::Compound(saved.try_to_nbt().unwrap())),
+                        (ATTACHMENTS_KEY, Tag::Compound(saved.to_nbt(&"test"))),
                         ("XpLevel", Tag::Int(19)),
                     ]),
                 )
@@ -824,7 +830,7 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut pig {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(saved.to_nbt(&"test")),
                 );
             }
             game.world.loaded_entities.push(((0, 0), vec![pig.into()]));
@@ -853,7 +859,7 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut child {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(saved.to_nbt(&"test")),
                 );
             }
             let ghost = game.load_mob(child.clone(), Some(id)).unwrap();

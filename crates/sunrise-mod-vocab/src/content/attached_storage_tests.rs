@@ -406,14 +406,15 @@ fn install_slot_one_only() -> AttachmentKey<StackList<Pebble>> {
         "attached_storage_test",
         AttachmentDescriptor::new("attached_storage_test:slot_one_only", StackList::new).serialize(
             AttachmentCodec {
-                encode: |list: &StackList<Pebble>| {
-                    if list.contains_key(&0) {
+                encode: |list: &StackList<Pebble>, _| {
+                    (if list.contains_key(&0) {
                         Err(AttachmentError::StackEncoding { index: 0 })
                     } else {
                         Ok(Compound::new())
-                    }
+                    })
+                    .map(Some)
                 },
-                decode: |_| Ok(StackList::new()),
+                decode: |_, _| Ok(StackList::new()),
             },
         ),
     )

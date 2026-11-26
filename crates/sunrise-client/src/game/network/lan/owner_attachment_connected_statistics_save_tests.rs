@@ -10,8 +10,8 @@ mod owner_attachment_save_tests {
         name: "progress",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |c| match c.get(&"n".into()) {
+            encode: |n: &i32, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |c, _| match c.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },

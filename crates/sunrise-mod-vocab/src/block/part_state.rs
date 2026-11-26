@@ -563,8 +563,8 @@ mod tests {
 
     fn key(sync: bool, copy_on_death: bool, codec: bool) -> AttachmentKey<i32> {
         const CODEC: AttachmentCodec<i32> = AttachmentCodec {
-            encode: |_| Ok(Compound::new()),
-            decode: |_| Ok(0),
+            encode: |_, _| Ok(Some(Compound::new())),
+            decode: |_, _| Ok(0),
         };
         let mut descriptor = AttachmentDescriptor::new("test:state", || 0);
         if codec {

@@ -598,8 +598,8 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
     use sunrise_protocol::attachment_sync::Message;
 
     const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |c| match c.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(mod_api::AttachmentError::Decode),
         },

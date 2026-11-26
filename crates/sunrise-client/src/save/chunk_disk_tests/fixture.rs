@@ -6,8 +6,13 @@ use mod_api::{
 use sunrise_mod_runtime::attachments::{AttachmentType, CheckedAttachmentType};
 
 const CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |value| Ok(Compound::from_iter([("counter".into(), Tag::Int(*value))])),
-    decode: |tag| match tag.get(&"counter".into()) {
+    encode: |value, _| {
+        Ok(Some(Compound::from_iter([(
+            "counter".into(),
+            Tag::Int(*value),
+        )])))
+    },
+    decode: |tag, _| match tag.get(&"counter".into()) {
         Some(Tag::Int(value)) => Ok(*value),
         _ => Err(AttachmentError::Decode),
     },

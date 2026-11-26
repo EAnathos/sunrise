@@ -705,8 +705,8 @@ mod tests {
         name: "value",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |form| match form.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |form, _| match form.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -736,7 +736,7 @@ mod tests {
     fn saved_chunk() -> Arc<Chunk> {
         let mut source = Attachments::default();
         VALUE.set(&mut source, Holder::Chunk([3, 5]), 7).unwrap();
-        let form = source.try_to_nbt().unwrap();
+        let form = source.to_nbt(&"test");
         let mut chunk = Chunk::empty(3, 5);
         chunk.saved = Some(Arc::new(crate::chunk::ChunkExtras {
             attachments: Attachments::from_nbt(form),

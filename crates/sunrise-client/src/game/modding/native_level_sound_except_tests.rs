@@ -2318,10 +2318,10 @@ fn cross_level_sound_listener_player_attachment_writes_rollback_to_original_and_
                                 || 0i32,
                             )
                             .serialize(AttachmentCodec {
-                                encode: |value| {
-                                    Ok(Compound::from([("n".into(), Tag::Int(*value))]))
+                                encode: |value, _| {
+                                    Ok(Some(Compound::from([("n".into(), Tag::Int(*value))])))
                                 },
-                                decode: |data| match data.get(&"n".into()) {
+                                decode: |data, _| match data.get(&"n".into()) {
                                     Some(Tag::Int(n)) => Ok(*n),
                                     _ => Err(AttachmentError::Decode),
                                 },
@@ -2585,8 +2585,8 @@ fn same_uuid_fake_players_across_levels_rollback_attachment_health_and_inventory
                 name: "mark",
                 default: || 0,
                 codec: Some(AttachmentCodec {
-                    encode: |value| Ok(Compound::from([("n".into(), Tag::Int(*value))])),
-                    decode: |data| match data.get(&"n".into()) {
+                    encode: |value, _| Ok(Some(Compound::from([("n".into(), Tag::Int(*value))]))),
+                    decode: |data, _| match data.get(&"n".into()) {
                         Some(Tag::Int(n)) => Ok(*n),
                         _ => Err(AttachmentError::Decode),
                     },
@@ -2657,10 +2657,10 @@ fn same_uuid_fake_players_across_levels_rollback_attachment_health_and_inventory
                                 || 0i32,
                             )
                             .serialize(AttachmentCodec {
-                                encode: |value| {
-                                    Ok(Compound::from([("n".into(), Tag::Int(*value))]))
+                                encode: |value, _| {
+                                    Ok(Some(Compound::from([("n".into(), Tag::Int(*value))])))
                                 },
-                                decode: |data| match data.get(&"n".into()) {
+                                decode: |data, _| match data.get(&"n".into()) {
                                     Some(Tag::Int(n)) => Ok(*n),
                                     _ => Err(AttachmentError::Decode),
                                 },

@@ -945,8 +945,8 @@ mod tests {
 
     fn i32_codec() -> AttachmentCodec<i32> {
         AttachmentCodec {
-            encode: |n| Ok([("v".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"v".into()) {
+            encode: |n, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"v".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1101,22 +1101,22 @@ mod tests {
     #[test]
     fn active_descriptor_projects_unread_saved_dual_codec_for_tracking_and_resync() {
         let disk_codec = AttachmentCodec {
-            encode: |n: &i32| Ok([("disk".into(), Tag::Int(*n))].into()),
-            decode: |tag: &Compound| match tag.get(&"disk".into()) {
+            encode: |n: &i32, _| Ok(Some([("disk".into(), Tag::Int(*n))].into())),
+            decode: |tag: &Compound, _| match tag.get(&"disk".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
         };
         let sync_v1 = AttachmentCodec {
-            encode: |n: &i32| Ok([("net".into(), Tag::Int(*n + 100))].into()),
-            decode: |tag: &Compound| match tag.get(&"net".into()) {
+            encode: |n: &i32, _| Ok(Some([("net".into(), Tag::Int(*n + 100))].into())),
+            decode: |tag: &Compound, _| match tag.get(&"net".into()) {
                 Some(Tag::Int(n)) => Ok(*n - 100),
                 _ => Err(AttachmentError::Decode),
             },
         };
         let sync_v2 = AttachmentCodec {
-            encode: |n: &i32| Ok([("net_v2".into(), Tag::Int(*n * 10))].into()),
-            decode: |_: &Compound| Err(AttachmentError::Decode),
+            encode: |n: &i32, _| Ok(Some([("net_v2".into(), Tag::Int(*n * 10))].into())),
+            decode: |_: &Compound, _| Err(AttachmentError::Decode),
         };
 
         let key_v1 = install_attachment_fixture(
@@ -1128,7 +1128,7 @@ mod tests {
         let mut level = FakeLevel(Attachments::default());
         key_v1.set_in(&mut level, Holder::Level, 7).unwrap();
 
-        let mut saved = level.0.try_to_nbt().unwrap();
+        let mut saved = level.0.to_nbt(&"test");
         let Some(Tag::Compound(names)) = saved.get(&"mod_a".into()) else {
             panic!("saved namespace missing");
         };
@@ -1186,7 +1186,7 @@ mod tests {
             AttachmentDescriptor::new("mod_a:dual", || 0i32).serialize(disk_codec),
         );
         assert!(reloaded.0.synced(project).is_empty());
-        assert_eq!(reloaded.0.try_to_nbt().unwrap(), saved);
+        assert_eq!(reloaded.0.to_nbt(&"test"), saved);
     }
 
     #[test]
@@ -1197,7 +1197,7 @@ mod tests {
             "disk_owner",
             descriptor("shared:bad")
                 .serialize(AttachmentCodec {
-                    decode: |_| Err(AttachmentError::Decode),
+                    decode: |_, _| Err(AttachmentError::Decode),
                     ..i32_codec()
                 })
                 .sync(i32_codec()),
@@ -1218,7 +1218,7 @@ mod tests {
         let mut level = FakeLevel(Attachments::default());
         bad_key.set_in(&mut level, Holder::Level, 19).unwrap();
         good_key.set_in(&mut level, Holder::Level, 42).unwrap();
-        level.0 = Attachments::from_nbt(level.0.try_to_nbt().unwrap());
+        level.0 = Attachments::from_nbt(level.0.to_nbt(&"test"));
         let mut failures = Vec::new();
         let mut project = |ns: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
             match attachment_sync_projection()(ns, name, input) {
@@ -1263,7 +1263,7 @@ mod tests {
         let (broken, broken_key) = registered_attachment_fixture(
             "demo",
             AttachmentDescriptor::new("demo:broken", || 0i32).sync(AttachmentCodec {
-                encode: |_| std::panic::panic_any(PanicsOnDrop),
+                encode: |_, _| std::panic::panic_any(PanicsOnDrop),
                 ..i32_codec()
             }),
         );
@@ -1315,8 +1315,8 @@ mod tests {
         let key = install_attachment_fixture(
             "demo",
             AttachmentDescriptor::new("demo:retired", || RetiredValue(0)).sync(AttachmentCodec {
-                encode: |value| Ok([("v".into(), Tag::Int(value.0))].into()),
-                decode: |_| Err(AttachmentError::Decode),
+                encode: |value, _| Ok(Some([("v".into(), Tag::Int(value.0))].into())),
+                decode: |_, _| Err(AttachmentError::Decode),
             }),
         );
         let mut level = FakeLevel(Attachments::default());
@@ -1353,7 +1353,7 @@ mod tests {
             let old = install_attachment_fixture("owner", saved);
             let mut level = FakeLevel(Attachments::default());
             old.set_in(&mut level, Holder::Level, 17).unwrap();
-            let mut level = FakeLevel(Attachments::from_nbt(level.0.try_to_nbt().unwrap()));
+            let mut level = FakeLevel(Attachments::from_nbt(level.0.to_nbt(&"test")));
 
             let current = if saved_copy {
                 descriptor()

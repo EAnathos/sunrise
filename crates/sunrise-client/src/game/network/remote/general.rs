@@ -268,8 +268,8 @@ mod tests {
     use sunrise_protocol::packets::play::{self, Clientbound as C};
 
     const FUEL_CODEC: mod_api::AttachmentCodec<i32> = mod_api::AttachmentCodec {
-        encode: |n| Ok([("n".into(), sunrise_core::nbt::Tag::Int(*n))].into()),
-        decode: |c| match c.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), sunrise_core::nbt::Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
             Some(sunrise_core::nbt::Tag::Int(n)) => Ok(*n),
             _ => Err(mod_api::AttachmentError::Decode),
         },

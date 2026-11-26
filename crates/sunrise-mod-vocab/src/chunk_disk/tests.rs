@@ -9,8 +9,13 @@ use sunrise_core::nbt::DISK_WRITE_NESTING_GUARD;
 
 fn value_codec() -> AttachmentCodec<i32> {
     AttachmentCodec {
-        encode: |value| Ok(Compound::from_iter([("value".into(), Tag::Int(*value))])),
-        decode: |tag| match tag.get(&"value".into()) {
+        encode: |value, _| {
+            Ok(Some(Compound::from_iter([(
+                "value".into(),
+                Tag::Int(*value),
+            )])))
+        },
+        decode: |tag, _| match tag.get(&"value".into()) {
             Some(Tag::Int(value)) => Ok(*value),
             _ => Err(AttachmentError::Decode),
         },
@@ -219,8 +224,8 @@ fn codec_failure_is_local_to_its_typed_operation() {
     let (broken_record, broken) = crate::parts::registered_attachment_fixture(
         "disk_fixture",
         AttachmentDescriptor::new("disk_fixture:broken", || 0i32).serialize(AttachmentCodec {
-            encode: |_| Err(AttachmentError::Encode),
-            decode: |_| Ok(7),
+            encode: |_, _| Err(AttachmentError::Encode),
+            decode: |_, _| Ok(7),
         }),
     );
     let (good_record, good) = crate::parts::registered_attachment_fixture(
@@ -234,7 +239,7 @@ fn codec_failure_is_local_to_its_typed_operation() {
         )]),
         ..Default::default()
     });
-    let saved = store(&good, 7).try_to_nbt().unwrap();
+    let saved = store(&good, 7).to_nbt(&"test");
     let mut data = ChunkDiskData::from_nbt(saved);
     // Propagating one refusal aborts the savepoint, including an earlier edit.
     assert!(
@@ -295,8 +300,8 @@ fn disk_operations_use_only_persistence_codec_and_never_invoke_sync_codec() {
         AttachmentDescriptor::new("disk_fixture:dual", || 5i32)
             .serialize(value_codec())
             .sync(AttachmentCodec {
-                encode: |_| Err(AttachmentError::Encode),
-                decode: |_| Err(AttachmentError::Decode),
+                encode: |_, _| Err(AttachmentError::Encode),
+                decode: |_, _| Err(AttachmentError::Decode),
             }),
     );
     let mut data = ChunkDiskData::from_nbt(Compound::new());
@@ -357,7 +362,7 @@ fn type_without_persistence_codec_refuses_locally_naming_type_and_capability() {
         )]),
         ..Default::default()
     });
-    let saved = store(&value, 7).try_to_nbt().unwrap();
+    let saved = store(&value, 7).to_nbt(&"test");
     let mut data = ChunkDiskData::from_nbt(saved);
     let refusal = data.get(&unsaved).unwrap_err();
     assert_eq!(refusal.key, "disk_fixture:unsaved");
@@ -373,7 +378,7 @@ fn type_without_persistence_codec_refuses_locally_naming_type_and_capability() {
 #[test]
 fn stale_key_refuses_locally_without_poisoning_unrelated_edits() {
     let stale = install_value();
-    let saved = store(&stale, 7).try_to_nbt().unwrap();
+    let saved = store(&stale, 7).to_nbt(&"test");
     let (fresh_record, fresh) = crate::parts::registered_attachment_fixture(
         "disk_fixture",
         AttachmentDescriptor::new("disk_fixture:value", || 0i32).serialize(value_codec()),

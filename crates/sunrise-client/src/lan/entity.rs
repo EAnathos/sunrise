@@ -2297,8 +2297,8 @@ pub(super) fn with_synced_tags(names: &'static [&'static str], run: impl FnOnce(
     with_synced_tags_codec(
         names,
         mod_api::AttachmentCodec {
-            encode: |value| Ok(value.clone()),
-            decode: |value| Ok(value.clone()),
+            encode: |value, _| Ok(Some(value.clone())),
+            decode: |value, _| Ok(value.clone()),
         },
         run,
     );
@@ -3928,13 +3928,14 @@ mod tests {
         with_synced_tags_codec(
             &["test:fuel", "test:blob", "test:refused"],
             mod_api::AttachmentCodec {
-                encode: |value| {
-                    OWNER
+                encode: |value, _| {
+                    (OWNER
                         .get()
                         .then(|| value.clone())
-                        .ok_or(mod_api::AttachmentError::Encode)
+                        .ok_or(mod_api::AttachmentError::Encode))
+                    .map(Some)
                 },
-                decode: |value| Ok(value.clone()),
+                decode: |value, _| Ok(value.clone()),
             },
             assert_pairing_attachment_sync,
         );

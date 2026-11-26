@@ -144,8 +144,8 @@ mod player_leave_tests {
         name: "value",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n| Ok(Compound::from([("n".into(), Tag::Int(*n))])),
-            decode: |data| match data.get(&"n".into()) {
+            encode: |n, _| Ok(Some(Compound::from([("n".into(), Tag::Int(*n))]))),
+            decode: |data, _| match data.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },

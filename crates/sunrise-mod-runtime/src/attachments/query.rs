@@ -373,8 +373,8 @@ mod tests {
         name: "value",
         default: || panic!("query must not initialize defaults"),
         codec: Some(AttachmentCodec {
-            encode: |_| unreachable!(),
-            decode: |saved| {
+            encode: |_, _| unreachable!(),
+            decode: |saved, _| {
                 DECODES.fetch_add(1, Ordering::Relaxed);
                 match saved.get(&"n".into()) {
                     Some(Tag::Int(n)) => Ok(*n as u32),

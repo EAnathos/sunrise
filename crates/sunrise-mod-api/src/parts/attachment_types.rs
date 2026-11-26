@@ -115,8 +115,8 @@ mod tests {
 
     fn u32_codec() -> crate::AttachmentCodec<u32> {
         crate::AttachmentCodec {
-            encode: |n| Ok([("n".into(), crate::Tag::Long(i64::from(*n)))].into()),
-            decode: |saved| match saved.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), crate::Tag::Long(i64::from(*n)))].into())),
+            decode: |saved, _| match saved.get(&"n".into()) {
                 Some(crate::Tag::Long(n)) => {
                     u32::try_from(*n).map_err(|_| crate::AttachmentError::Decode)
                 }

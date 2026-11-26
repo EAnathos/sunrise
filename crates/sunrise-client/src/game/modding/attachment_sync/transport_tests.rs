@@ -23,16 +23,16 @@ const NAME: &str =
     "game::attachment_sync::transport_tests::attachment_sync_follows_the_negotiated_route";
 
 pub(super) const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |c| match c.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
     },
 };
 
 const BLOB_CODEC: AttachmentCodec<Vec<u8>> = AttachmentCodec {
-    encode: |bytes| Ok([("b".into(), Tag::ByteArray(bytes.clone()))].into()),
-    decode: |c| match c.get(&"b".into()) {
+    encode: |bytes, _| Ok(Some([("b".into(), Tag::ByteArray(bytes.clone()))].into())),
+    decode: |c, _| match c.get(&"b".into()) {
         Some(Tag::ByteArray(bytes)) => Ok(bytes.clone()),
         _ => Err(mod_api::AttachmentError::Decode),
     },
@@ -78,14 +78,16 @@ impl mod_api::Hooks for Route {
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:bad_nbt", || ()).sync(
                     AttachmentCodec {
-                        encode: |_| {
-                            Ok([(
-                                "too_long".into(),
-                                Tag::String("x".repeat(65_536).as_str().into()),
-                            )]
-                            .into())
+                        encode: |_, _| {
+                            Ok(Some(
+                                [(
+                                    "too_long".into(),
+                                    Tag::String("x".repeat(65_536).as_str().into()),
+                                )]
+                                .into(),
+                            ))
                         },
-                        decode: |_| Ok(()),
+                        decode: |_, _| Ok(()),
                     },
                 ),
             )
@@ -94,12 +96,12 @@ impl mod_api::Hooks for Route {
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:panic", || PanickingValue(false))
                     .serialize(AttachmentCodec {
-                        encode: |_| Ok(Default::default()),
-                        decode: |_| Ok(PanickingValue(true)),
+                        encode: |_, _| Ok(Some(Default::default())),
+                        decode: |_, _| Ok(PanickingValue(true)),
                     })
                     .sync(AttachmentCodec {
-                        encode: |_| std::panic::panic_any(PanickingValue(true)),
-                        decode: |_| unreachable!("the panicking encoder produced no payload"),
+                        encode: |_, _| std::panic::panic_any(PanickingValue(true)),
+                        decode: |_, _| unreachable!("the panicking encoder produced no payload"),
                     }),
             )
             .unwrap();
@@ -418,7 +420,7 @@ fn attachment_sync_follows_the_negotiated_route() {
                     let map = server
                         .attachment_map_quiet(Holder::Level, AttachmentAccess::Existing)
                         .unwrap();
-                    map.replace_contents(Attachments::from_nbt(map.try_to_nbt().unwrap()));
+                    map.replace_contents(Attachments::from_nbt(map.to_nbt(&"test")));
                 })
                 .unwrap();
 

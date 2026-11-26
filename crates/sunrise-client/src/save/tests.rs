@@ -427,8 +427,8 @@ fn level_attachments_survive_save_and_load() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c: &Compound| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c: &Compound, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -658,8 +658,8 @@ fn chunk_attachments_survive_save_and_load() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c: &Compound| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c: &Compound, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -4509,9 +4509,9 @@ fn mod_attachments_save_in_sunrises_namespace_only_when_some() {
     save.save_attachments(&Attachments::from_nbt(data.clone()))
         .unwrap();
     assert!(file.is_file());
-    assert_eq!(save.load_attachments().try_to_nbt().unwrap(), data);
+    assert_eq!(save.load_attachments().to_nbt(&"test"), data);
     fs::write(&file, b"not nbt").unwrap();
-    assert!(save.load_attachments().try_to_nbt().unwrap().is_empty());
+    assert!(save.load_attachments().to_nbt(&"test").is_empty());
     assert_eq!(
         fs::read(root.join("data/sunrise/attachments.dat.corrupt")).unwrap(),
         b"not nbt"
@@ -4533,13 +4533,19 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
         value: i32,
         fail: Arc<AtomicBool>,
     }
-    fn encode_fallible(v: &Fallible) -> std::result::Result<Compound, AttachmentError> {
+    fn encode_fallible(
+        v: &Fallible,
+        _: &EncodeContext,
+    ) -> std::result::Result<Option<Compound>, AttachmentError> {
         if v.fail.load(Ordering::Relaxed) {
             return Err(AttachmentError::Encode);
         }
-        Ok([("value".into(), Tag::Int(v.value))].into())
+        Ok(Some([("value".into(), Tag::Int(v.value))].into()))
     }
-    fn decode_fallible(c: &Compound) -> std::result::Result<Fallible, AttachmentError> {
+    fn decode_fallible(
+        c: &Compound,
+        _: &DecodeContext,
+    ) -> std::result::Result<Fallible, AttachmentError> {
         match c.get(&"value".into()) {
             Some(Tag::Int(value)) => Ok(Fallible {
                 value: *value,
@@ -4666,13 +4672,13 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
             fail: Arc::new(AtomicBool::new(false)),
         },
         codec: Some(AttachmentCodec {
-            encode: |v: &Fallible| {
+            encode: |v: &Fallible, _| {
                 if v.fail.load(Ordering::Relaxed) {
                     return Err(AttachmentError::Encode);
                 }
-                Ok([("value".into(), Tag::Int(v.value))].into())
+                Ok(Some([("value".into(), Tag::Int(v.value))].into()))
             },
-            decode: |c| match c.get(&"value".into()) {
+            decode: |c, _| match c.get(&"value".into()) {
                 Some(Tag::Int(value)) => Ok(Fallible {
                     value: *value,
                     fail: Arc::new(AtomicBool::new(false)),

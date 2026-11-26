@@ -341,7 +341,7 @@ mod tests {
                 game.world
                     .block_entities
                     .attachments(to)
-                    .map(|a| a.try_to_nbt().unwrap()),
+                    .map(|a| a.to_nbt(&"test")),
                 Some(saved_attachments)
             );
             assert_eq!(

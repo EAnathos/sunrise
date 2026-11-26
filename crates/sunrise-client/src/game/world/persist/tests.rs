@@ -724,8 +724,8 @@ fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -773,8 +773,8 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
             name,
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-                decode: |c| match c.get(&"count".into()) {
+                encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+                decode: |c, _| match c.get(&"count".into()) {
                     Some(Tag::Int(n)) => Ok(*n),
                     _ => Err(AttachmentError::Decode),
                 },
@@ -789,7 +789,7 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
     saved.set(&mut data, Holder::Level, 7).unwrap();
     let tag = Tag::compound([
         ("UUID", Tag::IntArray(uuid.to_vec())),
-        (ATTACHMENTS_KEY, Tag::Compound(data.try_to_nbt().unwrap())),
+        (ATTACHMENTS_KEY, Tag::Compound(data.to_nbt(&"test"))),
     ]);
     let listener = || {
         let mut map = Attachments::default();
@@ -858,8 +858,8 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
         name: "mark",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |c| match c.get(&"n".into()) {
+            encode: |n: &i32, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |c, _| match c.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1309,13 +1309,13 @@ mod refused_entity_unload {
             fail: Arc::new(AtomicBool::new(false)),
         },
         codec: Some(AttachmentCodec {
-            encode: |v: &Fallible| {
+            encode: |v: &Fallible, _| {
                 if v.fail.load(Ordering::Relaxed) {
                     return Err(AttachmentError::Encode);
                 }
-                Ok([("value".into(), Tag::Int(v.value))].into())
+                Ok(Some([("value".into(), Tag::Int(v.value))].into()))
             },
-            decode: |c| match c.get(&"value".into()) {
+            decode: |c, _| match c.get(&"value".into()) {
                 Some(Tag::Int(value)) => Ok(Fallible {
                     value: *value,
                     fail: Arc::new(AtomicBool::new(false)),

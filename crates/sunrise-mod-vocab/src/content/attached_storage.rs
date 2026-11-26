@@ -384,8 +384,8 @@ impl EnergyHandler for AttachedEnergy {
 /// with [`AttachmentError::StackEncoding`] rather than wrapping; a negative saved index fails
 /// decoding.
 pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCodec {
-    encode: |list| {
-        encode_stacks(list, |item, amount| {
+    encode: |list, _| {
+        (encode_stacks(list, |item, amount| {
             let stack = item.to_stack(amount)?;
             let mut saved = Compound::new();
             saved.insert("id".into(), Tag::String(item_id(stack.item())?.into()));
@@ -401,9 +401,10 @@ pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCode
                 saved.insert("components".into(), Tag::Compound(patch));
             }
             Some(saved)
-        })
+        }))
+        .map(Some)
     },
-    decode: |saved| {
+    decode: |saved, _| {
         decode_stacks(saved, |entry| {
             let Some(Tag::String(id)) = entry.get(&"id".into()) else {
                 return None;
@@ -427,8 +428,8 @@ pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCode
 /// `Int`s: an occupied index or amount above `i32::MAX` fails with
 /// [`AttachmentError::StackEncoding`], and a negative saved index fails decoding.
 pub const FLUID_STACKS: AttachmentCodec<StackList<FluidResource>> = AttachmentCodec {
-    encode: |list| {
-        encode_stacks(list, |fluid, amount| {
+    encode: |list, _| {
+        (encode_stacks(list, |fluid, amount| {
             let stack = fluid.to_stack(amount);
             let mut saved = Compound::new();
             saved.insert("id".into(), Tag::String(fluid_id(stack.key()?)?.into()));
@@ -442,9 +443,10 @@ pub const FLUID_STACKS: AttachmentCodec<StackList<FluidResource>> = AttachmentCo
                 );
             }
             Some(saved)
-        })
+        }))
+        .map(Some)
     },
-    decode: |saved| {
+    decode: |saved, _| {
         decode_stacks(saved, |entry| {
             let Some(Tag::String(id)) = entry.get(&"id".into()) else {
                 return None;

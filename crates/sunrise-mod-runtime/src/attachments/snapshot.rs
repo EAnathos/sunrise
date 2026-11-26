@@ -92,8 +92,8 @@ mod tests {
         codec: None,
         copy_on_death: false,
         sync_codec: Some(AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -183,13 +183,13 @@ mod tests {
             name: "fuel",
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n| Ok([("disk".into(), Tag::Int(*n))].into()),
-                decode: |_| panic!("render snapshot must use sync_codec, not persistence codec"),
+                encode: |n, _| Ok(Some([("disk".into(), Tag::Int(*n))].into())),
+                decode: |_, _| panic!("render snapshot must use sync_codec, not persistence codec"),
             }),
             copy_on_death: false,
             sync_codec: Some(AttachmentCodec {
-                encode: |n| Ok([("n".into(), Tag::Int(n / 10))].into()),
-                decode: |c| match c.get(&"n".into()) {
+                encode: |n, _| Ok(Some([("n".into(), Tag::Int(n / 10))].into())),
+                decode: |c, _| match c.get(&"n".into()) {
                     Some(Tag::Int(n)) => Ok(*n * 10),
                     _ => Err(AttachmentError::Decode),
                 },

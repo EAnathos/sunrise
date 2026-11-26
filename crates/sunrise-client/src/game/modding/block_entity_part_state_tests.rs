@@ -22,13 +22,13 @@ use sunrise_mod_runtime::attachments::{
 use super::{Dim, Game};
 
 const PROGRESS_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| {
+    encode: |n, _| {
         if *n == i32::MIN {
             return Err(AttachmentError::Encode);
         }
-        Ok([("n".into(), Tag::Int(*n))].into())
+        Ok(Some([("n".into(), Tag::Int(*n))].into()))
     },
-    decode: |saved: &Compound| match saved.get(&"n".into()) {
+    decode: |saved: &Compound, _| match saved.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -348,8 +348,7 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
             .block_entities
             .attachments((1, 64, 1))
             .unwrap()
-            .try_to_nbt()
-            .unwrap();
+            .to_nbt(&"test");
         let refused = press_part.edit_state(game, a, |host, _tx, n| {
             keys.scratch
                 .set(host, Holder::BlockEntity([1, 64, 1]), 8)
@@ -373,8 +372,7 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
                 .block_entities
                 .attachments((1, 64, 1))
                 .unwrap()
-                .try_to_nbt()
-                .unwrap(),
+                .to_nbt(&"test"),
             saved
         );
 
@@ -383,7 +381,7 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
         bad.insert("n".into(), Tag::String("ten".into()));
         let mut saved = Attachments::default();
         PROGRESS.set(&mut saved, Holder::Level, 0).unwrap();
-        let mut raw = saved.try_to_nbt().unwrap();
+        let mut raw = saved.to_nbt(&"test");
         let Some(Tag::Compound(names)) = raw.get_mut(&"part_state".into()) else {
             unreachable!()
         };
@@ -416,8 +414,7 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
                 .block_entities
                 .attachments((2, 64, 1))
                 .unwrap()
-                .try_to_nbt()
-                .unwrap(),
+                .to_nbt(&"test"),
             raw
         );
 
@@ -850,12 +847,7 @@ impl Hooks for NativeFixture {
 
 /// The fixture's value at `pos`, read from its saved form.
 fn saved_value(game: &Game<'_>, pos: (i32, i32, i32), name: &str) -> Option<i32> {
-    let saved = game
-        .world
-        .block_entities
-        .attachments(pos)?
-        .try_to_nbt()
-        .unwrap();
+    let saved = game.world.block_entities.attachments(pos)?.to_nbt(&"test");
     let Some(Tag::Compound(names)) = saved.get(&"part_state_fixture".into()) else {
         return None;
     };
@@ -966,8 +958,7 @@ fn part_state_counts_ticks_across_chunk_reload() {
                     .block_entities
                     .attachments(pos)
                     .unwrap()
-                    .try_to_nbt()
-                    .unwrap();
+                    .to_nbt(&"test");
                 let Some(Tag::Compound(names)) = raw.get_mut(&"part_state_fixture".into()) else {
                     unreachable!()
                 };
@@ -987,8 +978,7 @@ fn part_state_counts_ticks_across_chunk_reload() {
                     .block_entities
                     .attachments(pos)
                     .unwrap()
-                    .try_to_nbt()
-                    .unwrap();
+                    .to_nbt(&"test");
                 let Some(Tag::Compound(names)) = after.get(&"part_state_fixture".into()) else {
                     unreachable!()
                 };
