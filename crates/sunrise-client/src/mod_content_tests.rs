@@ -7741,35 +7741,141 @@ fn a_data_mod_loads_unloads_and_loads_again() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+fn set_cache_mtime(path: &Path, modified: std::time::SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+fn stamped_cache_root(roots: &Path, name: &str, modified: std::time::SystemTime) -> PathBuf {
+    let dir = roots.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let stamp = dir.join(STAMP);
+    fs::write(&stamp, b"x").unwrap();
+    set_cache_mtime(&stamp, modified);
+    dir
+}
+
+#[test]
+fn vanilla_launch_prunes_only_stale_stamped_roots() {
+    assert_launch_prunes_only_stale_roots(Default::default());
+}
+
+#[test]
+fn stamp_hit_prunes_only_stale_stamped_roots() {
+    assert_launch_prunes_only_stale_roots(sunrise_mod_package::enabled::EnabledMods::new([(
+        "code_only".to_owned(),
+        mod_api::Side::Both,
+    )]));
+}
+
+fn assert_launch_prunes_only_stale_roots(inventory: sunrise_mod_package::enabled::EnabledMods) {
+    use std::time::{Duration, SystemTime};
+    let scratch = tempfile::tempdir().unwrap();
+    let base = resources(scratch.path());
+    let cache = scratch.path().join("cache");
+    let roots = cache.join("mod-content");
+    let lock = roots.join(ROOTS_LOCK);
+    let conditions = sunrise_world::conditions::LoadConditions::new(inventory.server_ids());
+    let launch = || {
+        resource_root_with_conditions(&base, Path::new(""), &[], &cache, &inventory, &conditions)
+            .unwrap()
+    };
+    let current = launch();
+    let now = SystemTime::now();
+    let old = now - Duration::from_secs(2 * 86400);
+    let future = now + Duration::from_secs(60);
+    let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let before = if inventory.is_empty() {
+        assert_eq!(current, base);
+        assert!(!roots.exists());
+        None
+    } else {
+        assert_eq!(current.parent(), Some(roots.as_path()));
+        let stamp = current.join(STAMP);
+        let generated = current.join(GENERATED_FILES);
+        let used = used_path(&current);
+        fs::write(&used, b"").unwrap();
+        for path in [&stamp, &generated, &used] {
+            set_cache_mtime(path, old);
+        }
+        Some((modified(&stamp), modified(&generated), modified(&used)))
+    };
+    let root = |name, time| stamped_cache_root(&roots, name, time);
+    let stale = root("00000000000000a1", old);
+    fs::write(used_path(&stale), b"").unwrap();
+    set_cache_mtime(&used_path(&stale), old);
+    let unused = root("00000000000000a2", old);
+    let fresh = root("00000000000000a3", now);
+    let reused = root("00000000000000a4", old);
+    fs::write(used_path(&reused), b"").unwrap();
+    let pinned = root("00000000000000a5", old);
+    let _pin = retain_root(&pinned);
+    let future_stamp = root("00000000000000a6", future);
+    let future_use = root("00000000000000a7", old);
+    fs::write(used_path(&future_use), b"").unwrap();
+    set_cache_mtime(&used_path(&future_use), future);
+    let unstamped = roots.join("00000000000000a8");
+    fs::create_dir(&unstamped).unwrap();
+    fs::write(used_path(&unstamped), b"").unwrap();
+    set_cache_mtime(&used_path(&unstamped), old);
+    let unknown_use = root("00000000000000a9", old);
+    fs::create_dir(used_path(&unknown_use)).unwrap();
+    fs::write(roots.join(STAMP), b"legacy stamp").unwrap();
+    let orphan = used_path(&roots.join("00000000000000aa"));
+    fs::write(&orphan, b"orphan").unwrap();
+    let non_root = roots.join("00000000000000ab");
+    fs::write(&non_root, b"not a directory").unwrap();
+
+    if inventory.is_empty() {
+        // No usable lock file: the optional cleanup may not delete anything or block vanilla.
+        fs::create_dir(&lock).unwrap();
+        assert_eq!(launch(), base);
+        assert!(stale.is_dir());
+        fs::remove_dir(&lock).unwrap();
+    }
+    assert_eq!(launch(), current);
+    if let Some((stamp, generated, used)) = before {
+        assert_eq!(modified(&current.join(STAMP)), stamp, "rebuilt on reuse");
+        assert_eq!(modified(&current.join(GENERATED_FILES)), generated);
+        assert!(modified(&used_path(&current)) > used, "reuse not recorded");
+    }
+    assert!(!stale.exists() && !used_path(&stale).exists());
+    assert!(!unused.exists());
+    for retained in [
+        fresh,
+        reused,
+        pinned,
+        future_stamp,
+        future_use,
+        unstamped,
+        unknown_use,
+    ] {
+        assert!(retained.is_dir(), "pruned {}", retained.display());
+    }
+    assert_eq!(fs::read(roots.join(STAMP)).unwrap(), b"legacy stamp");
+    assert_eq!(fs::read(orphan).unwrap(), b"orphan");
+    assert_eq!(fs::read(non_root).unwrap(), b"not a directory");
+    assert!(lock.is_file());
+}
+
 #[test]
 fn roots_unused_for_a_day_are_removed() {
-    let scratch = std::env::temp_dir().join(format!("sunrise-mod-prune-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&scratch);
-    let roots = scratch.join("mod-content");
-    let root = |name: &str, age_s: u64| {
-        let dir = roots.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let stamp = dir.join(STAMP);
-        fs::write(&stamp, b"x").unwrap();
-        let file = fs::File::options().write(true).open(&stamp).unwrap();
-        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age_s))
-            .unwrap();
-        dir
-    };
-    let current = root("00000000000000aa", 3 * 86400);
-    let recent = root("00000000000000bb", 60);
-    let stale = root("00000000000000cc", 2 * 86400);
-    // Built two days ago but reused a minute ago: its `.used` beside it keeps it (#12403).
-    let reused = root("00000000000000dd", 2 * 86400);
+    let scratch = tempfile::tempdir().unwrap();
+    let roots = scratch.path().join("mod-content");
+    let now = std::time::SystemTime::now();
+    let old = now - std::time::Duration::from_secs(2 * 86400);
+    let current = stamped_cache_root(&roots, "00000000000000aa", old);
+    let recent = stamped_cache_root(&roots, "00000000000000bb", now);
+    let stale = stamped_cache_root(&roots, "00000000000000cc", old);
+    // Built two days ago but just reused: its `.used` beside it keeps it (#12403).
+    let reused = stamped_cache_root(&roots, "00000000000000dd", old);
     fs::write(used_path(&reused), b"").unwrap();
     fs::write(used_path(&stale), b"").unwrap();
-    let file = fs::File::options()
-        .write(true)
-        .open(used_path(&stale))
-        .unwrap();
-    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400))
-        .unwrap();
-    drop(file);
+    set_cache_mtime(&used_path(&stale), old);
     // Not a root's name: never touched while the folder has no root of the old layout.
     let other = roots.join("notes");
     fs::create_dir_all(&other).unwrap();
@@ -7782,7 +7888,6 @@ fn roots_unused_for_a_day_are_removed() {
     prune_roots(&roots, &current, KEEP_ROOTS);
     assert!(!roots.join(STAMP).exists() && !roots.join("assets").exists());
     assert!(current.exists() && recent.exists());
-    fs::remove_dir_all(&scratch).unwrap();
 }
 
 // These fixtures accept every listed content package on both sides. Production
