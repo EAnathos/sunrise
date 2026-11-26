@@ -10,7 +10,7 @@ pub trait Hooks {
         out = "cancel",
         neoforge = "AnvilCraftEvent.Pre",
         cancellable = true,
-        version = 4
+        version = 3
     )]
     fn anvil_craft_pre(
         player: u128,

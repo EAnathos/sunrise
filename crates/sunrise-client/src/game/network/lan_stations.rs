@@ -530,7 +530,7 @@ impl Game<'_> {
             let snapshot = (pre || post).then(|| craft.try_into_api().ok()).flatten();
             // AnvilMenu.cost and repairItemCountCost, as onTake reads them first.
             let xp_cost = menu.data[0];
-            let material_cost = i32::try_from(menu.anvil.repair_count).unwrap_or(i32::MAX);
+            let material_cost = menu.anvil.repair_count;
             let inputs = snapshot
                 .as_ref()
                 .map(|(left, right, output)| AnvilCraftInputs {

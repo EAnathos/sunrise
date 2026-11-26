@@ -1,0 +1,1 @@
+sunrise-client game::lan_stations::anvil_tests::a_cancelling_listener_taking_by_the_costs_matches_the_vanilla_take lib daily resources

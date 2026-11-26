@@ -1306,7 +1306,7 @@ impl super::Game<'_> {
             name: inputs.name,
             vanilla_output: vanilla_output.as_ref(),
             vanilla_xp_cost: result.cost,
-            vanilla_material_cost: i32::try_from(result.repair_item_count_cost).unwrap_or(i32::MAX),
+            vanilla_material_cost: result.repair_item_count_cost,
         };
         let mut edits = AnvilUpdateEdits {
             output: StackResult::Keep,
@@ -1336,7 +1336,7 @@ impl super::Game<'_> {
             }
         }
         result.cost = edits.xp_cost.max(0);
-        result.repair_item_count_cost = edits.material_cost.max(0) as u32;
+        result.repair_item_count_cost = edits.material_cost.max(0);
     }
     pub(in crate::game) fn api_grindstone_place(
         &mut self,

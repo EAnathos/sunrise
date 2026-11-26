@@ -557,7 +557,7 @@ pub struct Anvil {
     /// `itemName`: the rename box's text (`ServerboundRenameItemPacket`).
     pub name: Option<String>,
     /// `repairItemCountCost`.
-    pub repair_count: u32,
+    pub repair_count: i32,
     /// `onlyRenaming`.
     pub only_renaming: bool,
     /// An `AnvilScreen` listens: a client predicting a click with the screen open, whose
@@ -2043,11 +2043,12 @@ impl Menu {
     pub fn anvil_take_material(&mut self, env: &Env) {
         let repair = self.state.anvil.repair_count;
         if repair > 0 {
+            let shrink = repair as u32;
             let addition = self.state.containers[MAIN][1]
                 .clone()
-                .filter(|a| a.count > repair)
+                .filter(|a| a.count > shrink)
                 .map(|mut a| {
-                    a.count -= repair;
+                    a.count -= shrink;
                     a
                 });
             self.put(env, 1, addition);

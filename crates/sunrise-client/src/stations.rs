@@ -527,7 +527,7 @@ pub fn anvil_result(
                 repair = damage_value(items, &result).min(max / 4);
                 count += 1;
             }
-            repair_item_count_cost = count;
+            repair_item_count_cost = count as i32;
         } else {
             if !using_book && (result.item != addition.item || !is_damageable(items, &result)) {
                 return fail;

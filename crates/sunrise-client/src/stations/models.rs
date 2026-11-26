@@ -20,6 +20,6 @@ pub struct AnvilResult {
     /// Level cost (the `cost` data slot).
     pub cost: i32,
     /// Material items consumed from the second slot on take.
-    pub repair_item_count_cost: u32,
+    pub repair_item_count_cost: i32,
     pub only_renaming: bool,
 }
