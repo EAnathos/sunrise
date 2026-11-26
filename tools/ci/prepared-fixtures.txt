@@ -1,0 +1,7 @@
+# Prepared-data acquisition (#6276): a test that calls one of these names, directly or through a helper of its own
+# file, takes prepared resources and is a daily test (#[ignore = "daily"] and its row; tools/ci/check_ignored_test_rows.py,
+# run by verify-static). One name per line, a function or `Type::function`, as in tools/ci/game-boot-fixtures.txt.
+# Add a test-only helper that lives in another file and calls the boundary; the boundary itself is the first name.
+# Legacy acquisition (a `SUNRISE_TEST_RESOURCES` or `.local/sunrise-client` lookup, and the callers of a function that
+# does) is not listed: the check refuses any added since the merge base, and a lane deletes its own.
+prepared_root

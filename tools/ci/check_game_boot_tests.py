@@ -49,6 +49,12 @@ def call(name):
 
 def offenders(source, names):
     """(test function, what it reaches) for every unignored test in `source` that reaches a fixture in `names`."""
+    return [(function, chain) for function, chain in reaches(source, names) if not function.is_ignored]
+
+
+def reaches(source, names):
+    """(test function, what it reaches) for every test in `source`, ignored or not, that reaches a name in `names`,
+    directly or through a helper of the same file."""
     calls = {name: call(name) for name in names}
     # Helpers are followed within the file only, so a file that calls no fixture has no offender.
     if not any(all(part in source for part in name.split("::")) and calls[name].search(source) for name in names):
@@ -70,7 +76,7 @@ def offenders(source, names):
                     break
     result = []
     for function in found:
-        if function.is_test and not function.is_ignored:
+        if function.is_test:
             for name, pattern in calls.items():
                 if pattern.search(function.body):
                     result.append((function, name if name in names else f"{name} -> {booting[name]}"))

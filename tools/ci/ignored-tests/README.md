@@ -56,6 +56,16 @@ private-input checks. Their existing `harness`, `needs`, `gpu` or `manual` rows 
 must not be indiscriminately selected as prepared-resource daily tests. Ordinary prepared-resource tests instead
 use `daily` and one `resources` or `child-process` row here.
 
+A test gets prepared data one way: `test_resources::prepared_root(&[INPUTS])` (`crates/sunrise-client/src/test_resources.rs`,
+included with `#[path]` by an integration target). It resolves `SUNRISE_TEST_RESOURCES`, else the checkout's
+`.local/sunrise-client/<version>`, and fails the test naming each required input that is missing or unreadable; it
+returns no `Option` or `Result`. `check_ignored_test_rows.py` fails a test that calls it (or a helper listed in
+`tools/ci/prepared-fixtures.txt`, followed by name within the file) unless it is `#[ignore = "daily"]` with its exact row.
+With `--base SHA` (verify-static passes the PR's base) it also refuses legacy acquisition added since the base: a
+function of a file with tests that reads `SUNRISE_TEST_RESOURCES` or a `.local/sunrise-client` path, or calls such a
+function of its file, compared by file (followed through renames), function and how. Existing debt stays until its lane
+migrates it; a lane deletes its old accessors. This is name matching over source, not control-flow analysis.
+
 `python3 tools/ci/ignored_inventory.py` emits the machine-readable inventory with canonical identities and ignore
 reasons. It accepts `SUNRISE_GAME_DISCOVERY=/absolute/path/to/sunrise-game-discovery` to reuse a built helper;
 otherwise it builds/runs only that lightweight package. Comments, examples in strings and unreferenced source

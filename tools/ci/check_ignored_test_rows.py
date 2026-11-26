@@ -24,19 +24,24 @@ attribute and a row per target; both rows find it. The limit: rows carry no file
 name. Two marked functions of one name in one package are satisfied by one row naming either; the daily run, which
 runs each row by its exact path, still fails a row whose test does not run.
 """
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.ci import ignored_inventory, ignored_shards, ignored_tests, rust_tests, vendored_yaml
+from tools.ci import check_game_boot_tests, ignored_inventory, ignored_shards, ignored_tests, rust_tests, vendored_yaml
 
 yaml = vendored_yaml.load()
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_WORKFLOW = ".github/workflows/windows-runtime-leases.yml"
 OWN_SDK_WORKFLOW = ".github/workflows/book-quickstart.yml"
+PREPARED_NAMES = Path(__file__).with_name("prepared-fixtures.txt")
+# What `legacy_callers` keeps unblanked: the established root variable and the checkout's prepared folder.
+LEGACY_LITERALS = re.compile(r'daily|SUNRISE_TEST_RESOURCES|(?:\.\./\.\./)?\.local/sunrise-client[^"]*')
+LEGACY_LOOKUP = re.compile(r'"SUNRISE_TEST_RESOURCES"|"(?:\.\./\.\./)?\.local/sunrise-client[^"]*"')
 ADD_ROW = ("add its row: `python3 tools/ci/move_to_daily.py apply LIST` (its docstring has the list format), or write "
            "`PACKAGE TEST TARGET daily REASON` into tools/ci/ignored-tests/daily-PACKAGE-TOPIC.txt")
 
@@ -243,7 +248,99 @@ def source_problems(rows, functions):
     return problems
 
 
+def crate_sources(root=ROOT):
+    listing = subprocess.run(["git", "ls-files", "-z", "--", "crates/*.rs"], cwd=root, capture_output=True, text=True,
+                             check=True)
+    return [path for path in listing.stdout.split("\0") if path]
+
+
+def prepared_problems(tests, root=ROOT, names=None):
+    """Tests that get prepared data through the required boundary (`test_resources::prepared_root`, and the helpers
+    listed in tools/ci/prepared-fixtures.txt) and are not `#[ignore = "daily"]`; the exact row of each marked one is
+    `ignored_inventory.problems`' check. Calls are followed by name through helpers of the same file only (the
+    limits of tools/ci/check_game_boot_tests.py): a helper in another file that calls the boundary is listed."""
+    names = names or check_game_boot_tests.fixtures(PREPARED_NAMES)
+    daily = {(test.path, test.name.rsplit("::", 1)[-1]) for test in tests if test.reason == "daily"}
+    problems = []
+    for path in crate_sources(root):
+        source = (root / path).read_text(errors="replace")
+        if not any(name.split("::")[-1] in source for name in names):
+            continue
+        for function, chain in check_game_boot_tests.reaches(source, names):
+            if (path, function.name) not in daily:
+                problems.append(f"{path}:{function.line}: test `{function.name}` takes prepared data ({chain}) and is "
+                                f"not #[ignore = \"daily\"]: a test that needs prepared data is a daily test ({ADD_ROW})")
+    return problems
+
+
+def legacy_callers(source):
+    """{(function, how)} of a file with tests: the functions that look up a prepared root themselves (the
+    `SUNRISE_TEST_RESOURCES` variable, or a `.local/sunrise-client` path) and those that call such a function or a
+    helper that does, followed by name within the file only. Fixtures that write their own temporary input name
+    neither and are not callers."""
+    found = rust_tests.functions(source, LEGACY_LITERALS)
+    if not any(function.is_test for function in found):
+        return set()
+    accessors = {function.name for function in found if LEGACY_LOOKUP.search(function.body)}
+    if not accessors:
+        return set()
+    changed = True
+    while changed:
+        changed = False
+        for function in found:
+            if function.name not in accessors and not function.is_test and any(
+                    check_game_boot_tests.call(name).search(function.body) for name in accessors):
+                accessors.add(function.name)
+                changed = True
+    callers = {(function.name, "reads the prepared root") for function in found if LEGACY_LOOKUP.search(function.body)}
+    for function in found:
+        callers |= {(function.name, f"calls {name}") for name in accessors - {function.name}
+                    if check_game_boot_tests.call(name).search(function.body)}
+    return callers
+
+
+def git_text(root, *arguments):
+    result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True)
+    return result
+
+
+def legacy_problems(base, root=ROOT):
+    """New callers of the old optional accessors and direct prepared-root lookups since `base`, by (file, function,
+    how); a file moved since `base` is compared with its old path. Debt that is already there is not a problem, and
+    a lane deletes its own: nothing may be added."""
+    if git_text(root, "cat-file", "-e", f"{base}^{{commit}}").returncode:
+        sys.exit(f"git cannot read {base}, so the legacy prepared-root callers at the base cannot be read")
+    diff = git_text(root, "diff", "-M", "--name-status", "-z", base, "--", "crates")
+    if diff.returncode:
+        sys.exit(f"git cannot diff {base}:\n{diff.stderr}")
+    old_path, fields = {}, diff.stdout.split("\0")
+    for index, field in enumerate(fields):
+        if field.startswith("R"):
+            old_path[fields[index + 2]] = fields[index + 1]
+    problems = []
+    for path in crate_sources(root):
+        source = (root / path).read_text(errors="replace")
+        if "SUNRISE_TEST_RESOURCES" not in source and ".local/sunrise-client" not in source:
+            continue
+        now = legacy_callers(source)
+        if not now:
+            continue
+        was = git_text(root, "show", f"{base}:{old_path.get(path, path)}")
+        before = legacy_callers(was.stdout) if not was.returncode else set()
+        for function, how in sorted(now - before):
+            problems.append(f"{path}: `{function}` {how}, a legacy prepared-root acquisition added since {base[:12]}: "
+                            "use test_resources::prepared_root and mark the test #[ignore = \"daily\"] with its row")
+    return problems
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--base", help="a commit; refuse legacy prepared-root callers added since it")
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
+    options = arguments()
     rows = ignored_tests.listed_entries()
     print(f"{len(rows)} rows in {len({row.file for row in rows})} files of {ignored_tests.POLICY_PATH}/")
     daily = [row for row in rows if row.mark == "daily"]
@@ -255,6 +352,9 @@ if __name__ == "__main__":
     problems += source_problems(daily, functions)
     problems += rowless_problems(rows, ignored)
     problems += ignored_inventory.problems(rows, ignored_inventory.tests(), ignored_inventory.exceptions())
+    problems += prepared_problems(ignored_inventory.tests())
+    if options.base:
+        problems += legacy_problems(options.base)
     for problem in problems:
         print(f"::error::{problem}")
     print(f"{len(daily)} daily rows, {len(functions)} #[ignore = \"daily\"] functions, {len(ignored)} ignored tests; "

@@ -49,8 +49,12 @@ class Function(NamedTuple):
 def blank(source, keep=frozenset()):
     """`source` with comments and literal contents replaced by spaces, line breaks kept.
 
-    A string literal whose whole content is in `keep` stays as written, so a check can still see it."""
+    A string literal whose whole content is in `keep` (a set of contents, or a compiled regex that must match the
+    whole content) stays as written, so a check can still see it."""
     out = list(source)
+
+    def kept(text):
+        return keep.fullmatch(text) if hasattr(keep, "fullmatch") else text in keep
     i, n = 0, len(source)
 
     def wipe(start, end):
@@ -80,7 +84,7 @@ def blank(source, keep=frozenset()):
             start = token.end()
             end = source.find(close, start)
             end = n if end < 0 else end
-            if source[start:end] not in keep:
+            if not kept(source[start:end]):
                 wipe(start, end)
             i = end + len(close)
         elif c != "'":
@@ -88,7 +92,7 @@ def blank(source, keep=frozenset()):
             j = start
             while j < n and source[j] != '"':
                 j += 2 if source[j] == "\\" else 1
-            if source[start:j] not in keep:
+            if not kept(source[start:j]):
                 wipe(start, j)
             i = j + 1
         elif c == "'":
