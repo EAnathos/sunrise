@@ -544,7 +544,10 @@ impl Game<'_> {
     /// seats, `mob_passenger_attachment`), with no rider offset.
     pub(super) fn general_passenger_position(&self, vehicle: u32, rider: u32) -> Option<Vec3> {
         if let Some(seat) = self.seat(vehicle) {
-            return Some(seat.passenger_position(0.0));
+            return Some(
+                self.rider_position_override(vehicle, rider)
+                    .unwrap_or_else(|| seat.passenger_position(0.0)),
+            );
         }
         if let Some(b) = self.boats.iter().find(|b| b.id == vehicle) {
             let (index, count) = self.passenger_place(vehicle, rider);

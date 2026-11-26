@@ -1519,6 +1519,10 @@ mod tick;
 mod save_load_tests;
 
 #[cfg(test)]
+#[path = "general/rider_position_tests.rs"]
+mod rider_position_tests;
+
+#[cfg(test)]
 #[path = "general/tick_tests.rs"]
 mod tick_tests;
 

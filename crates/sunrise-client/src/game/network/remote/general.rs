@@ -788,6 +788,110 @@ mod tests {
         });
     }
 
+    /// `rider_position` on the window: a mod vehicle type's part places the passenger the server
+    /// listed on it where it answers, asked for that vehicle and passenger; none, or an answer
+    /// that is not finite, keeps the declared passenger point. The default is the same point the server's own placement gives (vehicle at `[2.5, 70, 0.5]`, yaw 90,
+    /// attachment `[1, 1.25, 0]`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_vehicle_types_part_places_the_window_passenger() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Lever {
+            answer: Mutex<Option<[f64; 3]>>,
+            asked: Mutex<Vec<(u32, u32)>>,
+        }
+        struct Places(Arc<Lever>);
+        #[mod_api::sunrise_part]
+        impl mod_api::EntityPart for Places {
+            fn rider_position(
+                &self,
+                host: &dyn mod_api::Host,
+                event: &mut mod_api::RiderPositionEvent,
+            ) -> Option<[f64; 3]> {
+                assert!(event.passenger.kind(host).is_some());
+                self.0
+                    .asked
+                    .lock()
+                    .unwrap()
+                    .push((event.vehicle.id(), event.passenger.id()));
+                *self.0.answer.lock().unwrap()
+            }
+        }
+        struct Rides(Arc<Lever>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Rides {
+            fn register(&self, r: &mut dyn mod_api::Registrar, c: &mod_api::RegistrationContext) {
+                mod_api::Hooks::register(&Declare, r, c);
+                r.entity_part("mymod:missile", Places(self.0.clone()));
+            }
+        }
+        mod_platform::__private::initialize().unwrap();
+        let _phase = mod_platform::__private::RegistrationGuard::open();
+        let lever = Arc::new(Lever::default());
+        let declare = || {
+            vec![mod_api::ModEntry::new(
+                "mymod",
+                Box::new(Rides(lever.clone())),
+            )]
+        };
+        mod_platform::testing::with_mods(declare().into(), || {
+            mod_platform::__private::part_tests::install_parts_fixture(&declare()).unwrap();
+            crate::game::item_entities::thrown_items_tests::with_remote_game(|game| {
+                game.handle_packet(C::Login(play::Login {
+                    player_id: 7,
+                    hardcore: false,
+                    levels: vec!["minecraft:overworld".into()],
+                    max_players: 20,
+                    chunk_radius: 8,
+                    simulation_distance: 8,
+                    reduced_debug_info: false,
+                    show_death_screen: true,
+                    limited_crafting: false,
+                    spawn: play::SpawnInfo {
+                        dimension_type: 0,
+                        dimension: "minecraft:overworld".into(),
+                        seed: 1,
+                        game_type: 0,
+                        previous_game_type: None,
+                        debug: false,
+                        flat: false,
+                        last_death: None,
+                        portal_cooldown: 0,
+                        sea_level: 63,
+                    },
+                    online_mode: false,
+                    enforces_secure_chat: false,
+                }))
+                .unwrap();
+                game.handle_packet(spawn_facing(9, "mymod:missile", [2.5, 70.0, 0.5], 90.0))
+                    .unwrap();
+                game.handle_packet(spawn(12, "mymod:missile", [0.5, 70.0, 0.5]))
+                    .unwrap();
+                game.handle_packet(C::SetPassengers(play::SetPassengers {
+                    vehicle: 9,
+                    passengers: vec![12],
+                }))
+                .unwrap();
+                let row = game.entity(12).unwrap();
+
+                game.position_riders();
+                assert_eq!(row.position(game), Some([2.5, 71.25, 1.5]));
+
+                *lever.answer.lock().unwrap() = Some([10.0, 80.0, -3.0]);
+                lever.asked.lock().unwrap().clear();
+                game.position_riders();
+                assert_eq!(row.position(game), Some([10.0, 80.0, -3.0]));
+                assert!(lever.asked.lock().unwrap().contains(&(9, 12)));
+
+                *lever.answer.lock().unwrap() = Some([f64::NAN, 80.0, -3.0]);
+                game.position_riders();
+                assert_eq!(row.position(game), Some([2.5, 71.25, 1.5]));
+            })
+        });
+    }
+
     /// The window's side of a general row: a spawn adds it immediately in the client's catalog
     /// slot with empty `EntityRenderAttachments`, an unknown key and a second spawn of one id
     /// change nothing, attachment syncs for unknown entities are ignored while updates for known

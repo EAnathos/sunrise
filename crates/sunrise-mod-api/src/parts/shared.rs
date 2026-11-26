@@ -345,6 +345,7 @@ pub(crate) fn register_all(
     }
     registrar.expand_block_entity_parts();
     registrar.refuse_unknown_generators_and_biome_sources();
+    registrar.refuse_foreign_single_registrants(crate::HookId::RiderPosition, "rider_position");
     registrar
 }
 
