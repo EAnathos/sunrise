@@ -784,7 +784,7 @@ impl Game<'_> {
             }
             let nausea = self.potions.effects.get("nausea").map(nausea_has_effect);
             self.screen_fx.tick_spinning(nausea);
-            // A client of a server advances `LocalPlayer.waterVisionTime` in `tick_local_player`
+            // A client of a server advances `LocalPlayer.waterVisionTime` in `tick_local_player_inner`
             // (after `Entity.baseTick`'s fluid sample, matching `LocalPlayer.aiStep`).
             if self.remote.is_none() {
                 let in_water = self

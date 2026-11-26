@@ -743,160 +743,24 @@ impl Game<'_> {
                 .next_float()
         };
         if running {
-            if !told {
-                let (world, facts, collision) = (&self.world, self.res.facts(), self.collision);
-                let border = Some(self.border.geometry());
-                let sections = self.client_pick.sections.get_mut();
-                self.orbs.retain_mut(|o| {
-                    let distance = |feet: &[f64; 3]| -> f64 {
-                        (feet[0] - o.position.x).powi(2)
-                            + (feet[1] - o.position.y).powi(2)
-                            + (feet[2] - o.position.z).powi(2)
-                    };
-                    let target = followed
-                        .iter()
-                        .filter(|(feet, _)| distance(feet) < 64.0)
-                        .min_by(|a, b| distance(&a.0).total_cmp(&distance(&b.0)))
-                        .map(|(_, target)| *target);
-                    // Entity.commonTick: setOldPosAndRot, then
-                    // LinearInterpolationHandler.doInterpolate moves 1/remaining of
-                    // the way to the server's position, so the frame draws the step
-                    // from the old position.
-                    let old = o.position;
-                    if let Some(l) = self
-                        .remote
-                        .as_mut()
-                        .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-                        .filter(|l| l.steps > 0)
-                    {
-                        let alpha = 1.0 / f64::from(l.steps);
-                        o.position = Vec3::new(
-                            o.position.x + (l.target[0] - o.position.x) * alpha,
-                            o.position.y + (l.target[1] - o.position.y) * alpha,
-                            o.position.z + (l.target[2] - o.position.z) * alpha,
-                        );
-                        l.steps -= 1;
-                        sections.move_id(o.id, o.position.components());
-                    }
-                    let before = o.position;
-                    let side = game_side!(self);
-                    let kept = o.tick(
-                        world,
-                        facts,
-                        collision,
-                        target,
-                        false,
-                        &mut next_float,
-                        border,
-                        &self.res.motion().fluids,
-                        &self.loop_context,
-                        Some(&self.res.motion().blocks),
-                        &side,
-                        &mut |_, _| {},
-                    );
-                    // `tick` set `previous` to the stepped position: keep the
-                    // pre-step one, as `xo` is in vanilla.
-                    o.previous = old;
-                    // AbstractInterpolationHandler.applyPredictedMovement: the orb's
-                    // own move carries the target along (vanilla also checks the
-                    // moved target for collisions; that check is left out here).
-                    if let Some(l) = self
-                        .remote
-                        .as_mut()
-                        .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-                        .filter(|l| l.steps > 0)
-                    {
-                        l.target[0] += o.position.x - before.x;
-                        l.target[1] += o.position.y - before.y;
-                        l.target[2] += o.position.z - before.z;
-                    }
-                    if kept {
-                        sections.move_id(o.id, o.position.components());
-                    } else {
-                        sections.remove(o.id);
-                    }
-                    kept
-                });
-            } else {
-                let mut i = 0;
-                while i < self.orbs.len() {
-                    let id = self.orbs[i].id;
+            // One loop for both: each orb's turn is `tick_remote_orb`, bracketed by its Pre and
+            // Post only while a mod listens.
+            let mut i = 0;
+            while i < self.orbs.len() {
+                let id = self.orbs[i].id;
+                if told {
                     visited.insert(id);
                     if !self.client_tick_pre_one(&mut round, id, "minecraft:experience_orb") {
                         i += 1;
                         continue;
                     }
-                    let kept = {
-                        let (world, facts, collision) =
-                            (&self.world, self.res.facts(), self.collision);
-                        let border = Some(self.border.geometry());
-                        let sections = self.client_pick.sections.get_mut();
-                        let o = &mut self.orbs[i];
-                        let distance = |feet: &[f64; 3]| -> f64 {
-                            (feet[0] - o.position.x).powi(2)
-                                + (feet[1] - o.position.y).powi(2)
-                                + (feet[2] - o.position.z).powi(2)
-                        };
-                        let target = followed
-                            .iter()
-                            .filter(|(feet, _)| distance(feet) < 64.0)
-                            .min_by(|a, b| distance(&a.0).total_cmp(&distance(&b.0)))
-                            .map(|(_, target)| *target);
-                        let old = o.position;
-                        if let Some(l) = self
-                            .remote
-                            .as_mut()
-                            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-                            .filter(|l| l.steps > 0)
-                        {
-                            let alpha = 1.0 / f64::from(l.steps);
-                            o.position = Vec3::new(
-                                o.position.x + (l.target[0] - o.position.x) * alpha,
-                                o.position.y + (l.target[1] - o.position.y) * alpha,
-                                o.position.z + (l.target[2] - o.position.z) * alpha,
-                            );
-                            l.steps -= 1;
-                            sections.move_id(o.id, o.position.components());
-                        }
-                        let before = o.position;
-                        let side = game_side!(self);
-                        let kept = o.tick(
-                            world,
-                            facts,
-                            collision,
-                            target,
-                            false,
-                            &mut next_float,
-                            border,
-                            &self.res.motion().fluids,
-                            &self.loop_context,
-                            Some(&self.res.motion().blocks),
-                            &side,
-                            &mut |_, _| {},
-                        );
-                        o.previous = old;
-                        if let Some(l) = self
-                            .remote
-                            .as_mut()
-                            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
-                            .filter(|l| l.steps > 0)
-                        {
-                            l.target[0] += o.position.x - before.x;
-                            l.target[1] += o.position.y - before.y;
-                            l.target[2] += o.position.z - before.z;
-                        }
-                        if kept {
-                            sections.move_id(o.id, o.position.components());
-                        } else {
-                            sections.remove(o.id);
-                        }
-                        kept
-                    };
-                    if kept {
-                        i += 1;
-                    } else {
-                        self.orbs.remove(i);
-                    }
+                }
+                if self.tick_remote_orb(i, &followed, &mut next_float) {
+                    i += 1;
+                } else {
+                    self.orbs.remove(i);
+                }
+                if told {
                     self.native_tick_post_one(&round, id, "minecraft:experience_orb");
                 }
             }
@@ -972,36 +836,23 @@ impl Game<'_> {
                     general::tick_remote_general(&mut r.general.rows, &mut lerps);
                 }
             } else {
-                let general_ids: Vec<(i32, String)> = self
+                let general_ids: Vec<i32> = self
                     .remote
                     .as_ref()
-                    .map(|r| {
-                        r.general
-                            .rows
-                            .keys()
-                            .copied()
-                            .map(|id| {
-                                let kind = r
-                                    .entities
-                                    .get(&id)
-                                    .map(|t| t.kind.clone())
-                                    .unwrap_or_default();
-                                (id, kind)
-                            })
-                            .collect()
-                    })
+                    .map(|r| r.general.rows.keys().copied().collect())
                     .unwrap_or_default();
-                for (id, kind) in general_ids {
+                for id in general_ids {
                     visited.insert(id as u32);
-                    if !self.client_tick_pre_one(&mut round, id as u32, &kind) {
-                        continue;
+                    let kind = self.client_kind(id);
+                    if self.client_tick_pre_one(&mut round, id as u32, &kind) {
+                        if let Some(r) = self.remote.as_mut()
+                            && let Some(row) = r.general.rows.get_mut(&id)
+                        {
+                            general::tick_remote_general_one(row, lerps.get_mut(&id));
+                        }
+                        self.native_tick_post_one(&round, id as u32, &kind);
                     }
-                    if let Some(r) = self.remote.as_mut()
-                        && let Some(row) = r.general.rows.get_mut(&id)
-                    {
-                        general::tick_remote_general_one(row, lerps.get_mut(&id));
-                    }
-                    self.native_tick_post_one(&round, id as u32, &kind);
+                    self.return_client_kind(kind);
                 }
             }
             // Armor stands: ClientLevel.tickNonPassenger's setOldPosAndRot,
@@ -1014,25 +865,7 @@ impl Game<'_> {
                         continue;
                     }
                 }
-                let step = self
-                    .remote
-                    .as_mut()
-                    .and_then(|r| r.stepped.get_mut(&(id as i32)))
-                    .and_then(|h| h.interpolate());
-                let a = &mut self.armor_stands[i];
-                a.interpolate(step.map(|at| {
-                    let p = at.position;
-                    (Vec3::new(p[0], p[1], p[2]), at.yaw, at.pitch)
-                }));
-                // LivingEntity.baseTick's tickEffects.
-                super::super::potions::client_tick_effects(
-                    &mut a.client_effects,
-                    &mut a.darkness_blend,
-                );
-                self.client_pick
-                    .sections
-                    .get_mut()
-                    .move_id(id, a.position.components());
+                self.tick_remote_armor_stand(i);
                 if told {
                     self.native_tick_post_one(&round, id, "minecraft:armor_stand");
                 }
@@ -1096,25 +929,7 @@ impl Game<'_> {
                         continue;
                     }
                 }
-                let step = self
-                    .remote
-                    .as_mut()
-                    .and_then(|r| r.stepped.get_mut(&(id as i32)))
-                    .and_then(|h| h.interpolate());
-                let a = &mut self.armor_stands[i];
-                a.interpolate(step.map(|at| {
-                    let p = at.position;
-                    (Vec3::new(p[0], p[1], p[2]), at.yaw, at.pitch)
-                }));
-                // LivingEntity.baseTick's tickEffects.
-                super::super::potions::client_tick_effects(
-                    &mut a.client_effects,
-                    &mut a.darkness_blend,
-                );
-                self.client_pick
-                    .sections
-                    .get_mut()
-                    .move_id(id, a.position.components());
+                self.tick_remote_armor_stand(i);
                 if told {
                     self.native_tick_post_one(&round, id, "minecraft:armor_stand");
                 }
@@ -1134,6 +949,110 @@ impl Game<'_> {
         }
     }
 
+    /// One armor stand's client turn, the body of the running and the frozen loops: its
+    /// `SteppedInterpolationHandler` step, its effects and its section.
+    fn tick_remote_armor_stand(&mut self, i: usize) {
+        let id = self.armor_stands[i].id;
+        let step = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.stepped.get_mut(&(id as i32)))
+            .and_then(|h| h.interpolate());
+        let a = &mut self.armor_stands[i];
+        a.interpolate(step.map(|at| {
+            let p = at.position;
+            (Vec3::new(p[0], p[1], p[2]), at.yaw, at.pitch)
+        }));
+        // LivingEntity.baseTick's tickEffects.
+        super::super::potions::client_tick_effects(&mut a.client_effects, &mut a.darkness_blend);
+        self.client_pick
+            .sections
+            .get_mut()
+            .move_id(id, a.position.components());
+    }
+
+    /// `ExperienceOrb.tick` on a client for the orb at `orbs[i]`, the one body of every orb's
+    /// turn (told or not): whether it stays.
+    fn tick_remote_orb(
+        &mut self,
+        i: usize,
+        followed: &[([f64; 3], [f64; 3])],
+        next_float: &mut dyn FnMut() -> f32,
+    ) -> bool {
+        let (world, facts, collision) = (&self.world, self.res.facts(), self.collision);
+        let border = Some(self.border.geometry());
+        let sections = self.client_pick.sections.get_mut();
+        let o = &mut self.orbs[i];
+        let distance = |feet: &[f64; 3]| -> f64 {
+            (feet[0] - o.position.x).powi(2)
+                + (feet[1] - o.position.y).powi(2)
+                + (feet[2] - o.position.z).powi(2)
+        };
+        let target = followed
+            .iter()
+            .filter(|(feet, _)| distance(feet) < 64.0)
+            .min_by(|a, b| distance(&a.0).total_cmp(&distance(&b.0)))
+            .map(|(_, target)| *target);
+        // Entity.commonTick: setOldPosAndRot, then
+        // LinearInterpolationHandler.doInterpolate moves 1/remaining of
+        // the way to the server's position, so the frame draws the step
+        // from the old position.
+        let old = o.position;
+        if let Some(l) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+            .filter(|l| l.steps > 0)
+        {
+            let alpha = 1.0 / f64::from(l.steps);
+            o.position = Vec3::new(
+                o.position.x + (l.target[0] - o.position.x) * alpha,
+                o.position.y + (l.target[1] - o.position.y) * alpha,
+                o.position.z + (l.target[2] - o.position.z) * alpha,
+            );
+            l.steps -= 1;
+            sections.move_id(o.id, o.position.components());
+        }
+        let before = o.position;
+        let side = game_side!(self);
+        let kept = o.tick(
+            world,
+            facts,
+            collision,
+            target,
+            false,
+            next_float,
+            border,
+            &self.res.motion().fluids,
+            &self.loop_context,
+            Some(&self.res.motion().blocks),
+            &side,
+            &mut |_, _| {},
+        );
+        // `tick` set `previous` to the stepped position: keep the
+        // pre-step one, as `xo` is in vanilla.
+        o.previous = old;
+        // AbstractInterpolationHandler.applyPredictedMovement: the orb's
+        // own move carries the target along (vanilla also checks the
+        // moved target for collisions; that check is left out here).
+        if let Some(l) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+            .filter(|l| l.steps > 0)
+        {
+            l.target[0] += o.position.x - before.x;
+            l.target[1] += o.position.y - before.y;
+            l.target[2] += o.position.z - before.z;
+        }
+        if kept {
+            sections.move_id(o.id, o.position.components());
+        } else {
+            sections.remove(o.id);
+        }
+        kept
+    }
+
     /// Fires `entity_tick_pre` / `.post` (and counts `Entity.commonTick`) for any ticking
     /// client entity not visited by a dedicated family loop (interactions, markers, cushions,
     /// leash knots, pending items, and non-mob frozen-ticking vehicles such as a minecart
@@ -1145,33 +1064,38 @@ impl Game<'_> {
         visited: &sunrise_client::fast_hash::FxHashSet<u32>,
         round: &mut crate::game::native_ticks::TickRound,
     ) {
-        let mut remaining: Vec<(u32, String)> = {
+        let mut remaining: Vec<u32> = {
             let Some(r) = self.remote.as_ref() else {
                 return;
             };
             if running {
                 r.entities
-                    .iter()
-                    .filter(|&(&id, _)| {
+                    .keys()
+                    .filter(|&&id| {
                         !visited.contains(&(id as u32)) && !self.text_displays.contains_key(&id)
                     })
-                    .map(|(&id, t)| (id as u32, t.kind.clone()))
+                    .map(|&id| id as u32)
                     .collect()
             } else {
                 frozen_ticking
                     .iter()
                     .filter(|&&id| {
-                        !visited.contains(&(id as u32)) && !self.text_displays.contains_key(&id)
+                        !visited.contains(&(id as u32))
+                            && !self.text_displays.contains_key(&id)
+                            && r.entities.contains_key(&id)
                     })
-                    .filter_map(|&id| r.entities.get(&id).map(|t| (id as u32, t.kind.clone())))
+                    .map(|&id| id as u32)
                     .collect()
             }
         };
-        remaining.sort_unstable_by_key(|(id, _)| *id);
-        for (id, kind) in remaining {
-            if self.client_tick_pre_one(round, id, &kind) {
+        remaining.sort_unstable();
+        for id in remaining {
+            // The kind is read at the entity's own turn; a row a hook took out meanwhile is gone.
+            let kind = self.client_kind(id as i32);
+            if !kind.is_empty() && self.client_tick_pre_one(round, id, &kind) {
                 self.native_tick_post_one(round, id, &kind);
             }
+            self.return_client_kind(kind);
         }
     }
 
@@ -1233,21 +1157,7 @@ impl Game<'_> {
     /// `fall_flying_before_hooks` is the flag from before the tick's hooks when the caller
     /// took it before them: a glide a `player_tick_pre` listener starts is then reported as
     /// this tick's start, as a jump-started glide is.
-    #[cfg(test)]
-    pub(super) fn tick_local_player(
-        &mut self,
-        entity_collisions: Vec<sunrise_core::geometry::Aabb>,
-        sprint_window: i32,
-        fall_flying_before_hooks: Option<bool>,
-    ) -> Result<Option<u8>> {
-        self.tick_local_player_inner(
-            entity_collisions,
-            sprint_window,
-            fall_flying_before_hooks,
-            true,
-        )
-    }
-
+    ///
     /// `tick_vehicle` is false when `tick_driven_vehicle` ran the vehicle this client drives
     /// before the local player's Pre.
     fn tick_local_player_inner(

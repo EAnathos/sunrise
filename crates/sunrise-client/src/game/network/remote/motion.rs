@@ -439,7 +439,7 @@ impl Game<'_> {
     /// interpolation it had going when the client took it over runs on, its
     /// target carried along by the mount's own moves (where the mount fits).
     /// The mount's pose before the step: its tick saves the old pose
-    /// (setOldPosAndRot) before the step in vanilla, so `drive_mount` puts this one
+    /// (setOldPosAndRot) before the step in vanilla, so `tick_driven_mount_body` puts this one
     /// back as the old pose once the tick has run.
     pub(in crate::game) fn interpolate_driven_mount(
         &mut self,

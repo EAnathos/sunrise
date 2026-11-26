@@ -84,6 +84,34 @@ pub(super) fn player_teleport(game: &mut Game<'_>, had_player: bool, from: Vec3,
     }
 }
 
+/// `ItemEntity.tick` on a client for `items[i]` (lifted out of the game), the one body of every
+/// item's turn: whether the item left the list, because it was discarded or its section step
+/// found it no longer visible.
+fn tick_item_one(
+    game: &mut Game<'_>,
+    items: &mut sunrise_client::join_seq::JoinList<sunrise_client::entities::ItemEntity>,
+    i: usize,
+    entered: &mut Vec<sunrise_client::entities::ItemSplash>,
+) -> bool {
+    let (_, discarded) =
+        game.tick_item_with_block_contacts(&mut items[i], None, &[], true, None, &mut |splash| {
+            entered.push(splash)
+        });
+    let from = items[i].previous;
+    let to = items[i].position;
+    let live = !discarded
+        && game.entity_section_step_visible(
+            items[i].id,
+            [from.x, from.y, from.z],
+            [to.x, to.y, to.z],
+        );
+    let removed = discarded || !live;
+    if removed {
+        items.remove(i);
+    }
+    removed
+}
+
 pub(super) fn tick_items(
     game: &mut Game<'_>,
     entered: &mut Vec<sunrise_client::entities::ItemSplash>,
@@ -94,30 +122,7 @@ pub(super) fn tick_items(
         let mut items = game.dropped.lift();
         let mut i = 0;
         while i < items.len() {
-            let (_, discarded) = game.tick_item_with_block_contacts(
-                &mut items[i],
-                None,
-                &[],
-                true,
-                None,
-                &mut |splash| entered.push(splash),
-            );
-            let from = items[i].previous;
-            let to = items[i].position;
-            if !discarded {
-                let live = game.entity_section_step_visible(
-                    items[i].id,
-                    [from.x, from.y, from.z],
-                    [to.x, to.y, to.z],
-                );
-                if !live {
-                    items.remove(i);
-                    continue;
-                }
-            }
-            if discarded {
-                items.remove(i);
-            } else {
+            if !tick_item_one(game, &mut items, i, entered) {
                 i += 1;
             }
         }
@@ -132,28 +137,7 @@ pub(super) fn tick_items(
         }
         let mut items = game.dropped.lift();
         if let Some(i) = items.iter().position(|d| d.id == id) {
-            let (_, discarded) = game.tick_item_with_block_contacts(
-                &mut items[i],
-                None,
-                &[],
-                true,
-                None,
-                &mut |splash| entered.push(splash),
-            );
-            let from = items[i].previous;
-            let to = items[i].position;
-            let live = if !discarded {
-                game.entity_section_step_visible(
-                    items[i].id,
-                    [from.x, from.y, from.z],
-                    [to.x, to.y, to.z],
-                )
-            } else {
-                false
-            };
-            if discarded || !live {
-                items.remove(i);
-            }
+            tick_item_one(game, &mut items, i, entered);
         }
         game.put_back_dropped(items);
         game.native_tick_post_one(round, id, crate::game::native_ticks::ITEM);

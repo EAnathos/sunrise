@@ -912,15 +912,6 @@ impl Game<'_> {
     /// aiStep read the keys, send a released jump (`sendRidingJump`) and run
     /// `onPlayerJump`, for the mount's next tick. Moving on this tick's keys
     /// put every ridden move a tick ahead of the server's view of the input.
-    #[cfg(test)]
-    fn drive_mount(&mut self, i: usize, keys: Keys, jump: f32) {
-        let id = self.mobs[i].id;
-        self.tick_driven_mount_body(i);
-        if let Some(i) = self.mobs.iter().position(|m| m.id == id) {
-            self.latch_mount_input(i, keys, jump);
-        }
-    }
-
     fn tick_driven_mount_body(&mut self, i: usize) {
         let old_pose = self.interpolate_driven_mount(i);
         let steer = self.steers_mount(&self.mobs[i]);
@@ -1500,27 +1491,46 @@ mod plugin_seat_tests {
     #[test]
     #[ignore = "daily"]
     fn controlling_client_copies_sneak_press_and_release_into_rider() {
-        use sunrise_client::sprint::Keys;
-        crate::game::mounts::sneak_dismount_tests::with_horse(|game, horse, _, _| {
-            game.riding = Some(horse);
-            for shift in [true, false] {
-                let i = game.mobs.iter().position(|m| m.id == horse).unwrap();
-                // Exercise client prediction itself, not the server input assignment.
-                game.drive_mount(
-                    i,
-                    Keys {
-                        shift,
-                        ..Keys::default()
-                    },
-                    0.0,
-                );
-                let input = game.mobs[i]
-                    .rider
-                    .expect("prediction stores next tick's input");
-                assert_eq!(input.sneak, shift);
-                assert!(!input.client, "the controlling client simulates this mount");
-            }
-        });
+        crate::game::in_own_process(
+            "game::remote_vehicles::plugin_seat_tests::controlling_client_copies_sneak_press_and_release_into_rider",
+            || {
+                use sunrise_client::{
+                    items::ItemStack,
+                    mobs::{Mob, MobTypes},
+                    motion::PlayerMotion,
+                    sprint::Keys,
+                };
+                use sunrise_core::geometry::Vec3;
+                crate::game::native_entity_refs::tests::with_client_game(|game| {
+                    let (client, _server) = sunrise_protocol::connection::Pipe::pair();
+                    game.connect_local(client, "SneakRider").unwrap();
+                    let remote = game.remote.as_mut().unwrap();
+                    remote.joined = true;
+                    remote.first_passenger = true;
+                    let at = Vec3::new(0.5, 300.0, 0.5);
+                    game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+                    let root = crate::game::native_entity_refs::tests::fixture_root();
+                    let types = MobTypes::load(&root).unwrap();
+                    let kind = std::sync::Arc::new(types.types["minecraft:horse"].clone());
+                    let mut horse = Mob::new(7, kind, at, 0.0);
+                    horse.set_saddle(Some(ItemStack::new("minecraft:saddle", 1)));
+                    game.mobs.push(horse);
+                    game.riding = Some(7);
+                    for shift in [true, false] {
+                        // The production ride: the vehicle's own turn, then the keys latched.
+                        assert!(game.remote_ride(Keys {
+                            shift,
+                            ..Keys::default()
+                        }));
+                        let input = game.mobs[0]
+                            .rider
+                            .expect("prediction stores next tick's input");
+                        assert_eq!(input.sneak, shift);
+                        assert!(!input.client, "the controlling client simulates this mount");
+                    }
+                });
+            },
+        );
     }
 
     #[test]

@@ -275,9 +275,7 @@ impl EndState {
     /// motion; only the server steers it.
     pub(super) fn step_remote_eyes(&mut self) {
         for e in &mut self.eyes {
-            e.previous = e.position;
-            e.life += 1;
-            e.position += e.velocity;
+            e.remote_step();
         }
     }
     /// Entity ids of the remote eyes of ender currently in flight.
@@ -287,9 +285,7 @@ impl EndState {
     /// One client tick of a single eye of ender by id.
     pub(super) fn step_remote_eye(&mut self, id: u32) {
         if let Some(e) = self.eyes.iter_mut().find(|e| e.id == id) {
-            e.previous = e.position;
-            e.life += 1;
-            e.position += e.velocity;
+            e.remote_step();
         }
     }
     /// A server's move: an eye has no interpolation handler, so
@@ -425,6 +421,13 @@ struct EyeOfEnder {
     survive: bool,
 }
 impl EyeOfEnder {
+    /// `EyeOfEnder.tick` on a server's client: it moves by its last known motion; only the
+    /// server steers it.
+    fn remote_step(&mut self) {
+        self.previous = self.position;
+        self.life += 1;
+        self.position += self.velocity;
+    }
     /// EyeOfEnder.updateDeltaMovement.
     fn update_delta(old: glam::DVec3, position: glam::DVec3, target: glam::DVec3) -> glam::DVec3 {
         let horizontal = glam::DVec3::new(target.x - position.x, 0.0, target.z - position.z);

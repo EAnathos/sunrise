@@ -231,6 +231,23 @@ impl Game<'_> {
         ticks
     }
 
+    /// The kind of the tracked client entity `id` (empty when it has no row), copied into the
+    /// reusable name buffer so telling it allocates nothing. Hand the string back with
+    /// `return_client_kind` once the entity's turn is done.
+    pub(in crate::game) fn client_kind(&mut self, id: i32) -> String {
+        let mut name = std::mem::take(&mut self.creatures.tick_hooks.name);
+        name.clear();
+        if let Some(t) = self.remote.as_ref().and_then(|r| r.entities.get(&id)) {
+            name.push_str(&t.kind);
+        }
+        name
+    }
+
+    /// Gives back the buffer `client_kind` lent.
+    pub(in crate::game) fn return_client_kind(&mut self, name: String) {
+        self.creatures.tick_hooks.name = name;
+    }
+
     /// The entity the server keeps unsimulated at `others[i]` (`other_ticks`), at its own place
     /// in the join order: its Pre, then its Post, as nothing of it moves in between. One the Pre
     /// canceled or took out of the level hears no Post.

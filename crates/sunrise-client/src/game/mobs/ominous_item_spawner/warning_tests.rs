@@ -255,7 +255,9 @@ fn residency_command_positions_and_client_spawner_clock() {
         assert_eq!(game.ominous_spawners[0].position, [64.0, 80.0, 64.0]);
         assert!(game.run_command("tp @e[type=minecraft:area_effect_cloud] -32.0 90.0 -48.0"));
         assert_eq!(game.breath_clouds[0].at, [-32.0, 90.0, -48.0]);
-        game.tick_remote_ominous_item_spawners();
+        let mut round = game.native_tick_round();
+        let mut visited = sunrise_client::fast_hash::FxHashSet::default();
+        game.tick_remote_ominous_item_spawners_with(&mut round, &mut visited);
         assert_eq!(game.ominous_spawners[0].tick_count, 1);
     });
 }

@@ -2293,22 +2293,7 @@ impl Game<'_> {
         if !told {
             let mut hooks = std::mem::take(&mut self.remote_hooks);
             for h in &mut hooks {
-                h.previous = h.position;
-                h.position = h.lerp.step(h.position);
-                let before = h.position;
-                let owner = self
-                    .mobs
-                    .iter()
-                    .find(|m| m.id == h.owner)
-                    .map(|m| m.position);
-                (h.position, h.velocity, h.state, h.ground) = self.client_hook_step(
-                    h.id,
-                    owner,
-                    false,
-                    (h.position, h.velocity, h.state, h.ground),
-                    &mut h.random,
-                );
-                h.lerp.moved(h.position.subtract(before));
+                self.tick_remote_hook(h);
             }
             self.remote_hooks = hooks;
             return;
@@ -2321,27 +2306,31 @@ impl Game<'_> {
             }
             if let Some(i) = self.remote_hooks.iter().position(|h| h.id == id) {
                 let mut hooks = std::mem::take(&mut self.remote_hooks);
-                let h = &mut hooks[i];
-                h.previous = h.position;
-                h.position = h.lerp.step(h.position);
-                let before = h.position;
-                let owner = self
-                    .mobs
-                    .iter()
-                    .find(|m| m.id == h.owner)
-                    .map(|m| m.position);
-                (h.position, h.velocity, h.state, h.ground) = self.client_hook_step(
-                    h.id,
-                    owner,
-                    false,
-                    (h.position, h.velocity, h.state, h.ground),
-                    &mut h.random,
-                );
-                h.lerp.moved(h.position.subtract(before));
+                self.tick_remote_hook(&mut hooks[i]);
                 self.remote_hooks = hooks;
             }
             self.native_tick_post_one(round, id, "minecraft:fishing_bobber");
         }
+    }
+
+    /// `FishingHook.tick` on a client for another player's hook, the body of both loops.
+    fn tick_remote_hook(&mut self, h: &mut RemoteHook) {
+        h.previous = h.position;
+        h.position = h.lerp.step(h.position);
+        let before = h.position;
+        let owner = self
+            .mobs
+            .iter()
+            .find(|m| m.id == h.owner)
+            .map(|m| m.position);
+        (h.position, h.velocity, h.state, h.ground) = self.client_hook_step(
+            h.id,
+            owner,
+            false,
+            (h.position, h.velocity, h.state, h.ground),
+            &mut h.random,
+        );
+        h.lerp.moved(h.position.subtract(before));
     }
 
     /// The fishing medium a mod says the hook `id` at `position` floats in

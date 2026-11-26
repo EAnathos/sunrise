@@ -51,6 +51,16 @@ pub(super) fn fang_crit(random: &mut impl RandomSource, pos: [f64; 3]) -> ([f64;
     let zd = (random.next_double() * 2.0 - 1.0) * 0.3;
     ([x, y + 1.0, z], [xd, yd, zd])
 }
+/// `EvokerFangs.tick` on a client, the one body of every fang's turn: a started fang counts
+/// its life down, and at 14 (`ATTACK_TRIGGER_TICKS`) draws the twelve `crit` particles it
+/// returns.
+fn fang_client_tick(f: &mut Fangs) -> Option<Vec<([f64; 3], [f64; 3])>> {
+    if !f.started {
+        return None;
+    }
+    f.life -= 1;
+    (f.life == 14).then(|| (0..12).map(|_| fang_crit(&mut f.random, f.pos)).collect())
+}
 #[derive(Default)]
 pub(super) struct FangState {
     pub list: sunrise_client::join_seq::ResidentList<Fangs>,
@@ -144,21 +154,12 @@ impl Game<'_> {
         round: &mut crate::game::native_ticks::TickRound,
         visited: &mut sunrise_client::fast_hash::FxHashSet<u32>,
     ) {
+        let crit = ParticleOptions::simple(ParticleType::Crit);
         if !round.told_listening() {
             let mut bursts = Vec::new();
-            self.fangs.list.for_each_mut(|f| {
-                if f.started {
-                    f.life -= 1;
-                    if f.life == 14 {
-                        let mut crits = Vec::with_capacity(12);
-                        for _ in 0..12 {
-                            crits.push(fang_crit(&mut f.random, f.pos));
-                        }
-                        bursts.push(crits);
-                    }
-                }
-            });
-            let crit = ParticleOptions::simple(ParticleType::Crit);
+            self.fangs
+                .list
+                .for_each_mut(|f| bursts.extend(fang_client_tick(f)));
             for crits in bursts {
                 for (at, velocity) in crits {
                     self.particles.add(&crit, at, velocity);
@@ -167,7 +168,6 @@ impl Game<'_> {
             return;
         }
         let ids: Vec<u32> = self.fangs.list.iter().map(|f| f.id).collect();
-        let crit = ParticleOptions::simple(ParticleType::Crit);
         for id in ids {
             visited.insert(id);
             if !self.client_tick_pre_one(round, id, "minecraft:evoker_fangs") {
@@ -178,21 +178,7 @@ impl Game<'_> {
                 .list
                 .iter()
                 .position(|f| f.id == id)
-                .and_then(|i| {
-                    self.fangs.list.update(i, |f| {
-                        if f.started {
-                            f.life -= 1;
-                            if f.life == 14 {
-                                let mut crits = Vec::with_capacity(12);
-                                for _ in 0..12 {
-                                    crits.push(fang_crit(&mut f.random, f.pos));
-                                }
-                                return Some(crits);
-                            }
-                        }
-                        None
-                    })
-                });
+                .and_then(|i| self.fangs.list.update(i, fang_client_tick));
             if let Some(crits) = burst {
                 for (at, velocity) in crits {
                     self.particles.add(&crit, at, velocity);

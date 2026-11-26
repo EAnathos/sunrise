@@ -72,7 +72,7 @@ impl Game<'_> {
         self.entity(self.jumpable_mount()?)
     }
     /// `LocalPlayer.getJumpRidingScale`, the field the jump bar draws. The player's tick sets
-    /// it to 0.0 on a tick without a mount that can jump (`tick_local_player`).
+    /// it to 0.0 on a tick without a mount that can jump (`tick_local_player_inner`).
     pub(in crate::game) fn jump_riding_scale(&self) -> f32 {
         self.mount.jump_scale
     }

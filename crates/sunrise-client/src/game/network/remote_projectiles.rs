@@ -2,7 +2,10 @@
 //! end crystals on a server's client (`ClientPacketListener.handleAddEntity`
 //! and `handleSetEntityData`): the server simulates them, the client draws
 //! them where it says and interpolates their moves.
-use super::{FallingBlock, Game, fireworks::fireworks_of};
+use super::{
+    FallingBlock, Game,
+    fireworks::{Rocket, fireworks_of},
+};
 use crate::game::native_ticks::{TickRound, places_of, slot_place};
 use sunrise_client::items::ItemStack;
 use sunrise_client::join_seq::{JoinList, RestoreOrder};
@@ -562,10 +565,7 @@ impl Game<'_> {
             #[cfg(test)]
             nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
             for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
-                r.remote_step(self.body_motion(&game_side!(self)));
-                self.follow_own_player(r);
-                self.pick_section_move(r.id, r.position.components());
-                self.rocket_spark(r);
+                self.tick_own_rocket(r);
             }
             self.rockets.restore(
                 rockets,
@@ -587,10 +587,7 @@ impl Game<'_> {
             #[cfg(test)]
             nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
             if let Some(r) = rockets.iter_mut().find(|r| r.id == id) {
-                r.remote_step(self.body_motion(&game_side!(self)));
-                self.follow_own_player(r);
-                self.pick_section_move(r.id, r.position.components());
-                self.rocket_spark(r);
+                self.tick_own_rocket(r);
             }
             self.rockets.restore(
                 rockets,
@@ -598,6 +595,15 @@ impl Game<'_> {
             );
             self.native_tick_post_one(&round, id, "minecraft:firework_rocket");
         }
+    }
+
+    /// One rocket boosting this client's own player, the body of both loops of
+    /// `tick_own_rockets`: its step, the follow of the player, its section and its spark.
+    fn tick_own_rocket(&mut self, r: &mut Rocket) {
+        r.remote_step(self.body_motion(&game_side!(self)));
+        self.follow_own_player(r);
+        self.pick_section_move(r.id, r.position.components());
+        self.rocket_spark(r);
     }
 
     /// One tick of interpolation, as `tick_remote_objects`.
@@ -620,98 +626,22 @@ impl Game<'_> {
         // fuse down (the swell and flash follow it) between the server's
         // updates (every 10 ticks), and a client discards it when the fuse
         // runs out; only the server explodes it.
-        if !told {
-            let (world, collision, assets, facts, fluids, border, blocks) = (
-                &self.world,
-                self.collision,
-                &self.pack.assets,
-                self.res.facts(),
-                &self.res.motion().fluids,
-                Some(self.border.geometry()),
-                Some(&self.res.motion().blocks),
-            );
-            let side = game_side!(self);
-            let sections = self.client_pick.sections.get_mut();
-            self.tnts.retain_mut(|t| {
-                // A fluid lookup that fails leaves it where its move put it.
-                let _ = t.tick_among(
-                    world,
-                    collision,
-                    assets,
-                    facts,
-                    fluids,
-                    &self.loop_context,
-                    border,
-                    blocks,
-                    Some(&side),
-                    &[],
-                );
-                let kept = t.fuse > 0;
-                if kept {
-                    sections.move_id(t.id, t.position.components());
-                } else {
-                    sections.remove(t.id);
-                }
-                kept
-            });
-            // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
-            // particle at (x, y + 0.5, z). The server's Level.addParticle never
-            // reaches this window.
-            let smoking: Vec<Vec3> = self.tnts.iter().map(|t| t.position).collect();
-            let smoke = ParticleOptions::simple(ParticleType::Smoke);
-            for p in smoking {
-                self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
-            }
-        } else {
-            let smoke = ParticleOptions::simple(ParticleType::Smoke);
-            let mut i = 0;
-            while i < self.tnts.len() {
-                let id = self.tnts[i].id;
+        let mut i = 0;
+        while i < self.tnts.len() {
+            let id = self.tnts[i].id;
+            if told {
                 visited.insert(id);
                 if !self.client_tick_pre_one(round, id, "minecraft:tnt") {
                     i += 1;
                     continue;
                 }
-                let (kept, pos) = {
-                    let (world, collision, assets, facts, fluids, border, blocks) = (
-                        &self.world,
-                        self.collision,
-                        &self.pack.assets,
-                        self.res.facts(),
-                        &self.res.motion().fluids,
-                        Some(self.border.geometry()),
-                        Some(&self.res.motion().blocks),
-                    );
-                    let side = game_side!(self);
-                    let sections = self.client_pick.sections.get_mut();
-                    let t = &mut self.tnts[i];
-                    let _ = t.tick_among(
-                        world,
-                        collision,
-                        assets,
-                        facts,
-                        fluids,
-                        &self.loop_context,
-                        border,
-                        blocks,
-                        Some(&side),
-                        &[],
-                    );
-                    let kept = t.fuse > 0;
-                    if kept {
-                        sections.move_id(t.id, t.position.components());
-                    } else {
-                        sections.remove(t.id);
-                    }
-                    (kept, t.position)
-                };
-                if kept {
-                    self.particles
-                        .add(&smoke, [pos.x, pos.y + 0.5, pos.z], [0.0; 3]);
-                    i += 1;
-                } else {
-                    self.tnts.remove(i);
-                }
+            }
+            if self.tick_remote_tnt(i) {
+                i += 1;
+            } else {
+                self.tnts.remove(i);
+            }
+            if told {
                 self.native_tick_post_one(round, id, "minecraft:tnt");
             }
         }
@@ -720,10 +650,7 @@ impl Game<'_> {
             let mut falling = self.falling.lift();
             #[cfg(test)]
             nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
-            falling.for_each_mut(|f| {
-                let _ = self.fall_step(f, false, &[]);
-                self.pick_section_move(f.id, f.position.components());
-            });
+            falling.for_each_mut(|f| self.tick_remote_falling(f));
             self.falling.restore(
                 falling,
                 sunrise_client::join_seq::RestoreOrder::SurvivorsFirst,
@@ -739,10 +666,7 @@ impl Game<'_> {
                 #[cfg(test)]
                 nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
                 if let Some(i) = falling.iter().position(|f| f.id == id) {
-                    falling.update(i, |f| {
-                        let _ = self.fall_step(f, false, &[]);
-                        self.pick_section_move(f.id, f.position.components());
-                    });
+                    falling.update(i, |f| self.tick_remote_falling(f));
                 }
                 self.falling.restore(
                     falling,
@@ -828,20 +752,7 @@ impl Game<'_> {
                     self.pick_section_move(r.id, r.position.components());
                     continue;
                 }
-                r.remote_step(self.body_motion(&game_side!(self)));
-                if let Some(target) = r.attached_to
-                    && let Some(m) = self.mobs.iter().find(|m| m.id == target)
-                {
-                    // Another player's motion is not known here: its step.
-                    r.velocity = Vec3::new(
-                        m.position.x - r.previous.x,
-                        m.position.y - r.previous.y,
-                        m.position.z - r.previous.z,
-                    );
-                    r.position = m.position;
-                }
-                self.pick_section_move(r.id, r.position.components());
-                self.rocket_spark(r);
+                self.tick_remote_rocket(r);
             }
             self.rockets.restore(
                 rockets,
@@ -862,20 +773,7 @@ impl Game<'_> {
                 #[cfg(test)]
                 nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::RemoteRocket);
                 if let Some(r) = rockets.iter_mut().find(|r| r.id == id) {
-                    r.remote_step(self.body_motion(&game_side!(self)));
-                    if let Some(target) = r.attached_to
-                        && let Some(m) = self.mobs.iter().find(|m| m.id == target)
-                    {
-                        // Another player's motion is not known here: its step.
-                        r.velocity = Vec3::new(
-                            m.position.x - r.previous.x,
-                            m.position.y - r.previous.y,
-                            m.position.z - r.previous.z,
-                        );
-                        r.position = m.position;
-                    }
-                    self.pick_section_move(r.id, r.position.components());
-                    self.rocket_spark(r);
+                    self.tick_remote_rocket(r);
                 }
                 self.rockets.restore(
                     rockets,
@@ -917,6 +815,81 @@ impl Game<'_> {
         self.tick_remote_clouds_with(round, visited);
     }
 
+    /// `PrimedTnt.tick` on a client for the TNT at `tnts[i]`, the one body of every TNT's turn:
+    /// it falls, bounces and burns its fuse down, and a client discards it when the fuse runs
+    /// out (the caller removes it); only the server explodes it. Whether it stays.
+    fn tick_remote_tnt(&mut self, i: usize) -> bool {
+        let (world, collision, assets, facts, fluids, border, blocks) = (
+            &self.world,
+            self.collision,
+            &self.pack.assets,
+            self.res.facts(),
+            &self.res.motion().fluids,
+            Some(self.border.geometry()),
+            Some(&self.res.motion().blocks),
+        );
+        let side = game_side!(self);
+        let sections = self.client_pick.sections.get_mut();
+        let t = &mut self.tnts[i];
+        // A fluid lookup that fails leaves it where its move put it.
+        let _ = t.tick_among(
+            world,
+            collision,
+            assets,
+            facts,
+            fluids,
+            &self.loop_context,
+            border,
+            blocks,
+            Some(&side),
+            &[],
+        );
+        let kept = t.fuse > 0;
+        let at = t.position;
+        if kept {
+            sections.move_id(t.id, t.position.components());
+        } else {
+            sections.remove(t.id);
+        }
+        // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
+        // particle at (x, y + 0.5, z). The server's Level.addParticle never
+        // reaches this window.
+        if kept {
+            self.particles.add(
+                &ParticleOptions::simple(ParticleType::Smoke),
+                [at.x, at.y + 0.5, at.z],
+                [0.0; 3],
+            );
+        }
+        kept
+    }
+
+    /// One falling block's client tick, the body of both loops: motion and drag; only the
+    /// server places or removes the landing block.
+    fn tick_remote_falling(&mut self, f: &mut FallingBlock) {
+        let _ = self.fall_step(f, false, &[]);
+        self.pick_section_move(f.id, f.position.components());
+    }
+
+    /// One rocket's client tick, the body of both loops: its step, the entity it is attached
+    /// to carrying it, its section and its spark.
+    fn tick_remote_rocket(&mut self, r: &mut Rocket) {
+        r.remote_step(self.body_motion(&game_side!(self)));
+        if let Some(target) = r.attached_to
+            && let Some(m) = self.mobs.iter().find(|m| m.id == target)
+        {
+            // Another player's motion is not known here: its step.
+            r.velocity = Vec3::new(
+                m.position.x - r.previous.x,
+                m.position.y - r.previous.y,
+                m.position.z - r.previous.z,
+            );
+            r.position = m.position;
+        }
+        self.pick_section_move(r.id, r.position.components());
+        self.rocket_spark(r);
+    }
+
     /// `AreaEffectCloud.clientTick` for each cloud a server tracks.
     fn tick_remote_clouds_with(
         &mut self,
@@ -924,17 +897,8 @@ impl Game<'_> {
         visited: &mut sunrise_client::fast_hash::FxHashSet<u32>,
     ) {
         if !round.told_listening() {
-            let level = ParticleLevel::new(&self.world, self.res.facts(), self.collision);
-            for c in &mut self.potions.clouds {
-                cloud_client_tick(
-                    &mut self.particles,
-                    &level,
-                    c.at,
-                    c.radius,
-                    c.waiting,
-                    &c.particle,
-                    &mut c.random,
-                );
+            for i in 0..self.potions.clouds.len() {
+                self.tick_remote_cloud(i);
             }
             return;
         }
@@ -945,20 +909,25 @@ impl Game<'_> {
                 continue;
             }
             if let Some(i) = self.potions.clouds.iter().position(|c| c.id == id) {
-                let level = ParticleLevel::new(&self.world, self.res.facts(), self.collision);
-                let c = &mut self.potions.clouds[i];
-                cloud_client_tick(
-                    &mut self.particles,
-                    &level,
-                    c.at,
-                    c.radius,
-                    c.waiting,
-                    &c.particle,
-                    &mut c.random,
-                );
+                self.tick_remote_cloud(i);
             }
             self.native_tick_post_one(round, id, "minecraft:area_effect_cloud");
         }
+    }
+
+    /// One cloud's `AreaEffectCloud.clientTick`, the one body of every cloud's turn.
+    fn tick_remote_cloud(&mut self, i: usize) {
+        let level = ParticleLevel::new(&self.world, self.res.facts(), self.collision);
+        let c = &mut self.potions.clouds[i];
+        cloud_client_tick(
+            &mut self.particles,
+            &level,
+            c.at,
+            c.radius,
+            c.waiting,
+            &c.particle,
+            &mut c.random,
+        );
     }
 
     pub(super) fn remove_remote_projectile(&mut self, id: u32) {
