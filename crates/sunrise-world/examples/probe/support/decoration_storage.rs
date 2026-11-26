@@ -1,3 +1,4 @@
+use crate::support::common::tag;
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
 use {
@@ -39,17 +40,6 @@ impl TerrainBlockStates for Properties<'_> {
     type State = State;
     fn heightmap_state(&self, id: BlockStateId) -> State {
         self.0[id.0 as usize]
-    }
-}
-fn tag(v: &Value) -> Tag {
-    match v {
-        Value::String(s) => Tag::String(s.as_str().into()),
-        Value::Number(i) => Tag::Int(i.as_i64().unwrap() as i32),
-        Value::Object(m) => {
-            Tag::Compound(m.iter().map(|(k, v)| (k.as_str().into(), tag(v))).collect())
-        }
-        Value::Array(a) => Tag::List(a.iter().map(tag).collect()),
-        _ => panic!("unsupported registry fixture value"),
     }
 }
 pub fn load(dir: &Path) -> Result<(BlockRegistry, Vec<State>), Box<dyn std::error::Error>> {
