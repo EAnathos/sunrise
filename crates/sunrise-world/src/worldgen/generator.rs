@@ -1376,7 +1376,7 @@ where
     }
     /// ChunkGenerator.getBaseHeight: the first free Y above the noise column
     /// (with aquifers, without terrain adaptation) for a heightmap type.
-    fn base_height(&self, x: i32, z: i32, kind: HeightmapType) -> i32 {
+    fn base_height(&self, x: i32, z: i32, kind: HeightmapType) -> Result<i32, GeneratorError> {
         let (min, _) = self.column_range();
         let mut found = min;
         self.noise_column(x, z, &mut |y, state| {
@@ -1385,8 +1385,8 @@ where
                 return true;
             }
             false
-        });
-        found
+        })?;
+        Ok(found)
     }
     /// ChunkGenerator.getBaseColumn: opacity of each noise-column state for
     /// a heightmap type, indexed from the minimum Y.
@@ -1404,14 +1404,20 @@ where
         kind: &dyn Fn(usize) -> HeightmapType,
     ) -> Vec<Vec<bool>> {
         let (min, height) = self.column_range();
-        let mut columns = vec![vec![false; height as usize]; count];
-        self.noise_column(x, z, &mut |y, state| {
+        let mut columns = vec![vec![false; height.max(0) as usize]; count];
+        let result = self.noise_column(x, z, &mut |y, state| {
             let state = self.data.states.get(state);
             for (index, column) in columns.iter_mut().enumerate() {
                 column[(y - min) as usize] = kind(index).is_opaque(state);
             }
             false
         });
+        if result.is_err() {
+            // The structure query is infallible; don't return partially sampled opacities.
+            for column in &mut columns {
+                column.fill(false);
+            }
+        }
         columns
     }
     /// ChunkGenerator.getBaseColumn's blocks, by what structures test
@@ -1425,9 +1431,10 @@ where
     ) {
         use super::structure::start::NoiseBlock;
         let (min, height) = self.column_range();
-        column.resize(min, height as usize);
+        let height = height.max(0) as usize;
+        column.resize(min, height);
         let registry = self.data.registry;
-        self.noise_column(x, z, &mut |y, state| {
+        let result = self.noise_column(x, z, &mut |y, state| {
             let props = self.data.states.get(state);
             let block = if props.is_air() {
                 NoiseBlock::Air
@@ -1442,9 +1449,18 @@ where
             column.set((y - min) as usize, block);
             false
         });
+        if result.is_err() {
+            // Discard the partial column at the infallible structure boundary.
+            column.resize(min, height);
+        }
     }
-    /// iterateNoiseColumn from the top down until `visit` returns true.
-    fn noise_column(&self, x: i32, z: i32, visit: &mut dyn FnMut(i32, BlockStateId) -> bool) {
+    /// `iterateNoiseColumn`: visit from the top down until `visit` returns true.
+    fn noise_column(
+        &self,
+        x: i32,
+        z: i32,
+        visit: &mut dyn FnMut(i32, BlockStateId) -> bool,
+    ) -> Result<(), GeneratorError> {
         // `FlatLevelSource.getBaseHeight` and `getBaseColumn`: the layers, and air above them.
         if let Some(flat) = &self.flat {
             let air = self.data.registry.default_state("minecraft:air");
@@ -1455,53 +1471,47 @@ where
                     Some(&state) if !flat.null[i] => state,
                     _ => match air {
                         Some(air) => air,
-                        None => return,
+                        None => return Ok(()),
                     },
                 };
                 if visit(y, state) {
-                    return;
+                    break;
                 }
             }
-            return;
+            return Ok(());
         }
         let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
-        let Ok(volume) = DensityVolume::new([1, height, 1], [x, min, z], [1; 3]) else {
-            return;
-        };
+        if height <= 0 {
+            return Ok(());
+        }
+        let volume =
+            DensityVolume::new([1, height, 1], [x, min, z], [1; 3]).map_err(stage("noise"))?;
         let mut context = SamplerContext::cached();
         let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
-            Some(samplers) => match RegistryAquiferBlockStates::new(self.data.registry)
-                .ok()
-                .and_then(|blocks| {
-                    NoiseBasedAquifer::new(
-                        AquiferSamplers::new(samplers.clone()),
-                        self.picker,
-                        self.root
-                            .from_hash_of("minecraft:aquifer")
-                            .fork_positional(),
-                        blocks,
-                        volume,
-                        &mut context,
-                    )
-                    .ok()
-                }) {
-                Some(aquifer) => Box::new(aquifer),
-                None => return,
-            },
+            Some(samplers) => Box::new(
+                NoiseBasedAquifer::new(
+                    AquiferSamplers::new(samplers.clone()),
+                    self.picker,
+                    self.root
+                        .from_hash_of("minecraft:aquifer")
+                        .fork_positional(),
+                    RegistryAquiferBlockStates::new(self.data.registry)
+                        .map_err(stage("aquifer"))?,
+                    volume,
+                    &mut context,
+                )
+                .map_err(stage("aquifer"))?,
+            ),
             None => Box::new(DisabledAquifer::new(
                 self.picker,
                 self.data.registry.default_state("minecraft:air").unwrap(),
             )),
         };
         let mut density = vec![0.; height as usize];
-        if self
-            .router
+        self.router
             .get(RouterField::FinalDensity)
             .sample_volume(&mut context, &mut density, volume)
-            .is_err()
-        {
-            return;
-        }
+            .map_err(stage("noise"))?;
         for y in (0..height).rev() {
             let state = aquifer
                 .compute_substance(
@@ -1509,13 +1519,13 @@ where
                     [x, min + y, z],
                     f64::from(density[y as usize]),
                 )
-                .ok()
-                .flatten()
+                .map_err(stage("aquifer"))?
                 .unwrap_or(self.settings.default_block);
             if visit(min + y, state) {
-                return;
+                break;
             }
         }
+        Ok(())
     }
 }
 /// Biome and height queries for structure generation on one worker.
@@ -1539,7 +1549,9 @@ where
         if let Some(h) = self.worker.heights.get(&(x, z, kind as u8)) {
             return *h;
         }
-        let h = self.pipeline.base_height(x, z, kind);
+        let Ok(h) = self.pipeline.base_height(x, z, kind) else {
+            return self.pipeline.column_range().0;
+        };
         if self.worker.heights.len() > 65536 {
             self.worker.heights.clear();
         }
@@ -2021,7 +2033,7 @@ trait SeededPipeline: Send + Sync {
         x: i32,
         z: i32,
         spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
-    ) -> Option<SurfaceSample>;
+    ) -> Result<Option<SurfaceSample>, GeneratorError>;
     fn lod_grid(
         &self,
         worker: &mut WorkerState,
@@ -2358,7 +2370,7 @@ where
         x: i32,
         z: i32,
         mut spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
-    ) -> Option<SurfaceSample> {
+    ) -> Result<Option<SurfaceSample>, GeneratorError> {
         let mut top = None;
         let mut water = None;
         let mut below = 0;
@@ -2397,21 +2409,23 @@ where
             }
             false
         };
-        self.noise_column(x, z, &mut visit);
-        let (height, state) = top?;
+        self.noise_column(x, z, &mut visit)?;
+        let Some((height, state)) = top else {
+            return Ok(None);
+        };
         // A superflat surface is its top layer, with its one biome.
         if self.flat.is_some() {
-            let biome = self
+            return Ok(self
                 .source
                 .possible_biomes()
                 .into_iter()
-                .find_map(|name| self.data.biome_id(name))?;
-            return Some(SurfaceSample {
-                height,
-                state,
-                water,
-                biome,
-            });
+                .find_map(|name| self.data.biome_id(name))
+                .map(|biome| SurfaceSample {
+                    height,
+                    state,
+                    water,
+                    biome,
+                }));
         }
         let y = height - 1;
         let position = BlockPos::new(x, y, z);
@@ -2421,11 +2435,16 @@ where
         );
         // Use a fresh bounded context: far samples must not grow the chunk/structure caches.
         let mut biome_context = SamplerContext::default();
-        let biome = resolver
+        let Some(biome) = resolver
             .sample(&mut biome_context, self.zoom.quart_at_block(position))
-            .ok()?;
-        let biome = self.data.biome_id(biome)?;
-        let volume = DensityVolume::new([1; 3], [x, y, z], [1; 3]).ok()?;
+            .ok()
+            .and_then(|name| self.data.biome_id(name))
+        else {
+            return Ok(None);
+        };
+        let Ok(volume) = DensityVolume::new([1; 3], [x, y, z], [1; 3]) else {
+            return Ok(None);
+        };
         let queries = SurfaceQueries {
             pipeline: self,
             temperatures: &mut worker.temperatures,
@@ -2433,20 +2452,26 @@ where
             uniform_biomes: None,
             possible: None,
         };
-        let sources = MaterialDensitySources::new(
+        let Ok(sources) = MaterialDensitySources::new(
             queries,
             volume,
             self.preliminary.clone(),
             SamplerContext::default(),
-        )
-        .ok()?;
+        ) else {
+            return Ok(None);
+        };
         let mut material =
             MaterialConditions::<R, _>::new(self.generation(), self.root.clone(), sources);
-        let rule = material.add_rule(self.rule.clone()).ok()?;
+        let Ok(rule) = material.add_rule(self.rule.clone()) else {
+            return Ok(None);
+        };
         // shortcut: distant surfaces omit slope rules and column extensions; nearby chunks provide full terrain.
         material.update_xz(x, z, 0, 0);
         material.update_y(1, below, water.map_or(i32::MIN, |(height, _)| height), y);
-        let state = material.try_apply(rule, position).ok()?.unwrap_or(state);
+        let Ok(painted) = material.try_apply(rule, position) else {
+            return Ok(None);
+        };
+        let state = painted.unwrap_or(state);
         if let Some(spans) = spans
             && let Some(index) = spans.iter().position(|&(min, max, _)| min <= y && y < max)
             && spans[index].2 != state
@@ -2459,12 +2484,12 @@ where
                 spans.insert(index, (y, max, state));
             }
         }
-        Some(SurfaceSample {
+        Ok(Some(SurfaceSample {
             height,
             state,
             water,
             biome,
-        })
+        }))
     }
     fn lod_grid(
         &self,
@@ -2486,7 +2511,7 @@ where
                     let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
                     let mut spans = Vec::new();
                     let sample =
-                        SeededPipeline::surface_sample(self, worker, wx, wz, Some(&mut spans));
+                        SeededPipeline::surface_sample(self, worker, wx, wz, Some(&mut spans))?;
                     columns.push((sample, spans));
                 }
             }
@@ -3138,10 +3163,20 @@ impl GeneratorWorker {
         result
     }
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
+    /// A failed column scan has no surface; use [`Self::try_surface_sample`] for its error.
     pub fn surface_sample(&mut self, x: i32, z: i32) -> Option<SurfaceSample> {
+        self.try_surface_sample(x, z).ok().flatten()
+    }
+    /// Like [`Self::surface_sample`], but returns errors from the noise column scan.
+    pub fn try_surface_sample(
+        &mut self,
+        x: i32,
+        z: i32,
+    ) -> Result<Option<SurfaceSample>, GeneratorError> {
         self.pipeline.surface_sample(&mut self.state, x, z, None)
     }
     /// Noise/aquifer material runs, excluding air; bounds are half-open.
+    /// A failed column scan returns neither a surface nor partial runs.
     /// Features and carvers still require generated chunks.
     pub fn surface_column(
         &mut self,
@@ -3149,10 +3184,10 @@ impl GeneratorWorker {
         z: i32,
     ) -> (Option<SurfaceSample>, Vec<(i32, i32, BlockStateId)>) {
         let mut spans = Vec::new();
-        let surface = self
-            .pipeline
-            .surface_sample(&mut self.state, x, z, Some(&mut spans));
-        (surface, spans)
+        self.pipeline
+            .surface_sample(&mut self.state, x, z, Some(&mut spans))
+            .map(|surface| (surface, spans))
+            .unwrap_or_default()
     }
     /// `/locate structure`: the nearest start of one of `names`.
     pub fn locate(
@@ -3315,7 +3350,14 @@ mod tests {
         placement::{PlacementContext, PlacementQueryError},
     };
     use super::*;
-    use std::convert::Infallible;
+    use std::{
+        convert::Infallible,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use sunrise_core::{
+        density::{ConstantSampler, GradientSampler, SampleError, TilingMode},
+        geometry::Axis,
+    };
 
     /// A world of loose blocks that a structure piece's features place into.
     pub(super) struct PieceWorld(pub(super) BTreeMap<[i32; 3], BlockStateId>);
@@ -3631,6 +3673,133 @@ mod tests {
             pipeline.router.get(RouterField::Erosion).clone()
         }));
         assert!(!pipeline.identity_end_surface(ChunkPos::new(0, 0)));
+    }
+
+    fn noise_column_pipeline() -> Pipeline<LegacyRandom> {
+        let root = test_root();
+        let registry = Box::leak(Box::new(
+            crate::level::data::load_registry(&root).expect("prepared block registry"),
+        ));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry).expect("prepared worldgen");
+        let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
+        let settings: Value = serde_json::from_str(&data.settings["minecraft:end"]).unwrap();
+        let mut pipeline = Pipeline::new(
+            data,
+            12345,
+            LegacyRandom::new(12345),
+            &preset["dimensions"]["minecraft:the_end"]["generator"],
+            &settings,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        pipeline.settings.noise_min_y = 0;
+        pipeline.settings.noise_height = 16;
+        pipeline
+    }
+
+    #[derive(Debug)]
+    struct FailingNoiseSampler {
+        calls: AtomicUsize,
+        error: SampleError,
+    }
+    impl DensitySampler for FailingNoiseSampler {
+        fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(self.error)
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn noise_column_propagates_per_cell_aquifer_failure() {
+        let mut pipeline = noise_column_pipeline();
+        let end_stone = pipeline
+            .data
+            .registry
+            .default_state("minecraft:end_stone")
+            .unwrap();
+        let exclusion = Arc::new(FailingNoiseSampler {
+            calls: AtomicUsize::new(0),
+            error: SampleError::RecursiveCache,
+        });
+        pipeline.aquifer = Some(AquiferField::ALL.map(|field| -> Arc<dyn DensitySampler> {
+            match field {
+                AquiferField::Exclusion => exclusion.clone(),
+                // Construction reads this working root, not Exclusion. A high preliminary
+                // surface also keeps the closest cell on compute_fluid's Exclusion path.
+                AquiferField::SurfaceLevel => Arc::new(ConstantSampler(64.0)),
+                _ => Arc::new(ConstantSampler(0.0)),
+            }
+        }));
+        pipeline
+            .router
+            .set_final_density_for_test(Arc::new(GradientSampler::new(
+                Axis::Y,
+                TilingMode::ClampToEdge,
+                14,
+                15,
+                -1.0,
+                1.0,
+            )));
+
+        // A positive-density cell is the default state, and a successful early stop
+        // must not evaluate the nonpositive, non-lava cell immediately below it.
+        let mut visited = Vec::new();
+        pipeline
+            .noise_column(0, 0, &mut |y, state| {
+                visited.push((y, state));
+                true
+            })
+            .unwrap();
+        assert_eq!(visited, [(15, end_stone)]);
+        assert_eq!(exclusion.calls.load(Ordering::Relaxed), 0);
+
+        visited.clear();
+        let result = pipeline.noise_column(0, 0, &mut |y, state| {
+            visited.push((y, state));
+            y == 14
+        });
+        assert_eq!(exclusion.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(visited, [(15, end_stone)], "the failed cell was visited");
+        assert!(
+            matches!(
+                &result,
+                Err(GeneratorError::Stage("aquifer", detail))
+                    if detail == "density cache reentered its own evaluation"
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn noise_column_propagates_final_density_volume_failure() {
+        let mut pipeline = noise_column_pipeline();
+        let final_density = Arc::new(FailingNoiseSampler {
+            calls: AtomicUsize::new(0),
+            error: SampleError::ZeroGradientPeriod,
+        });
+        pipeline
+            .router
+            .set_final_density_for_test(final_density.clone());
+        let mut visited = 0;
+        let result = pipeline.noise_column(0, 0, &mut |_, _| {
+            visited += 1;
+            false
+        });
+        assert_eq!(final_density.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(visited, 0, "density must be sampled before any visits");
+        assert!(
+            matches!(
+                &result,
+                Err(GeneratorError::Stage("noise", detail))
+                    if detail == "repeating gradient has a zero coordinate period"
+            ),
+            "{result:?}"
+        );
     }
 
     #[test]

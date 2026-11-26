@@ -65,6 +65,8 @@ onto background worker threads to avoid blocking the server tick.
     or absent on dry land. `biome` names the biome in the world's table, including data pack biomes.
   - Void columns and worlds without their own generator return `None`. Custom generators that
     do not provide a noise surface also have no answer.
+  - A noise or aquifer error during the column scan returns `GenerationError::Failed` for the
+    whole batch, with the failing column's coordinates and diagnostic.
   - Features (trees, ores, lakes and decorations) and slope rules are not included.
 - `generate_chunk(pos, stage)` generates a full in-memory `ChunkSnapshot` up to `GenerationStage`
   (`Biomes`, `Noise`, `Surface`, `Carvers`, `Features`, `Light`) without mutating live chunks or

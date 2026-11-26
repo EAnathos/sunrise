@@ -1,0 +1,2 @@
+sunrise-world worldgen::generator::tests::noise_column_propagates_final_density_volume_failure lib daily resources
+sunrise-world worldgen::generator::tests::noise_column_propagates_per_cell_aquifer_failure lib daily resources

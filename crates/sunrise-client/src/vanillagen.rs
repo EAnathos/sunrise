@@ -22,7 +22,7 @@ use {
             biome_source::regions::RegionLayout,
             generator::{
                 BiomeSourceData, DecorationDependencies, GenBlockStates, GeneratorData,
-                GeneratorWorker, OverworldGenerator, ProtoChunk, SurfaceSample,
+                GeneratorError, GeneratorWorker, OverworldGenerator, ProtoChunk, SurfaceSample,
             },
             overrides::WorldgenOverrides,
             structure::legacy::PieceRandom,
@@ -887,14 +887,19 @@ impl VanillaTerrain {
         <Self as ChunkGenerator>::worker(self)
     }
     /// Exact undecorated surface query using a caller-owned worker (no shared query lock).
-    /// Custom terrain without a noise surface returns `None`.
+    /// Custom terrain without a noise surface returns `Ok(None)`.
     pub fn detached_surface(
         &self,
         worker: &mut GeneratorWorker,
         x: i32,
         z: i32,
-    ) -> Option<crate::columns::Surface> {
-        <Self as ChunkGenerator>::lod_surface(self, worker, x, z)
+    ) -> Result<Option<crate::columns::Surface>, GeneratorError> {
+        if self.mod_terrain {
+            return Ok(None);
+        }
+        Ok(worker
+            .try_surface_sample(x, z)?
+            .map(|sample| self.client_surface(sample)))
     }
     /// Generate one detached chunk purely in memory up to `stage` using a caller-owned worker,
     /// without touching `World`, `Streaming`, or `SaveDir`. Returns `(chunk, has_light)`.
@@ -1216,10 +1221,7 @@ impl ChunkGenerator for VanillaTerrain {
         x: i32,
         z: i32,
     ) -> Option<crate::columns::Surface> {
-        if self.mod_terrain {
-            return None;
-        }
-        Some(self.client_surface(worker.surface_sample(x, z)?))
+        self.detached_surface(worker, x, z).ok().flatten()
     }
     /// The structure starts a saved chunk references, as vanilla reads them
     /// with the chunk: read from the owning chunk's save (or regenerated for

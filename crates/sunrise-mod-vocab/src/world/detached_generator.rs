@@ -124,7 +124,9 @@ impl DetachedChunkGenerator {
     /// creating or holding chunks.
     ///
     /// Returns one optional [`TerrainColumn`] per input `(x, z)` in input order (`None` for void
-    /// columns or custom generators without a noise surface).
+    /// columns or custom generators without a noise surface). A noise or aquifer error during
+    /// the column scan returns [`GenerationError::Failed`] for the entire call, identifying the
+    /// failing column and its diagnostic. No partial results are returned.
     pub fn sample_surface_columns(
         &self,
         columns: &[(i32, i32)],

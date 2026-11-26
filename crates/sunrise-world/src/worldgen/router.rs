@@ -102,6 +102,10 @@ impl RouterSamplers {
     pub fn get(&self, field: RouterField) -> &Arc<dyn DensitySampler> {
         &self.samplers[field as usize]
     }
+    #[cfg(test)]
+    pub(super) fn set_final_density_for_test(&mut self, sampler: Arc<dyn DensitySampler>) {
+        self.samplers[RouterField::FinalDensity as usize] = sampler;
+    }
     pub fn climate_sampler(&self) -> ClimateSampler {
         ClimateSampler::new(std::array::from_fn(|i| self.samplers[i].clone()))
     }

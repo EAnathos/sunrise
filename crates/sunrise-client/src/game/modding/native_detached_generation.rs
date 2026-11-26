@@ -225,7 +225,10 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut out = Vec::with_capacity(columns.len());
             for &(x, z) in columns {
-                let sample = match terrain.detached_surface(&mut worker, x, z) {
+                let sample = match terrain
+                    .detached_surface(&mut worker, x, z)
+                    .map_err(|error| format!("detached surface column ({x}, {z}): {error}"))?
+                {
                     None => None,
                     Some(surface) => {
                         let state = self.states.to_api(surface.state).map_err(|error| {
