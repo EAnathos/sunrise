@@ -116,6 +116,7 @@ macro_rules! game_side {
             facts: $s.res.facts(),
             tables: $crate::game::native_block_tables::BlockTables::new(&$s.res, &$s.pack),
             biomes: world_biomes!($s),
+            biome_zoom: $s.streaming.biome_zoom,
             behaviours: $s.res.behaviours(),
             features: $s
                 .remote

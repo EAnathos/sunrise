@@ -387,7 +387,9 @@ strengths nor the shared parameters, and does not call `weather_change`.
 at partial tick 1. These strengths stay with the level across swaps and idle ticks.
 `level.is_raining(host)` and `level.is_thundering(host)` compare those strengths, not
 the shared flags, against the double thresholds `0.2` and `0.9` respectively.
-`0.2_f32` counts as rain in a level that can have weather.
+`0.2_f32` counts as rain in a level that can have weather. Use
+`level.is_raining_at(host, pos)` to check whether rain reaches a specific block;
+it uses the biome selected by the named level's `getBiome(pos)` zoom.
 
 ## World borders
 

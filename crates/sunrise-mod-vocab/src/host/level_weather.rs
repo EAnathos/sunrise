@@ -20,9 +20,9 @@ pub trait LevelWeatherBackend {
     fn level_is_raining(&self, level: LevelRef) -> Option<bool>;
     /// Side: server.
     /// `Level.isRainingAt(pos)` in the level a handle names, the one in place or a parked one:
-    /// it rains there and `pos` is under open sky in a biome that rains. None for a stale
-    /// handle, on a client, and where `pos` is not loaded or outside the world's height; a
-    /// read never loads a chunk.
+    /// it rains there and `pos` is under open sky in a biome that rains. The biome is selected
+    /// by the named level's `getBiome(pos)` zoom. None for a stale handle, on a client, and where
+    /// `pos` is not loaded or outside the world's height; a read never loads a chunk.
     fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// Whether it thunders in the named server level (`Level.isThundering`): its

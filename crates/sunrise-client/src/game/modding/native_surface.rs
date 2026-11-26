@@ -29,6 +29,7 @@ pub(crate) struct GameSide<'a> {
     pub(in crate::game) facts: &'a sunrise_client::blocks::BlockFacts,
     pub(in crate::game) tables: super::native_block_tables::BlockTables<'a>,
     pub(in crate::game) biomes: &'a sunrise_client::biome::Biomes,
+    pub(in crate::game) biome_zoom: sunrise_core::biome::BiomeZoom,
     pub(in crate::game) behaviours: &'a sunrise_world::level::Behaviours,
     pub(in crate::game) features: &'a std::sync::Arc<[String]>,
     pub(in crate::game) items: &'a Items,
@@ -57,6 +58,7 @@ impl sunrise_client::motion::SideLevel for GameSide<'_> {
         world.is_loaded_at(pos.x, pos.y, pos.z)
             && super::native_level_world::rain_at(
                 world,
+                self.biome_zoom,
                 self.facts,
                 self.biomes,
                 self.behaviours,
@@ -436,6 +438,9 @@ impl Game<'_> {
             side: &GameSide {
                 dim: Dim::from_id(level.dimension_id()),
                 level: Some(level),
+                biome_zoom: self
+                    .level_biome_zoom(level)
+                    .ok_or(LevelReadError::Unavailable)?,
                 ..game_side!(self)
             },
             coefficient: &|id| facts.states.get(id.0 as usize).map(|facts| facts.friction),

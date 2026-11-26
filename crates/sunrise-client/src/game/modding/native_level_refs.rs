@@ -4498,7 +4498,51 @@ pub(in crate::game) mod environment_read_tests {
                     "read queued or loaded a chunk: {}",
                     input["name"]
                 );
+                if input["name"] == "biome-0-1-64-1" {
+                    assert_rain_at_biome_boundary(game, level);
+                }
             }
         });
+    }
+
+    fn assert_rain_at_biome_boundary(game: &mut super::Game<'_>, level: LevelRef) {
+        use crate::game::native_level_signals::ReadLevel;
+        use mod_api::LevelHost;
+        use sunrise_client::{motion::SideLevel, streaming::Streaming, world::World};
+        use sunrise_core::{biome::BiomeZoom, position::BlockPos};
+
+        // The seed-0 vanilla vectors pick desert over raw plains at the first position,
+        // and plains over raw desert at the second. At y64 these give NONE and RAIN.
+        let cases = [([-1, 64, 0], false), ([1, 64, 1], true)];
+        let check = |game: &super::Game<'_>, world: &World, streaming: &Streaming| {
+            let before = (world.chunks.len(), streaming.pending());
+            let view = ReadLevel::new(game, level, world);
+            for (pos, rains) in cases {
+                assert_eq!(level.is_raining_at(game, pos), Some(rains), "{pos:?}");
+                assert_eq!(view.is_raining_at(pos), rains, "{pos:?}");
+            }
+            assert_eq!(before, (world.chunks.len(), streaming.pending()));
+        };
+
+        game.install_live_features();
+        let rain = std::mem::replace(&mut game.world.weather.rain_level, (1.0, 1.0));
+        check(game, &game.world, &game.streaming);
+        let side = game_side!(game);
+        for ([x, y, z], rains) in cases {
+            assert_eq!(
+                side.is_raining_at(&game.world, BlockPos::new(x, y, z)),
+                rains,
+                "{x}, {y}, {z}"
+            );
+        }
+
+        game.enter_level(Dim::Nether).unwrap();
+        // Reusing the active level's seed would flip both answers in the vanilla vectors.
+        let zoom = std::mem::replace(&mut game.streaming.biome_zoom, BiomeZoom::new(-1));
+        let parked = game.levels.parked_of(level.dimension_id()).unwrap();
+        check(game, &parked.world, &parked.streaming);
+        game.streaming.biome_zoom = zoom;
+        game.enter_level(Dim::Overworld).unwrap();
+        game.world.weather.rain_level = rain;
     }
 }

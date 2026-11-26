@@ -459,8 +459,12 @@ impl LevelHost for ReadLevel<'_, '_> {
         if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return false;
         }
+        let Some(biome_zoom) = self.game.level_biome_zoom(self.level) else {
+            return false;
+        };
         super::native_level_world::rain_at(
             self.world,
+            biome_zoom,
             self.game.res.facts(),
             world_biomes!(self.game),
             self.game.res.behaviours(),

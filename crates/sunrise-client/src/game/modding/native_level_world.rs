@@ -12,6 +12,7 @@ use std::sync::Arc;
 use sunrise_client::command::vanilla::DIFFICULTIES;
 use sunrise_client::world::{World, weather_flags};
 use sunrise_client_core::gamerules::Value as GameRuleValue;
+use sunrise_core::biome::BiomeZoom;
 use sunrise_core::position::BlockPos;
 use sunrise_core::random::LegacyRandom;
 use sunrise_world::registry::BlockStateId;
@@ -36,6 +37,7 @@ pub(super) fn weather_for_world(world: &World, is_end: bool) -> (f32, f32) {
 /// `Level.isRainingAt` over `world`, the column of the level in dimension `dim`.
 pub(super) fn rain_at(
     world: &World,
+    biome_zoom: BiomeZoom,
     facts: &sunrise_client::blocks::BlockFacts,
     biomes: &sunrise_client::biome::Biomes,
     behaviours: &sunrise_world::level::Behaviours,
@@ -44,6 +46,7 @@ pub(super) fn rain_at(
 ) -> bool {
     let view = RainView {
         world,
+        biome_zoom,
         facts,
         biomes,
         dimension: dim.level(),
@@ -57,6 +60,7 @@ pub(super) fn rain_at(
 /// while the server ticks another answers like the one in place.
 struct RainView<'a> {
     world: &'a World,
+    biome_zoom: BiomeZoom,
     facts: &'a sunrise_client::blocks::BlockFacts,
     biomes: &'a sunrise_client::biome::Biomes,
     dimension: LevelDimension,
@@ -96,8 +100,8 @@ impl LevelAccess for RainView<'_> {
         self.world.world_surface(x, z, |s| self.facts.is_air(s))
     }
     fn biome_name(&self, pos: BlockPos) -> Option<&str> {
-        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
-        Some(&self.biomes.get(chunk.biome(pos.x, pos.y, pos.z)).name)
+        let biome = self.world.biome_at(self.biome_zoom, pos.x, pos.y, pos.z)?;
+        Some(&self.biomes.get(biome).name)
     }
     fn is_raining(&self) -> bool {
         self.raining
@@ -437,6 +441,16 @@ impl Game<'_> {
             .0,
         )
     }
+    /// The biome zoom paired with a world already resolved for `level`.
+    pub(super) fn level_biome_zoom(&self, level: LevelRef) -> Option<BiomeZoom> {
+        if level.dimension() == self.native_level_key() {
+            Some(self.streaming.biome_zoom)
+        } else {
+            self.levels
+                .parked_streaming_of(level.dimension_id())
+                .map(|streaming| streaming.biome_zoom)
+        }
+    }
     /// `Level.isRainingAt(pos)` in the level a handle names, the one in place or a parked one:
     /// it rains there and `pos` is under open sky in a biome that rains. None for a stale
     /// handle, on a client, and where `pos` is not loaded or outside the world's height; a
@@ -446,9 +460,9 @@ impl Game<'_> {
         if !world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
-        self.level_is_raining(level)?;
         Some(rain_at(
             world,
+            self.level_biome_zoom(level)?,
             self.res.facts(),
             world_biomes!(self),
             self.res.behaviours(),
@@ -549,10 +563,11 @@ mod tests {
             game.world.set(3, 100, 3, stone).unwrap();
             let level = game.level(game.dim.id()).unwrap();
             let chunks = game.world.chunks.len();
-            let plains = [1, 70, 1];
+            // The uniform-biome checks stay inside each chunk for any biome zoom seed.
+            let plains = [8, 70, 8];
             let roofed = [3, 70, 3];
-            let desert = [17, 70, 1];
-            let snowy = [33, 70, 1];
+            let desert = [24, 70, 8];
+            let snowy = [40, 70, 8];
             let unloaded = [16 * 9, 70, 1];
 
             game.world.weather.rain_level = (1.0, 1.0);
