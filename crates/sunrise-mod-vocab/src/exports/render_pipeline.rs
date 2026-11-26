@@ -31,9 +31,10 @@ pub use client::render_pipeline::{
 };
 pub use client::render_pipeline::{RenderCapabilities, StorageImageAccess, StorageImageBinding};
 pub use client::render_pipeline::{
-    RenderTypeTextureSource, SamplerAddress, SamplerFilter, TexelBufferFormat, TextureSource,
-    TextureTransform, UniformBufferBackendRef, UniformBufferContext, UniformBufferRef,
-    UniformValue, VANILLA_BIND_GROUP_LAYOUT_NAMES, VERTEX_ALIGNMENT,
+    RenderTypeTextureSource, SamplerAddress, SamplerFilter, ShaderDefineError, ShaderDefines,
+    TexelBufferFormat, TextureSource, TextureTransform, UniformBufferBackendRef,
+    UniformBufferContext, UniformBufferRef, UniformValue, VANILLA_BIND_GROUP_LAYOUT_NAMES,
+    VERTEX_ALIGNMENT,
 };
 pub use client::render_pipeline::{
     ShaderPackShadowView, ShaderPackState, VertexAttribute, VertexAttributeFormat, VertexFormat,

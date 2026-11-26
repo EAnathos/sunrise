@@ -32,7 +32,7 @@ pub struct RenderPipeline {
     /// Preprocessor defines compiled into both stages (`withShaderDefine`): `(name, value)`.
     /// Each `name` must be a valid non-`GL_` ASCII GLSL identifier, and each `value` (when
     /// present) a non-empty single-line token without comments, backslashes, or `#`.
-    pub defines: Vec<(String, Option<String>)>,
+    pub defines: ShaderDefines,
     /// Custom per-binding vertex formats (`withVertexBinding(bindingIndex, format)`). Empty by
     /// default, meaning binding 0 uses [`VertexFormat::position_tex_color`] (stride 24:
     /// `Position: Float32x3`, `UV0: Float32x2`, `Color: Unorm8x4`).
@@ -97,7 +97,7 @@ impl RenderPipeline {
             id,
             fragment: shader,
             vertex_shader: None,
-            defines: Vec::new(),
+            defines: ShaderDefines::default(),
             vertex_bindings: Vec::new(),
             state: PipelineState::new(blend, depth),
             color_targets: Vec::new(),
@@ -127,35 +127,21 @@ impl RenderPipeline {
     /// Define a preprocessor flag `#define NAME` for both stages of this pipeline
     /// (vanilla's `withShaderDefine(key)`). Validated at registration startup.
     pub fn define(mut self, name: impl Into<String>) -> Self {
-        self.defines.push((name.into(), None));
+        self.defines.push(name.into(), None);
         self
     }
 
     /// Define a preprocessor macro `#define NAME VALUE` for both stages of this pipeline
     /// (vanilla's `withShaderDefine(key, value)`). Validated at registration startup.
     pub fn define_value(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.defines.push((name.into(), Some(value.into())));
+        self.defines.push(name.into(), Some(value.into()));
         self
     }
 
     /// Validate GLSL define names and values declared on this pipeline. Called by the engine
     /// during pipeline registration freeze.
     pub fn validate_defines(&self) -> Result<(), String> {
-        for (name, value) in &self.defines {
-            if !is_valid_glsl_identifier(name) || name.starts_with("GL_") {
-                return Err(format!(
-                    "invalid shader define name {name:?}: expected a valid non-GL_ GLSL identifier"
-                ));
-            }
-            if let Some(val) = value
-                && !is_valid_glsl_define_value(val)
-            {
-                return Err(format!(
-                    "invalid shader define value for {name}: {val:?} must be a non-empty single-line token without comments, backslashes, or '#'"
-                ));
-            }
-        }
-        Ok(())
+        self.defines.validate().map_err(|e| e.message("shader"))
     }
 
     /// Validate fixed-function pipeline state declared on this pipeline: finite depth-bias
@@ -709,7 +695,7 @@ pub struct PackBinding {
     /// is active: `(name, optional_value)`. `name` must be a valid GLSL identifier (not
     /// `GL_`-prefixed) and `value`, when present, must be a non-empty single-line token.
     /// Toggling active defines triggers at most one shader-pack reload.
-    pub defines: Vec<(String, Option<String>)>,
+    pub defines: ShaderDefines,
     /// Optional depth target the pipeline draws into: an auxiliary depth plane
     /// ([`PackDepthTarget::new`]), allocated and populated only while an active pack is bound and
     /// samples one of its declared samplers, or the pack's main depth ([`PackDepthTarget::Main`]),
@@ -746,13 +732,13 @@ impl PackBinding {
 
     /// Declare a preprocessor define `#define NAME` (no value) while this pipeline is active.
     pub fn define(mut self, name: impl Into<String>) -> Self {
-        self.defines.push((name.into(), None));
+        self.defines.push(name.into(), None);
         self
     }
 
     /// Declare a preprocessor define `#define NAME VALUE` while this pipeline is active.
     pub fn define_value(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.defines.push((name.into(), Some(value.into())));
+        self.defines.push(name.into(), Some(value.into()));
         self
     }
 
@@ -791,20 +777,7 @@ impl PackBinding {
                 ));
             }
         }
-        for (name, value) in &self.defines {
-            if !is_valid_glsl_identifier(name) || name.starts_with("GL_") {
-                return Err(format!(
-                    "invalid pack define name {name:?}: expected a valid non-GL_ GLSL identifier"
-                ));
-            }
-            if let Some(val) = value
-                && !is_valid_glsl_define_value(val)
-            {
-                return Err(format!(
-                    "invalid pack define value for {name}: {val:?} must be a non-empty single-line token without comments, backslashes, or '#'"
-                ));
-            }
-        }
+        self.defines.validate().map_err(|e| e.message("pack"))?;
         if let Some(PackDepthTarget::Aux {
             id,
             depth_samplers,
@@ -1197,6 +1170,94 @@ pub(crate) fn is_valid_glsl_define_value(value: &str) -> bool {
 fn is_valid_pack_program_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
+
+/// An ordered list of preprocessor defines, `(name, optional value)`, shared by
+/// [`RenderPipeline::defines`] and [`PackBinding::defines`] and checked by one rule: each name
+/// is a valid non-`GL_` ASCII GLSL identifier, and each value (when present) a non-empty
+/// single-line token without comments, backslashes, or `#`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: local client shader define list.
+pub struct ShaderDefines {
+    entries: Vec<(String, Option<String>)>,
+}
+
+impl ShaderDefines {
+    pub(crate) fn push(&mut self, name: String, value: Option<String>) {
+        self.entries.push((name, value));
+    }
+
+    /// The defines in declaration order.
+    pub fn iter(&self) -> std::slice::Iter<'_, (String, Option<String>)> {
+        self.entries.iter()
+    }
+
+    /// Check every define against the rule above, naming the first one that breaks it.
+    pub(crate) fn validate(&self) -> Result<(), ShaderDefineError> {
+        for (name, value) in &self.entries {
+            if !is_valid_glsl_identifier(name) || name.starts_with("GL_") {
+                return Err(ShaderDefineError::InvalidName(name.clone()));
+            }
+            if let Some(value) = value
+                && !is_valid_glsl_define_value(value)
+            {
+                return Err(ShaderDefineError::InvalidValue {
+                    name: name.clone(),
+                    value: value.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> IntoIterator for &'a ShaderDefines {
+    type Item = &'a (String, Option<String>);
+    type IntoIter = std::slice::Iter<'a, (String, Option<String>)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+/// Why a [`ShaderDefines`] entry was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client shader define.
+pub enum ShaderDefineError {
+    /// The name is not a valid non-`GL_` ASCII GLSL identifier.
+    InvalidName(String),
+    /// The value is empty, multi-line, or holds a comment, a backslash, or `#`.
+    InvalidValue {
+        /// The define's name.
+        name: String,
+        /// The refused value.
+        value: String,
+    },
+}
+
+impl ShaderDefineError {
+    /// The refusal as the log words it for the defines of `scope` (`shader` for a pipeline's own,
+    /// `pack` for a shader-pack binding's).
+    pub(crate) fn message(&self, scope: &str) -> String {
+        match self {
+            Self::InvalidName(name) => format!(
+                "invalid {scope} define name {name:?}: expected a valid non-GL_ GLSL identifier"
+            ),
+            Self::InvalidValue { name, value } => format!(
+                "invalid {scope} define value for {name}: {value:?} must be a non-empty single-line token without comments, backslashes, or '#'"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for ShaderDefineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message("shader"))
+    }
+}
+
+impl std::error::Error for ShaderDefineError {}
 
 /// A texture a pipeline's shader samples ([`RenderPipeline::textured`]): always a rectangle of
 /// the atlas the host binds, never a texture of its own. Including `<sunrise:pipeline_sprite.glsl>`
@@ -4811,7 +4872,7 @@ mod tests {
             Some(Identifier::parse("minecraft:core/position_tex_color").unwrap())
         );
         assert_eq!(
-            p.defines,
+            p.defines.iter().cloned().collect::<Vec<_>>(),
             vec![
                 ("PULSE".to_owned(), None),
                 ("STEPS".to_owned(), Some("4".to_owned())),
