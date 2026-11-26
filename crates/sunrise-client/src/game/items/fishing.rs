@@ -172,9 +172,15 @@ fn lure_wait(random: &mut LegacyRandom, range: Option<[i32; 2]>, lure: i32) -> i
     // `min + draw` is at most `max`.
     (min + random.next_int_bound(span).unwrap_or(0)).saturating_sub(lure)
 }
-/// Mods' table ids already warned about, so each malformed or missing one warns once.
-static WARNED_TABLES: std::sync::Mutex<Vec<(&'static str, String)>> =
-    std::sync::Mutex::new(Vec::new());
+/// Why a table a mod's fishing medium names is not rolled: the one failure kind a refusal is
+/// reported under, with the mod that answered, once in a world's life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::game) enum TableRefusal {
+    /// The answer is not an identifier.
+    Malformed,
+    /// The answer names a table the server has not loaded.
+    NotLoaded,
+}
 /// A player a hook can catch (`canHitEntity`): their entity id, which
 /// guest they are (none: the host) and their box.
 pub(super) struct HookTarget {
@@ -2365,8 +2371,9 @@ impl Game<'_> {
     }
     /// The table `id` a mod's medium names, as a catch rolls it: None, so vanilla's
     /// table rolls, for an id that is not an identifier or names no table the server
-    /// has, with one warning naming the mod and the id.
-    fn medium_table(&self, mod_id: &'static str, id: &str) -> Option<String> {
+    /// has. The first such refusal of a kind by a mod in a world's life is logged with
+    /// the mod and the id; the log keeps only the mod and the kind, never the id.
+    fn medium_table(&mut self, mod_id: &'static str, id: &str) -> Option<String> {
         let table = sunrise_core::identifier::Identifier::parse(id)
             .ok()
             .map(|table| table.to_string());
@@ -2378,18 +2385,20 @@ impl Game<'_> {
         if let Some(table) = table.filter(|table| loot.has_table(table)) {
             return Some(table);
         }
-        let mut warned = WARNED_TABLES.lock().unwrap_or_else(|e| e.into_inner());
-        if !warned.iter().any(|(m, t)| *m == mod_id && t == id) {
-            let why = if malformed {
-                "not an identifier"
-            } else {
-                "not loaded"
-            };
+        let (refusal, why) = if malformed {
+            (TableRefusal::Malformed, "not an identifier")
+        } else {
+            (TableRefusal::NotLoaded, "not loaded")
+        };
+        if self
+            .native_lifecycle
+            .first_fishing_table_refusal(mod_id, refusal)
+        {
             log::warn!(
                 "mod {mod_id}: fishing_medium names the loot table {id:?}, which is {why}; \
-                 the catch rolls {FISHING_TABLE}"
+                 the catch rolls {FISHING_TABLE}, and this mod's other tables that are {why} \
+                 are not reported again until the world reopens"
             );
-            warned.push((mod_id, id.to_owned()));
         }
         None
     }

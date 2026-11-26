@@ -195,25 +195,104 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
             assert!(game.hook_status().unwrap()["loot_table"].is_null());
             game.hook.discard();
 
-            // An id that names no table, or is not an identifier, rolls vanilla's table and
-            // warns once for that mod and id; the medium still holds the bobber.
+            // An id that names no table, or is not an identifier, rolls vanilla's table; the
+            // medium still holds the bobber.
             for id in ["minecraft:no_such_table", "Not An Id!"] {
                 medium.lock().unwrap().table = Some(Some(id.into()));
                 cast(game, 100);
                 assert_eq!(game.hook_status().unwrap()["state"], "Bobbing", "{id}");
                 assert!(game.hook_status().unwrap()["loot_table"].is_null(), "{id}");
-                let warned = WARNED_TABLES.lock().unwrap();
-                assert_eq!(
-                    warned
-                        .iter()
-                        .filter(|(m, t)| *m == "medium" && t == id)
-                        .count(),
-                    1,
-                    "{id}"
-                );
-                drop(warned);
                 game.hook.discard();
             }
+        });
+    });
+}
+
+/// A refused table is logged for the mod that answered and the kind of refusal, once in a
+/// world's life, whatever ids it names; another mod or kind reports, and so does a reopened world.
+#[test]
+#[ignore = "daily"]
+fn refused_tables_report_once_per_answering_mod_and_kind_until_the_world_reopens() {
+    // The test logger is process-global.
+    if run_fresh_cases(
+        "game::fishing::fishing_medium_tests::refused_tables_report_once_per_answering_mod_and_kind_until_the_world_reopens",
+        "SUNRISE_FISHING_REFUSAL_CASE",
+        &["refusals"],
+    ) {
+        return;
+    }
+    struct Capture(Mutex<Vec<String>>);
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            let message = record.args().to_string();
+            if message.contains("fishing_medium names the loot table") {
+                self.0.lock().unwrap().push(message);
+            }
+        }
+        fn flush(&self) {}
+    }
+    static LOG: Capture = Capture(Mutex::new(Vec::new()));
+    log::set_logger(&LOG).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    fn reports() -> Vec<String> {
+        LOG.0.lock().unwrap().clone()
+    }
+    /// `probe` answers a medium naming `id`; the catch still rolls vanilla's table.
+    fn names(game: &mut Game<'_>, probe: &Arc<Mutex<Probe>>, id: &str) {
+        probe.lock().unwrap().table = Some(Some(id.into()));
+        cast(game, 100);
+        assert_eq!(game.hook_status().unwrap()["state"], "Bobbing", "{id}");
+        assert!(game.hook_status().unwrap()["loot_table"].is_null(), "{id}");
+        game.hook.discard();
+    }
+
+    // `first` answers no medium until told to, so `second` answers each cast.
+    let first = probe(None);
+    let second = probe(None);
+    mod_platform::testing::with_mods(mods(&[("first", &first), ("second", &second)]), || {
+        with_game(|game| {
+            caster(game);
+            for id in [
+                "Not An Id!",
+                "also bad!",
+                "Still/Bad Id",
+                "UPPER Case",
+                "x y z",
+            ] {
+                names(game, &second, id);
+            }
+            let seen = reports();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            assert!(seen[0].starts_with("mod second:"), "{seen:?}");
+            assert!(seen[0].contains("\"Not An Id!\""), "{seen:?}");
+            assert!(seen[0].contains("not an identifier"), "{seen:?}");
+
+            // A refusal of the other kind reports, once.
+            names(game, &second, "minecraft:no_such_table");
+            names(game, &second, "minecraft:no_such_table_either");
+            let seen = reports();
+            assert_eq!(seen.len(), 2, "{seen:?}");
+            assert!(seen[1].contains("\"minecraft:no_such_table\""), "{seen:?}");
+            assert!(seen[1].contains("not loaded"), "{seen:?}");
+
+            // The mod that answers is the dispatcher's: `first` answering reports again.
+            names(game, &first, "Not An Id!");
+            let seen = reports();
+            assert_eq!(seen.len(), 3, "{seen:?}");
+            assert!(seen[2].starts_with("mod first:"), "{seen:?}");
+
+            // A world that closes and opens again starts over.
+            first.lock().unwrap().table = None;
+            game.native_lifecycle_world_closed();
+            game.native_lifecycle_open_started();
+            caster(game);
+            names(game, &second, "Not An Id!");
+            let seen = reports();
+            assert_eq!(seen.len(), 4, "{seen:?}");
+            assert!(seen[3].starts_with("mod second:"), "{seen:?}");
         });
     });
 }

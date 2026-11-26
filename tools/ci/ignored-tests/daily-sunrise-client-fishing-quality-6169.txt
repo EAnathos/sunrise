@@ -1,0 +1,2 @@
+# Fishing diagnostics and spatial query coverage (#6169).
+sunrise-client game::fishing::fishing_medium_tests::refused_tables_report_once_per_answering_mod_and_kind_until_the_world_reopens lib daily child-process

@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::fishing::TableRefusal;
 use super::{
     Game,
     execution_role::ExecutionRole,
@@ -79,6 +80,9 @@ pub(super) struct NativeLifecycle {
     pub(super) pending_item_spawns: Vec<(u32, String, i32, [f64; 3])>,
     /// The log has named the entity id exhaustion (`entity_ids_exhausted`).
     pub(super) ids_exhausted_told: bool,
+    /// The fishing-medium table refusals the log has named in this world's life, by the mod that
+    /// answered and the kind of refusal: cleared whenever a world opens or closes, like `tasks`.
+    fishing_table_refusals: std::collections::HashSet<(&'static str, TableRefusal)>,
 }
 
 impl NativeLifecycle {
@@ -111,6 +115,17 @@ impl NativeLifecycle {
             tick_world_running: false,
         });
         self.tasks.clear();
+        self.fishing_table_refusals.clear();
+    }
+
+    /// Whether this is the first time in this world's life that the mod `mod_id` answered a
+    /// fishing medium with a table refused for `refusal`: only that first one is logged.
+    pub(super) fn first_fishing_table_refusal(
+        &mut self,
+        mod_id: &'static str,
+        refusal: TableRefusal,
+    ) -> bool {
+        self.fishing_table_refusals.insert((mod_id, refusal))
     }
 
     pub(super) fn world_open_ready(&mut self) -> Option<LifecycleContext> {
@@ -133,6 +148,7 @@ impl NativeLifecycle {
     pub(super) fn retire(&mut self) -> bool {
         let had = self.attempt.take().is_some();
         self.tasks.clear();
+        self.fishing_table_refusals.clear();
         had
     }
 
@@ -356,6 +372,22 @@ mod tests {
         assert_ne!(lifecycle.epoch(), Some(epoch));
         assert!(lifecycle.retire());
         assert!(lifecycle.epoch().is_none());
+    }
+
+    /// The marker is the answering mod and the kind of refusal, so a mod's refusals of one kind
+    /// report once however many ids it names; a world closing or opening starts them over.
+    #[test]
+    fn a_fishing_table_refusal_is_new_once_per_mod_and_kind_per_world() {
+        let mut lifecycle = opening();
+        assert!(lifecycle.first_fishing_table_refusal("a", TableRefusal::Malformed));
+        assert!(!lifecycle.first_fishing_table_refusal("a", TableRefusal::Malformed));
+        assert!(lifecycle.first_fishing_table_refusal("b", TableRefusal::Malformed));
+        assert!(lifecycle.first_fishing_table_refusal("a", TableRefusal::NotLoaded));
+        lifecycle.begin_close();
+        lifecycle.retire();
+        assert!(lifecycle.first_fishing_table_refusal("a", TableRefusal::Malformed));
+        lifecycle.begin_open(Some(Authority::IntegratedServer));
+        assert!(lifecycle.first_fishing_table_refusal("a", TableRefusal::Malformed));
     }
 
     #[test]
