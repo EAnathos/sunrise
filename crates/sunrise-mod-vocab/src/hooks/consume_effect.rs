@@ -20,7 +20,8 @@ pub trait Hooks {
         side = "server",
         contract = "listen",
         version = 4,
-        neoforge = "none (runtime ConsumeEffect.apply; RegisterEvent registers effect types, not invocations)"
+        neoforge = "none (runtime ConsumeEffect.apply; RegisterEvent registers effect types, not invocations)",
+        consume_effect_binding = true
     )]
     #[notes = "`consume_effect` receives the custom kind, the canonical save-codec data for a registered kind (otherwise the retained definition data), the pre-shrink stack snapshot and the consuming entity (player or mob). Entries come from the effective consumable, including stack patches, and run in list order between the built-in entries. The callback is bound at decode; nested effects are not filtered by kind."]
     fn consume_effect(

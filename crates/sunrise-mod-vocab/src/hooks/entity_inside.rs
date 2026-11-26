@@ -11,7 +11,9 @@ pub trait Hooks {
         key = "state",
         host = "level",
         target = "sunrise_client::game::native_hooks::entity_inside::HitLevel<'_>::native_entity_inside",
-        neoforge = "none (vanilla Block.entityInside; NeoForge adds no event or extension for it)"
+        neoforge = "none (vanilla Block.entityInside; NeoForge adds no event or extension for it)",
+        unchecked_crossing = true,
+        staged_inside_effects = true
     )]
     fn entity_inside(
         dimension: &str,

@@ -17,7 +17,8 @@ pub trait Hooks {
         contract = "cancel",
         out = "cancel",
         version = 4,
-        neoforge = "LivingSwapItemsEvent.Hands"
+        neoforge = "LivingSwapItemsEvent.Hands",
+        paired_hands = true
     )]
     fn player_swap_hands(
         player: u128,

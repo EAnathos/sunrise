@@ -28,7 +28,8 @@ pub trait Hooks {
         version = 4,
         contract = "listen",
         host = "read",
-        neoforge = "none (vanilla MobEffect.applyEffectTick; NeoForge adds no event or extension for it)"
+        neoforge = "none (vanilla MobEffect.applyEffectTick; NeoForge adds no event or extension for it)",
+        carrier_call = true
     )]
     fn apply_effect_tick(
         effect: EffectKey,

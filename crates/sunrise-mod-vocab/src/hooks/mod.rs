@@ -32,6 +32,26 @@
 //! | `output_validator` | A path on a global cancel or plain global listen hook with shared `Copy` outputs. `fn(&accepted, ..., &proposed, ...) -> Result<(), &'static str>` takes both sets in declaration order. It checks only completed proposals. A refusal rejects the whole proposal, including any cancellation, reports the mod and field every time, and does not disable the callback. Later eligible listeners see the accepted outputs; validated cancel hooks do not clear an accepted cancellation. |
 //! | `client_controlled_side_filter` | `true` on a plain global cancel hook about a body that may be client-controlled (`entity_move`, `living_travel`): its one dispatch function takes a trailing `client_controlled` flag, and a `side = "server"` mod's listener is skipped when it is set |
 //! | `filtered_subscribers` | `true` on a plain global listen hook whose fire adapter takes an `allow` filter over the mod ids to call (`add_pack_finders`): the dispatch also has a `_for` form taking it, beside the form that calls every subscriber |
+//! | `listener_transaction` | `"always"` or `"when_open"`: each listener's writes through a mutable `ServerHost` (or the server side of a `HostSide`) are one journal that a panic undoes before the dispatcher contains it; `"when_open"` only when no transaction is already open |
+//! | `single_part_slot` | `true`: a scoped hook that calls the one Part the engine selects by a `(usize, usize)` slot parameter: its dispatch takes `__part_slot` and returns `Result<(), ()>`. |
+//! | `returns_part_slot` | `true`: a scoped replace hook whose dispatch returns the `(usize, usize)` slot of the Part that answered. |
+//! | `panic_signal` | `true`: a hook whose dispatch takes a `panicked: &mut bool` that a listener's panic sets, and whose Part call runs in a transaction of the event's subject (a quick move). |
+//! | `consume_effect_binding` | `true`: a global hook whose dispatch takes the engine's consume-effect binding, calls it per listener and returns whether it ran. |
+//! | `carrier_call` | `true`: an effect tick hook (`EFFECT_TICK_TARGET`) whose declared arguments travel in a call carrier, with an action-only `tick_count` engine parameter. |
+//! | `answer_sink` | `true`: an answered collect hook whose output is one `&mut dyn FnMut(Answered<T>)` sink: dispatch returns the single answer, and each mod is isolated from the others. |
+//! | `declaration_sink` | `true`: an answered collect hook whose output is the checked declaration sink of a registration (`blocks`, `items`). |
+//! | `unchecked_crossing` | `true`: the engine owns the hook's value conversions: dispatch does not run the per-output admission of the checked crossing. |
+//! | `paired_hands` | `true`: the hook's two stack outputs are one proposal (swapping hands): admitted together or both refused. |
+//! | `registrar_owner` | `true`: a scoped hook whose registrar argument is told the owning Part before each call. |
+//! | `without_container_loot` | `true`: the native method hands the listener a host that does not roll container loot. |
+//! | `staged_inside_effects` | `true`: a block-scoped collect hook whose effects are staged per Part in the engine's inside-effects sink; its event is built per Part. |
+//! | `invoke_without_disabling` | `true`: a listener's panic fails only that invocation: the mod's callback for the hook is not disabled. |
+//! | `retain_tooltip_payloads` | `true`: after each listener the tooltip payloads it left in the event's elements are retained for the client's tooltip components. |
+//! | `server_journal` | `true`: a both-side hook whose server-side listener writes are one journal; the client side's listener runs as it is. |
+//! | `isolated_menu_place` | `true`: a scoped menu hook whose Parts each run isolated, with their own placement output. |
+//! | `retained_tooltip_image` | `true`: a scoped replace hook whose Part answer is a tooltip image kept by the client; a faulty registration is poisoned alone. |
+//! | `panic_blocks_default` | `true`: a cancel hook whose output is set when a listener panics, so the game's default does not run after a failure that may have committed edits. |
+//! | `refusals_stand` | `true`: a scoped listen hook whose Parts may only refuse: a refusal by one Part is not turned back by a later one. |
 //! | `host`, `context` | `"read"` or `"level"`; `"registration"`, `"data_load"`, `"loop"` or `"worldgen"` |
 //! | `neoforge`, `fabric`, `paper` | the counterpart's name, or a list of them, for the rustdoc and the gap lists |
 //! | `cancellable` | whether the NeoForge counterpart event is cancellable (documentation, not the contract) |

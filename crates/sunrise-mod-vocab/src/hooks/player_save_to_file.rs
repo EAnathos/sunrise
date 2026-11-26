@@ -20,7 +20,8 @@ pub trait Hooks {
         contract = "listen",
         neoforge = "PlayerEvent.SaveToFile (not cancellable)",
         cancellable = false,
-        version = 2
+        version = 2,
+        listener_transaction = "always"
     )]
     fn player_save_to_file(player: u128, name: &str, directory: &std::path::Path);
 }

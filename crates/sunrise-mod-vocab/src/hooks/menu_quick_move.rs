@@ -80,7 +80,8 @@ clicks already."#]
         key = "kind",
         neoforge = "none (a Java menu overrides AbstractContainerMenu.quickMoveStack; no event)",
         cancellable = true,
-        version = 6
+        version = 6,
+        panic_signal = true
     )]
     fn menu_quick_move(
         kind: mod_api::BlockEntityTypeKey,

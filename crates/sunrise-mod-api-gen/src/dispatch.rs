@@ -100,7 +100,7 @@ pub(super) fn emit<'a>(
     let mut calls = String::new();
     for hook in hooks {
         let name = hook.name.as_str();
-        let single_part_slot = name == "on_sheared";
+        let single_part_slot = hook.single_part_slot;
         let native = format!("native_{name}");
         let target = hook.target.as_str();
         let is_render = is_render(hook);
@@ -118,8 +118,7 @@ pub(super) fn emit<'a>(
         let receiver_mut = receiver_mut(hook);
         let ticks = hook.engine_ticks;
         let inert_signal = hook.engine_inert;
-        // Only a quick-move Part's panic can refuse its unanswered click.
-        let panic_signal = name == "menu_quick_move";
+        let panic_signal = hook.panic_signal;
         let is_level = host_param::is_level(hook);
         if (ticks && !is_level) || ((ticks || inert_signal) && !in_game) {
             return Err(format!(
@@ -141,7 +140,7 @@ pub(super) fn emit<'a>(
                 || hook.scope.is_some()
                 || hook.owner.is_some()
                 || hook.context == Some(PhaseContext::ChunkDisk)
-                || name == "consume_effect"
+                || hook.consume_effect_binding
                 || !matches!(hook.contract, Contract::Listen | Contract::Cancel))
         {
             return Err(format!(
@@ -150,7 +149,7 @@ pub(super) fn emit<'a>(
         }
         let carrier = format!("{}Call", hook_id(name));
         let uses_carrier = !declared.is_empty()
-            && (name == "apply_effect_tick" && declaration_only
+            && (hook.carrier_call
                 || in_game
                     && matches!(
                         hook.dispatch,
@@ -170,9 +169,7 @@ pub(super) fn emit<'a>(
         let contract = hook.contract;
         let out = hook.out.as_deref();
         let answered = hook.answered_by_mod;
-        let answered_return = answered
-            && contract == Contract::Collect
-            && matches!(name, "section_visibility" | "player_commands_sent");
+        let answered_return = answered && contract == Contract::Collect && hook.answer_sink;
         let output = if let Some(out) = out {
             let index = args
                 .iter()
@@ -223,7 +220,7 @@ pub(super) fn emit<'a>(
                 Contract::Collect
                     if answered
                         && answered_batch(&reference.elem).is_none()
-                        && !(matches!(name, "blocks" | "items")
+                        && !(hook.declaration_sink
                             && declaration_sink(&reference.elem).is_some()) =>
                 {
                     return Err(format!("{name}: output must be Vec<Answered<T>>"));
@@ -249,14 +246,22 @@ pub(super) fn emit<'a>(
                 param,
             )
         });
-        if hook.listener_transaction.is_some()
-            && (hook.dispatch != DispatchStyle::Flat
+        let journalled_host = host.as_ref().is_some_and(|(_, param)| {
+            matches!(param.ty.as_str(), "&mut dyn ServerHost" | "HostSide")
+        });
+        if hook.listener_transaction.is_some() && !journalled_host {
+            return Err(format!(
+                "{name}: listener_transaction requires a mutable ServerHost or a HostSide"
+            ));
+        }
+        if hook.server_journal
+            && (hook.listener_transaction.is_some()
                 || !host
                     .as_ref()
-                    .is_some_and(|(_, param)| param.ty == "&mut dyn ServerHost"))
+                    .is_some_and(|(_, param)| param.ty == "HostSide"))
         {
             return Err(format!(
-                "{name}: listener_transaction requires a flat hook with a mutable ServerHost"
+                "{name}: server_journal requires a HostSide and no listener_transaction"
             ));
         }
         let staged_host = hook.staged_surface.as_deref() == Some("host")
@@ -453,8 +458,8 @@ pub(super) fn emit<'a>(
         let hook_id = event_type.strip_suffix("Event").unwrap();
         // The checked declaration view replaces the old plain collect output.
         // Surface export reads the input tree's types, including older trees.
-        let declaration = match (name, output.as_ref()) {
-            ("blocks" | "items", Some((_, Type::Reference(output)))) => {
+        let declaration = match output.as_ref() {
+            Some((_, Type::Reference(output))) if hook.declaration_sink => {
                 declaration_sink(&output.elem)
                     .or_else(|| answered_batch(&output.elem))
                     .map(ToTokens::to_token_stream)
@@ -560,7 +565,7 @@ pub(super) fn emit<'a>(
         // (notably the resident menu routes) already own their writes.
         let checked_crossing = in_game
             && matches!(hook.dispatch, DispatchStyle::Carrier | DispatchStyle::Flat)
-            && !matches!(name, "fall_on" | "entity_inside");
+            && !hook.unchecked_crossing;
         let list_type = |ty: &Type| checked_crossing.then(|| reply_list(ty)).flatten();
         let collected = output
             .as_ref()
@@ -579,7 +584,7 @@ pub(super) fn emit<'a>(
         });
         // Swapping hands is one operation. Keep its two proposed writes together,
         // but do not make the independent veto depend on the validity of the pair.
-        let paired_hands = name == "player_swap_hands" && checked_crossing;
+        let paired_hands = hook.paired_hands && checked_crossing;
         let mut lists = Vec::new();
         if attributed_append {
             fields.push_str("pub(super) mod_id: &'static str,\n");
@@ -799,8 +804,8 @@ pub(super) fn emit<'a>(
         if panic_signal {
             dispatch_params.push("panicked: &mut bool".into());
         }
-        let returns_slot = name == "is_shearable";
-        let sets_registrar_owner = matches!(name, "register_goals" | "register_behaviors");
+        let returns_slot = hook.returns_part_slot;
+        let sets_registrar_owner = hook.registrar_owner;
         if single_part_slot {
             dispatch_params.push("__part_slot: (usize, usize)".into());
         }
@@ -875,7 +880,7 @@ pub(super) fn emit<'a>(
             let native_host = host.as_ref().map(|(_, param)| {
                 if scoped_read_host {
                     "self.host".to_owned()
-                } else if name == "place_liquid" {
+                } else if hook.without_container_loot {
                     format!("{}.without_container_loot()", param.call)
                 } else if param.call == "&*self" && receiver_mut == Some(false) {
                     "self".to_owned()
@@ -1245,7 +1250,7 @@ pub(super) fn emit<'a>(
         if declaration_only {
             continue;
         }
-        let build = if declaration.is_some() || name == "entity_inside" {
+        let build = if declaration.is_some() || hook.staged_inside_effects {
             String::new()
         } else {
             format!(
@@ -1437,7 +1442,7 @@ pub(super) fn emit<'a>(
         };
         // Collision shape answers fail only the invocation, with the same
         // per-listener scope and output rollback as other hooks.
-        let transient_answer = name == "collision_shape";
+        let transient_answer = hook.invoke_without_disabling;
         let callback = if hook.independent_listener {
             format!("super::runtime::Callback::IndependentHook(HookId::{hook_id})")
         } else {
@@ -1514,34 +1519,11 @@ pub(super) fn emit<'a>(
                          }}\
                      }}"
                 )
-            } else if name == "render_tooltip_gather_components" {
+            } else if hook.retain_tooltip_payloads {
                 format!(
                     "{{ let answer = {expression}; super::client::tooltip_components::retain_gather_tooltip_payloads({mod_id_expr}, {event}.elements.as_slice()); answer }}"
                 )
-            } else if let Some(transaction) = hook.listener_transaction.or_else(|| {
-                matches!(
-                    name,
-                    "contents_changed"
-                        | "farmland_trample"
-                        | "on_sheared"
-                        | "register_configuration_tasks"
-                        | "register_goals"
-                        | "register_behaviors"
-                        | "server_about_to_start"
-                        | "server_starting"
-                        | "server_started"
-                        | "server_stopping"
-                        | "server_stopped"
-                        | "config_unloading"
-                        | "level_load"
-                        | "level_save"
-                        | "level_unload"
-                        | "create_spawn_position"
-                        | "player_save_to_file"
-                        | "world_saved"
-                )
-                .then_some(ListenerTransaction::Always)
-            }) {
+            } else if let Some(transaction) = hook.listener_transaction {
                 // Let the existing journal see the unwind before invoke catches it.
                 let (host, host_param) = host.as_ref().unwrap();
                 let sided = host_param.ty == "HostSide";
@@ -1592,7 +1574,7 @@ pub(super) fn emit<'a>(
                         ),
                     }
                 }
-            } else if matches!(name, "level_tick_pre" | "level_tick_post") {
+            } else if hook.server_journal {
                 // Only the server Host owns a journal. The client side still uses invoke
                 // for panic/phase refusal handling, as do the client Load and Unload hooks.
                 let (host, _) = host.as_ref().unwrap();
@@ -1782,7 +1764,7 @@ pub(super) fn emit<'a>(
         };
         let allow_active =
             format!("|id| super::runtime::listener_is_inactive(HookId::{hook_id}, \"{name}\", id)");
-        let isolated_menu_place = name == "recipe_book_place";
+        let isolated_menu_place = hook.isolated_menu_place;
         let (lookup, calls) = match &scoped {
             None if declaration.is_some() => {
                 let output = out.unwrap();
@@ -1801,7 +1783,7 @@ pub(super) fn emit<'a>(
                     }}"
                 ))
             }
-            None if name == "consume_effect" => (
+            None if hook.consume_effect_binding => (
                 String::new(),
                 format!("callback.invoke(|{mod_item}| {mod_item}.{name}({invoke}))"),
             ),
@@ -1936,7 +1918,7 @@ pub(super) fn emit<'a>(
                          {} Ok(())",
                         call(&part_item, &listener_id, "return Err(());", ""),
                     )
-                } else if name == "entity_inside" {
+                } else if hook.staged_inside_effects {
                     let inside_stage = fresh_name("inside_stage", &mut used);
                     let invoke_inside = call(&part_item, &listener_id, "return false;", "break");
                     format!(
@@ -1948,7 +1930,7 @@ pub(super) fn emit<'a>(
                              }});
                          }}"
                     )
-                } else if name == "tooltip_image" {
+                } else if hook.retained_tooltip_image {
                     let o = out.unwrap();
                     // Retained payloads poison this registration rather than all the mod's item Parts.
                     format!(
@@ -1957,13 +1939,13 @@ pub(super) fn emit<'a>(
                 } else {
                     // A live menu click can have committed edits before a listener panics.
                     // Continue dispatch, but do not run the default after such a failure.
-                    let on_abort = if name == "menu_clicked" {
+                    let on_abort = if hook.panic_blocks_default {
                         format!("*{} = true; continue;", out.unwrap())
                     } else {
                         "continue;".to_owned()
                     };
                     let part_call = call(&part_item, &listener_id, &on_abort, "break");
-                    if name == "menu_slot_rules" {
+                    if hook.refusals_stand {
                         // A Part's refusal stands: a later Part may not turn it back. A Part may
                         // still allow what the slot's own rule refuses.
                         let refused = fresh_name("refused", &mut used);
@@ -2013,7 +1995,7 @@ pub(super) fn emit<'a>(
             let names: Vec<_> = carried.iter().map(|(arg, _)| arg.as_str()).collect();
             format!("let calls::{carrier} {{ {} }} = call;\n", names.join(", "))
         };
-        if name == "consume_effect" {
+        if hook.consume_effect_binding {
             dispatch.push_str(&format!(
                 "#[doc(hidden)] pub fn dispatch_{name}({dispatch_signature}, callback: super::runtime::ConsumeEffectBinding) -> bool {{ {unpack}{body} }}\n"
             ));
@@ -3263,6 +3245,7 @@ fn main() {{
                 contract: Contract::Collect,
                 out: Some("answers".into()),
                 answered_by_mod: true,
+                answer_sink: true,
                 receiver,
                 dispatch: DispatchStyle::ApiCarrier,
                 call,

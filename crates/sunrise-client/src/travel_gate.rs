@@ -10,9 +10,10 @@ use sunrise_core::geometry::Vec3;
 use sunrise_world::native_load_context::LoopContext;
 use sunrise_world::travel::TravelMode as GameTravelMode;
 
-/// The `living_travel` hook's target (#2414): the generated dispatch the
-/// catalog's generator requires of a target, with the loop's own reader as
-/// the context. The travel gate uses the same generated dispatch.
+/// The `living_travel` hook's target (#2414): the one place the generated
+/// dispatch is called, with the loop's own reader as the context. [`decide`]
+/// reaches it.
+#[allow(clippy::too_many_arguments)]
 pub fn native_living_travel(
     context: &LoopContext,
     entity: u32,
@@ -21,9 +22,9 @@ pub fn native_living_travel(
     input: &mut [f64; 3],
     velocity: &mut [f64; 3],
     canceled: &mut bool,
+    client_controlled: bool,
 ) {
     let reader = sunrise_client_render::api_context::LoopReader(context);
-    // This target holds only the entity's type name, so the flag is derived here.
     mod_api::dispatch_living_travel(
         &reader.context(),
         entity,
@@ -32,7 +33,7 @@ pub fn native_living_travel(
         input,
         velocity,
         canceled,
-        kind == "minecraft:player",
+        client_controlled,
     );
 }
 
@@ -87,9 +88,8 @@ pub fn decide(
     let mut replaced_input = [input.x, input.y, input.z];
     let mut replaced_velocity = [velocity.x, velocity.y, velocity.z];
     let mut canceled = false;
-    let reader = sunrise_client_render::api_context::LoopReader(context);
-    mod_api::dispatch_living_travel(
-        &reader.context(),
+    native_living_travel(
+        context,
         entity,
         kind,
         mode,

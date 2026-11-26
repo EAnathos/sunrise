@@ -37,7 +37,8 @@ pub trait Hooks {
         key = "state",
         cancellable = false,
         target = "sunrise_client_lib::collision_parts::native_collision_shape",
-        neoforge = "none (vanilla BlockBehaviour.getCollisionShape with its CollisionContext; NeoForge adds no event or extension for it)"
+        neoforge = "none (vanilla BlockBehaviour.getCollisionShape with its CollisionContext; NeoForge adds no event or extension for it)",
+        invoke_without_disabling = true
     )]
     fn collision_shape(
         pos: BlockPos,

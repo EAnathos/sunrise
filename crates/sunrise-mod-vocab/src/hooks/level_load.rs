@@ -20,7 +20,8 @@ pub trait Hooks {
         contract = "listen",
         neoforge = "LevelEvent.Load",
         cancellable = false,
-        version = 4
+        version = 4,
+        listener_transaction = "always"
     )]
     fn level_load(dimension: &str);
 }

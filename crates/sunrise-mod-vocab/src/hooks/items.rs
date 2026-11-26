@@ -22,7 +22,8 @@ pub trait Hooks {
         out = "items",
         context = "registration",
         neoforge = "RegisterEvent",
-        version = 5
+        version = 5,
+        declaration_sink = true
     )]
     fn items(
         items: &mut dyn FnMut(

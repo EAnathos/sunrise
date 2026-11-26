@@ -30,7 +30,8 @@ requires a farmer at work and `mob_griefing` enabled."#]
         out = "blocks",
         context = "registration",
         neoforge = "RegisterEvent",
-        version = 5
+        version = 5,
+        declaration_sink = true
     )]
     fn blocks(
         blocks: &mut dyn FnMut(

@@ -21,7 +21,8 @@ pub trait Hooks {
         contract = "listen",
         neoforge = "ServerStoppedEvent",
         cancellable = false,
-        version = 2
+        version = 2,
+        listener_transaction = "always"
     )]
     fn server_stopped(dedicated: bool);
 }

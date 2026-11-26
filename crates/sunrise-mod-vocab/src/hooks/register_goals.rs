@@ -17,7 +17,9 @@ pub trait Hooks {
         contract = "listen",
         scope = "entity",
         key = "goals",
-        neoforge = "none (vanilla Mob.registerGoals)"
+        neoforge = "none (vanilla Mob.registerGoals)",
+        registrar_owner = true,
+        listener_transaction = "always"
     )]
     fn register_goals(goals: &mut GoalRegistrar<'_>);
 }

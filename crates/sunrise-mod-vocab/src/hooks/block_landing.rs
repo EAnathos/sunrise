@@ -11,7 +11,8 @@ pub trait Hooks {
         host = "level",
         target = "sunrise_client::game::native_hooks::block_landing::HitLevel<'_>::native_fall_on",
         neoforge = "LivingFallEvent",
-        version = 2
+        version = 2,
+        unchecked_crossing = true
     )]
     fn fall_on(
         dimension: &str,

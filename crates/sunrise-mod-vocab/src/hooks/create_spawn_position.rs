@@ -12,7 +12,8 @@ pub trait Hooks {
         out = "cancel",
         neoforge = "LevelEvent.CreateSpawnPosition",
         cancellable = true,
-        version = 2
+        version = 2,
+        listener_transaction = "always"
     )]
     fn create_spawn_position(position: &mut [i32; 3], rotation: &mut [f32; 2], cancel: &mut bool);
 }

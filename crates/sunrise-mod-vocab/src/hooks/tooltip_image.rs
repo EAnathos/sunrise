@@ -18,7 +18,8 @@ pub trait Hooks {
         out = "component",
         scope = "item",
         key = "stack",
-        neoforge = "none (vanilla Item.getTooltipImage)"
+        neoforge = "none (vanilla Item.getTooltipImage)",
+        retained_tooltip_image = true
     )]
     fn tooltip_image(stack: &ItemStack, component: &mut Option<mod_api::TooltipComponent>);
 }

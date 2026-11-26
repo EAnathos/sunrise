@@ -11,7 +11,8 @@ pub trait Hooks {
         side = "both",
         contract = "listen",
         neoforge = "LevelTickEvent.Post",
-        version = 2
+        version = 2,
+        server_journal = true
     )]
     fn level_tick_post(level: LevelRef);
 }

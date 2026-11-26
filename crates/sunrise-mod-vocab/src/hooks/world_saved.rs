@@ -12,7 +12,8 @@ pub trait Hooks {
         side = "server",
         contract = "listen",
         neoforge = "none (NeoForge has no such event)",
-        version = 2
+        version = 2,
+        listener_transaction = "always"
     )]
     fn world_saved(wait: bool);
 }

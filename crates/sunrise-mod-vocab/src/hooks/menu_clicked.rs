@@ -38,7 +38,8 @@ pub trait Hooks {
         out = "handled",
         cancellable = true,
         neoforge = "none (a Java menu overrides AbstractContainerMenu.clicked; no event)",
-        version = 5
+        version = 5,
+        panic_blocks_default = true
     )]
     fn menu_clicked(
         menu: &str,

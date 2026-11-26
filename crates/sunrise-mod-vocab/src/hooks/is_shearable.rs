@@ -22,7 +22,8 @@ pub trait Hooks {
         out = "shearable",
         scope = "entity",
         key = "entity",
-        neoforge = "IShearable.isShearable"
+        neoforge = "IShearable.isShearable",
+        returns_part_slot = true
     )]
     fn is_shearable(
         entity: EntityRef,

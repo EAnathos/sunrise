@@ -54,7 +54,8 @@ pub trait Hooks {
         scope = "menu",
         key = "menu",
         version = 3,
-        neoforge = "none (vanilla RecipeBookMenu.handlePlacement, which each menu overrides; no event)"
+        neoforge = "none (vanilla RecipeBookMenu.handlePlacement, which each menu overrides; no event)",
+        isolated_menu_place = true
     )]
     fn recipe_book_place(
         menu: &str,

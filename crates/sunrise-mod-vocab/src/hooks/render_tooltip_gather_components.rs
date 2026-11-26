@@ -27,7 +27,8 @@ pub trait Hooks {
         out = "cancel",
         neoforge = "RenderTooltipEvent.GatherComponents",
         cancellable = true,
-        version = 4
+        version = 4,
+        retain_tooltip_payloads = true
     )]
     fn render_tooltip_gather_components(
         stack: &mod_api::ItemStack,

@@ -15,7 +15,8 @@ pub trait Hooks {
         contract = "listen",
         neoforge = "ServerStartingEvent",
         cancellable = false,
-        version = 3
+        version = 3,
+        listener_transaction = "always"
     )]
     fn server_starting(dedicated: bool);
 }

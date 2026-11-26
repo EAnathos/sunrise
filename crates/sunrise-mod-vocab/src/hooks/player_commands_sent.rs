@@ -26,7 +26,8 @@ pub trait Hooks {
         out = "answers",
         answered_by = "mod",
         version = 2,
-        neoforge = "none (NeoForge 26.3 has no send-time filter event)"
+        neoforge = "none (NeoForge 26.3 has no send-time filter event)",
+        answer_sink = true
     )]
     fn player_commands_sent(
         player: PlayerRef,

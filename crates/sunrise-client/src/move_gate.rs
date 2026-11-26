@@ -20,9 +20,9 @@ use sunrise_world::move_gate::MoveGate;
 use sunrise_world::native_load_context::LoopContext;
 use sunrise_world::world_movement::EntityMovementWorld;
 
-/// The `entity_move` hook's target (#2414): the generated dispatch the
-/// catalog's generator requires of a target, with the loop's own reader as
-/// the context. The move gate uses the same generated dispatch.
+/// The `entity_move` hook's target (#2414): the one place the generated
+/// dispatch is called, with the loop's own reader as the context. The move
+/// gate's [`arm`] family reaches it through `arm_lazy`.
 pub fn native_entity_move(
     context: &LoopContext,
     entity: u32,
@@ -30,9 +30,9 @@ pub fn native_entity_move(
     cause: MoveCause,
     delta: &mut [f64; 3],
     canceled: &mut bool,
+    client_controlled: bool,
 ) {
     let reader = sunrise_client_render::api_context::LoopReader(context);
-    // This target holds only the entity's type name, so the flag is derived here.
     mod_api::dispatch_entity_move(
         &reader.context(),
         entity,
@@ -40,7 +40,7 @@ pub fn native_entity_move(
         cause,
         delta,
         canceled,
-        kind == "minecraft:player",
+        client_controlled,
     );
 }
 
@@ -170,9 +170,8 @@ fn arm_lazy<'k>(
     let kind = kind();
     let mut replaced = [delta.x, delta.y, delta.z];
     let mut canceled = false;
-    let reader = sunrise_client_render::api_context::LoopReader(context);
-    mod_api::dispatch_entity_move(
-        &reader.context(),
+    native_entity_move(
+        context,
         entity,
         &kind,
         cause_of(cause),

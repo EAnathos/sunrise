@@ -75,7 +75,8 @@ it may read the `ClientHost`; it changes when the section meshes again, which a 
         out = "answers",
         answered_by = "mod",
         version = 3,
-        neoforge = "none verified"
+        neoforge = "none verified",
+        answer_sink = true
     )]
     fn section_visibility(
         input: &SectionVisibilityInput,

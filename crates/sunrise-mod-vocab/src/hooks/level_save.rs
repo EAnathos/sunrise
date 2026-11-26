@@ -20,7 +20,8 @@ pub trait Hooks {
         contract = "listen",
         neoforge = "LevelEvent.Save",
         paper = "WorldSaveEvent",
-        version = 2
+        version = 2,
+        listener_transaction = "always"
     )]
     fn level_save(dimension: &str);
 }

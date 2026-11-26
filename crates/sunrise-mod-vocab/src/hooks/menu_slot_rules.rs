@@ -71,7 +71,8 @@ pub trait Hooks {
         host = "read",
         cancellable = false,
         version = 9,
-        neoforge = "none (vanilla Slot.mayPlace and mayPickup; NeoForge adds no event or extension for it)"
+        neoforge = "none (vanilla Slot.mayPlace and mayPickup; NeoForge adds no event or extension for it)",
+        refusals_stand = true
     )]
     fn menu_slot_rules(
         menu: &str,

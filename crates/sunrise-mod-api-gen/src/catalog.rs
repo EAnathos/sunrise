@@ -243,6 +243,44 @@ pub struct Hook {
     /// The dispatch function has a `_for` form that takes an `allow` filter over the mod ids it
     /// calls, beside the form that calls every subscriber.
     pub filtered_subscribers: bool,
+    /// A scoped hook that calls the one Part the engine selects by a `(usize, usize)` slot parameter: its dispatch takes `__part_slot` and returns `Result<(), ()>`.
+    pub single_part_slot: bool,
+    /// A scoped replace hook whose dispatch returns the `(usize, usize)` slot of the Part that answered.
+    pub returns_part_slot: bool,
+    /// A hook whose dispatch takes a `panicked: &mut bool` that a listener's panic sets, and whose Part call runs in a transaction of the event's subject (a quick move).
+    pub panic_signal: bool,
+    /// A global hook whose dispatch takes the engine's consume-effect binding, calls it per listener and returns whether it ran.
+    pub consume_effect_binding: bool,
+    /// An effect tick hook (`EFFECT_TICK_TARGET`) whose declared arguments travel in a call carrier, with an action-only `tick_count` engine parameter.
+    pub carrier_call: bool,
+    /// An answered collect hook whose output is one `&mut dyn FnMut(Answered<T>)` sink: dispatch returns the single answer, and each mod is isolated from the others.
+    pub answer_sink: bool,
+    /// An answered collect hook whose output is the checked declaration sink of a registration (`blocks`, `items`).
+    pub declaration_sink: bool,
+    /// The engine owns the hook's value conversions: dispatch does not run the per-output admission of the checked crossing.
+    pub unchecked_crossing: bool,
+    /// The hook's two stack outputs are one proposal (swapping hands): admitted together or both refused.
+    pub paired_hands: bool,
+    /// A scoped hook whose registrar argument is told the owning Part before each call.
+    pub registrar_owner: bool,
+    /// The native method hands the listener a host that does not roll container loot.
+    pub without_container_loot: bool,
+    /// A block-scoped collect hook whose effects are staged per Part in the engine's inside-effects sink; its event is built per Part.
+    pub staged_inside_effects: bool,
+    /// A listener's panic fails only that invocation: the mod's callback for the hook is not disabled.
+    pub invoke_without_disabling: bool,
+    /// After each listener the tooltip payloads it left in the event's elements are retained for the client's tooltip components.
+    pub retain_tooltip_payloads: bool,
+    /// A both-side hook whose server-side listener writes are one journal; the client side's listener runs as it is.
+    pub server_journal: bool,
+    /// A scoped menu hook whose Parts each run isolated, with their own placement output.
+    pub isolated_menu_place: bool,
+    /// A scoped replace hook whose Part answer is a tooltip image kept by the client; a faulty registration is poisoned alone.
+    pub retained_tooltip_image: bool,
+    /// A cancel hook whose output is set when a listener panics, so the game's default does not run after a failure that may have committed edits.
+    pub panic_blocks_default: bool,
+    /// A scoped listen hook whose Parts may only refuse: a refusal by one Part is not turned back by a later one.
+    pub refusals_stand: bool,
 }
 
 /// A drawing surface of the game's that drawing hooks get as a trait object (the catalog's
@@ -373,6 +411,44 @@ struct HookEntry {
     client_controlled_side_filter: bool,
     #[serde(default)]
     filtered_subscribers: bool,
+    #[serde(default)]
+    single_part_slot: bool,
+    #[serde(default)]
+    returns_part_slot: bool,
+    #[serde(default)]
+    panic_signal: bool,
+    #[serde(default)]
+    consume_effect_binding: bool,
+    #[serde(default)]
+    carrier_call: bool,
+    #[serde(default)]
+    answer_sink: bool,
+    #[serde(default)]
+    declaration_sink: bool,
+    #[serde(default)]
+    unchecked_crossing: bool,
+    #[serde(default)]
+    paired_hands: bool,
+    #[serde(default)]
+    registrar_owner: bool,
+    #[serde(default)]
+    without_container_loot: bool,
+    #[serde(default)]
+    staged_inside_effects: bool,
+    #[serde(default)]
+    invoke_without_disabling: bool,
+    #[serde(default)]
+    retain_tooltip_payloads: bool,
+    #[serde(default)]
+    server_journal: bool,
+    #[serde(default)]
+    isolated_menu_place: bool,
+    #[serde(default)]
+    retained_tooltip_image: bool,
+    #[serde(default)]
+    panic_blocks_default: bool,
+    #[serde(default)]
+    refusals_stand: bool,
     inert: Option<String>,
     neoforge: Option<serde_json::Value>,
     fabric: Option<serde_json::Value>,
@@ -522,15 +598,28 @@ impl Hook {
         let effect = scope
             .as_ref()
             .is_some_and(|scope| scope.kind == PartKind::Effect);
-        let is_effect_tick = effect
-            && matches!(
-                name.as_str(),
-                "apply_effect_tick" | "should_apply_effect_tick_this_tick"
-            );
-        if is_effect_tick != (entry.target == EFFECT_TICK_TARGET) {
+        let is_effect_tick = entry.target == EFFECT_TICK_TARGET;
+        if is_effect_tick != effect && (is_effect_tick || entry.carrier_call) {
             return Err(CatalogError::InvalidHook {
                 hook: name,
-                error: format!("effect tick hooks must target {EFFECT_TICK_TARGET}"),
+                error: format!(
+                    "effect tick hooks are effect-scoped hooks that target {EFFECT_TICK_TARGET}"
+                ),
+            });
+        }
+        if entry.carrier_call && !is_effect_tick {
+            return Err(CatalogError::InvalidHook {
+                hook: name,
+                error: format!("carrier_call requires the target {EFFECT_TICK_TARGET}"),
+            });
+        }
+        if (entry.answer_sink || entry.declaration_sink)
+            && (api.contract != Contract::Collect || api.answered_by.is_none() || scope.is_some())
+        {
+            return Err(CatalogError::InvalidHook {
+                hook: name,
+                error: "answer_sink and declaration_sink require a global answered collect hook"
+                    .into(),
             });
         }
         let mut engine_ticks = false;
@@ -541,7 +630,7 @@ impl Hook {
             match (param.as_str(), ty.as_str()) {
                 ("ticks", "& mut Ticks") if !is_effect_tick => engine_ticks = true,
                 ("inert", "& mut bool") if !is_effect_tick => engine_inert = true,
-                ("tick_count", "i32") if name == "apply_effect_tick" && is_effect_tick => {
+                ("tick_count", "i32") if entry.carrier_call && is_effect_tick => {
                     effect_count = true
                 }
                 ("make_call", "impl FnOnce (EffectKey , i32) -> ApplyEffectTickCall < '_ >")
@@ -564,7 +653,7 @@ impl Hook {
                     .into(),
             });
         }
-        if is_effect_tick && (!effect_factory || effect_count != (name == "apply_effect_tick")) {
+        if is_effect_tick && (!effect_factory || effect_count != entry.carrier_call) {
             return Err(CatalogError::InvalidHook {
                 hook: name,
                 error:
@@ -656,6 +745,25 @@ impl Hook {
             independent_listener: entry.independent_listener,
             client_controlled_side_filter: entry.client_controlled_side_filter,
             filtered_subscribers: entry.filtered_subscribers,
+            single_part_slot: entry.single_part_slot,
+            returns_part_slot: entry.returns_part_slot,
+            panic_signal: entry.panic_signal,
+            consume_effect_binding: entry.consume_effect_binding,
+            carrier_call: entry.carrier_call,
+            answer_sink: entry.answer_sink,
+            declaration_sink: entry.declaration_sink,
+            unchecked_crossing: entry.unchecked_crossing,
+            paired_hands: entry.paired_hands,
+            registrar_owner: entry.registrar_owner,
+            without_container_loot: entry.without_container_loot,
+            staged_inside_effects: entry.staged_inside_effects,
+            invoke_without_disabling: entry.invoke_without_disabling,
+            retain_tooltip_payloads: entry.retain_tooltip_payloads,
+            server_journal: entry.server_journal,
+            isolated_menu_place: entry.isolated_menu_place,
+            retained_tooltip_image: entry.retained_tooltip_image,
+            panic_blocks_default: entry.panic_blocks_default,
+            refusals_stand: entry.refusals_stand,
         })
     }
 }
@@ -1046,6 +1154,25 @@ impl Hook {
             independent_listener: false,
             client_controlled_side_filter: false,
             filtered_subscribers: false,
+            single_part_slot: false,
+            returns_part_slot: false,
+            panic_signal: false,
+            consume_effect_binding: false,
+            carrier_call: false,
+            answer_sink: false,
+            declaration_sink: false,
+            unchecked_crossing: false,
+            paired_hands: false,
+            registrar_owner: false,
+            without_container_loot: false,
+            staged_inside_effects: false,
+            invoke_without_disabling: false,
+            retain_tooltip_payloads: false,
+            server_journal: false,
+            isolated_menu_place: false,
+            retained_tooltip_image: false,
+            panic_blocks_default: false,
+            refusals_stand: false,
         }
     }
 }

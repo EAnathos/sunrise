@@ -23,7 +23,9 @@ pub trait Hooks {
         version = 2,
         scope = "entity",
         key = "entity",
-        neoforge = "IShearable.onSheared"
+        neoforge = "IShearable.onSheared",
+        single_part_slot = true,
+        listener_transaction = "always"
     )]
     fn on_sheared(
         entity: EntityRef,

@@ -20,7 +20,9 @@ pub trait Hooks {
         contract = "listen",
         scope = "entity",
         key = "behaviors",
-        neoforge = "none (vanilla LivingEntity.makeBrain)"
+        neoforge = "none (vanilla LivingEntity.makeBrain)",
+        registrar_owner = true,
+        listener_transaction = "always"
     )]
     fn register_behaviors(behaviors: &mut BehaviorRegistrar<'_>);
 }
