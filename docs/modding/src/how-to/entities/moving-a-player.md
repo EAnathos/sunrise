@@ -23,17 +23,33 @@ A player on a moving collider stays on it when the target is still over it, and 
 (`None`, nothing moves) for a value that is not finite, a target outside the world, a player that is riding something,
 a sleeper, a player without a connection, or a move the collision query cannot answer.
 
-## Velocity and fall distance on the server
+## Velocity, position and fall distance
 
-Use `player.entity().set_velocity(host, [x, y, z])` to replace a player's velocity, in blocks
-per tick, or `player.entity().push(host, delta)` to add to it. The server updates the player's
-body and sends the result to the player's own client, which uses it on its next movement tick.
-Both return `false` without changing motion for a stale or unavailable body (including a player
-whose turn is suspended) or non-finite input. These calls also work on simulated non-players.
+One set of writes on `EntityRef` serves both sides; each takes any `&mut dyn Host` and returns
+`Result<_, MoveWriteError>`:
 
-`entity.fall_distance(host)` reads the server's accumulated fall distance in blocks, or `None`
-for a stale or unavailable body. For a player the server tracks it from accepted moves and resets
-it on landing. `entity.reset_fall_distance(host)` clears the server's value without moving the player.
+- `entity.set_velocity(host, [x, y, z])` replaces the velocity, in blocks per tick (`Entity.setDeltaMovement`).
+- `entity.push(host, delta)` adds to it as `Entity.push` does: any game mode, no clamp.
+- `entity.set_on_ground(host, flag)` sets the on-ground flag (`Entity.setOnGround`), with no movement or fall processing.
+- `entity.reset_fall_distance(host)` clears the accumulated fall distance (`Entity.resetFallDistance`).
+- `entity.set_pos(host, [x, y, z])` is `Entity.setPos`: the body, its box and its section tracking move to the
+  position, with no collision and no packet, and nothing else changes. A server player is refused
+  (`NotSimulatedHere`): move one with `teleport_to`.
+- `entity.move_self(host, delta)` is `Entity.move(MoverType.SELF, delta)`: it collides, steps up and updates the
+  ground flag and fall state, and returns the displacement made.
+
+`entity.fall_distance(host)` reads the accumulated fall distance in blocks, or `None` for a stale handle.
+
+The error says why nothing was written: `Stale` (the handle's body is gone), `NotSimulatedHere`
+(see below), `Riding` and `Sleeping` (a `move_self` of a player held in place), `NotFinite` (only a value
+that is not finite is refused; vanilla bounds none of these) and `Unavailable` (the host cannot write here: a
+callback that lends no writable host, such as `entity_entering_section`, or a player with no body).
+
+On the server these work on any body it keeps, including simulated non-players, and a server player's
+velocity reaches its own client by a motion packet. On a client they work on the bodies it simulates: its own
+player and the vehicle it steers. Any other entity answers `NotSimulatedHere`; the server moves it, and
+`interpolate_to` is the client's write for what it shows. The `entity_move` and `living_travel` hooks take no
+host, so a write cannot arrive from inside one.
 
 ## Checking what blocks a move
 
@@ -50,27 +66,17 @@ The client moves its own player. Write a prediction (a conveyor moving a player,
 `player_tick_pre` on `HostSide::Client`, when `host.local_player() == Some(event.player)`, before the player's own
 movement:
 
-- `player.move_by(host, [x, y, z])` (the local player's handle, on a `&mut dyn ClientHost`) applies a displacement in blocks as `Entity.move(MoverType.SELF, delta)`.
-  It steps up and collides as the player's own move does, including moving colliders and collision exclusions.
-  It updates the ground flag and fall state, and has the usual effects on velocity. It returns `Ok(Some(delta))`
-  with the displacement actually made. It returns `Ok(None)` without moving if there is no local player, the
-  player is dead, sleeping or riding, or a component is non-finite. An unavailable world
-  phase or a move the engine cannot finish returns `Err(LevelWriteError::Unavailable)`. Other hooks with a
-  writable client world host, such as `client_tick_pre` and `input_key`, can also call it. The client does not
-  fire the server's `entity_move` hook. A crossing notifies `entity_entering_section` at the position write,
-  before the move updates the ground flag, even when another move returns the player to its starting section in
-  the same tick.
-- `player.set_velocity(host, [x, y, z])` replaces the local player's velocity, in blocks per tick (`false`, and
-  nothing changes, for a value that is not finite or for a stale or non-local handle).
-- `player.push(host, [x, y, z])` adds an impulse to that velocity as `Entity.push` does: any game mode, no clamp, refused (`false`)
-  only for a value that is not finite.
-- `player.set_on_ground(host, flag)` sets its on-ground flag, which this tick's jump decision reads and the move
-  then sets again from the collision (`false` for a stale or non-local handle).
-- `player.reset_fall_distance(host)` clears the local player's accumulated fall distance without moving it.
-  It returns `Ok(false)` for a stale or non-local handle or when there is no local player, and
-  `Err(LevelWriteError::Unavailable)` if the hook has no writable client world, including while
-  `entity_entering_section` borrows it.
-  It does not reset the server's copy.
+- `player.entity().move_self(host, [x, y, z])` applies a displacement as `Entity.move(MoverType.SELF, delta)`.
+  It steps up and collides as the player's own move does, including moving colliders and collision exclusions,
+  updates the ground flag and fall state, and has the usual effects on velocity. It returns the displacement
+  actually made, `Err(Riding)` or `Err(Sleeping)` for a held player, and `Err(Unavailable)` for a dead player or
+  a hook with no writable client world. Hooks such as `client_tick_pre` and `input_key` can also call it. The
+  client does not fire the server's `entity_move` hook. A crossing notifies `entity_entering_section` at the
+  position write, before the move updates the ground flag, even when another move returns the player to its
+  starting section in the same tick.
+- `set_velocity`, `push`, `set_on_ground`, `set_pos` and `reset_fall_distance` on the local player's `entity()`
+  write as described above. `set_on_ground` sets the flag this tick's jump decision reads, and the move then
+  sets it again from the collision. `reset_fall_distance` does not reset the server's copy.
 
 None of these calls sends a packet. The normal position report carries the movement and ground flag, not the
 fall-distance reset. The server checks the report as usual, correcting a move its speed or collision check refuses.

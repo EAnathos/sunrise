@@ -1,0 +1,42 @@
+ids = [
+    "handle:EntityRef::set_pos",
+    "handle:EntityRef::move_self",
+    "handle:EntityRef::set_velocity",
+    "handle:EntityRef::push",
+    "handle:EntityRef::set_on_ground",
+    "handle:EntityRef::reset_fall_distance",
+    "handle:EntityRef::fall_distance",
+    "type:MoveWriteError",
+    "type:MoveWriteError.Stale",
+    "type:MoveWriteError.NotSimulatedHere",
+    "type:MoveWriteError.Riding",
+    "type:MoveWriteError.Sleeping",
+    "type:MoveWriteError.NotFinite",
+    "type:MoveWriteError.Unavailable",
+    "method:prelude::PlayersClientHost::push_player",
+    "method:prelude::PlayersClientHost::set_local_player_velocity",
+    "method:prelude::PlayersClientHost::set_local_player_on_ground",
+    "method:prelude::PlayersClientHost::move_local_player_by",
+    "handle:PlayerRef::reset_fall_distance",
+]
+why = """
+Movement state had two surfaces: server writes on `EntityRef` (`bool` answers, server only) and client writes
+as flat calls on the window's implicit player, with a ±4 clamp on a push, a spectator exception and a ±64-block
+bound on a move. There is now one surface on `EntityRef`, valid on both sides: `set_pos`, `set_velocity`,
+`push`, `set_on_ground`, `reset_fall_distance` and `move_self` (`Entity.move(MoverType.SELF, ..)`), each taking
+any `&mut dyn Host` and answering `Result<_, MoveWriteError>` instead of a bare `bool`; `fall_distance` reads on
+both sides. They follow vanilla: `Entity.push` adds the impulse as given in any game mode, `Entity.move` sweeps
+any finite delta and `Entity.setPos` has no bound, so only a value that is not finite is refused. A server
+writes any body it keeps; a client writes the bodies it simulates (its own player and the vehicle it steers,
+`Entity.isLocalInstanceAuthoritative`) and answers `NotSimulatedHere` for any other entity. `set_pos` neither
+collides nor teleports: it is `setPos`, and `teleport_to` stays the move that tells a client.
+"""
+migrate = """
+Replace `host.push_player(kick)` with `player.entity().push(host, delta)` (`[f64; 3]`),
+`host.set_local_player_velocity(v)` with `player.entity().set_velocity(host, v)`,
+`host.set_local_player_on_ground(f)` with `player.entity().set_on_ground(host, f)`,
+`host.move_local_player_by(d)` with `player.entity().move_self(host, d)` (it returns the displacement made) and
+`player.reset_fall_distance(host)` with `player.entity().reset_fall_distance(host)`. A call that returned `bool`
+now returns `Result<(), MoveWriteError>`: `Ok(())` for `true`, and the error says why it was `false`. Do not rely
+on the game clamping a push to 4 blocks, dropping it for a spectator, or refusing a move beyond 64 blocks.
+"""
