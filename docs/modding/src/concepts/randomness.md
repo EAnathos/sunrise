@@ -17,6 +17,7 @@ Wherever the game has a random stream a mod may draw from, you get a `&mut dyn R
 | `GoalContext::random` | The mob's own random |
 | `host.with_random(\|rng\| ...)` on a restricted level host | The hook's live level stream |
 | `level.with_random(host, \|rng\| ...)` on a `LevelRef` | The named server level's live stream, even when parked |
+| `entity.with_random(host, \|rng\| ...)` on an `EntityRef` | The entity's own live stream (a mob's, a player's, a parked guest's) |
 
 A draw moves the game's own stream, in vanilla's order, so your draws shift vanilla's later ones
 exactly as a Java mod's would. You need no import to call these methods on a `dyn RandomSource`.

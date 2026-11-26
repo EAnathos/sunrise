@@ -1,0 +1,3 @@
+ids = ["handle:EntityRef::with_random", "trait:EntityRandomHost"]
+why = "`EntityRef::with_random` now takes `&mut (impl EntityRandomHost + ?Sized)` instead of `&mut dyn HitHost`, so it works on a `&mut dyn ServerHost` as well as in a hit hook: on a server host it lends the entity's own live stream (`Entity.getRandom`) of a mob, a player or a parked guest, in the level in place. `EntityRandomHost` is a new sealed trait implemented for `dyn ServerHost` and `dyn HitHost`; mods do not implement it."
+migrate = "Nothing to change: the five hit hooks still pass `&mut dyn HitHost`, and a server listener passes its `&mut dyn ServerHost`."
