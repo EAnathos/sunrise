@@ -387,18 +387,15 @@ impl HudAtlas {
         }
         self.registered_owners.get(name).copied()
     }
-    /// A raw texture uses its own page only if the base atlas has no sprite of that name.
+    /// The registered atlas page a raw texture draws from ([`HudAtlas::texture_rect`] names the
+    /// texture the same way): none when the base atlas has a sprite of that name, which draws from
+    /// the base atlas.
     pub fn texture_atlas_page(&self, name: &str) -> Option<usize> {
-        if self.sprites.contains_key(name) {
+        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+        if self.sprites.contains_key(name) || self.sprites.contains_key(bare) {
             return None;
         }
-        // Registered names drop the `minecraft:` namespace, as GUI lookups do.
-        self.registered_owners
-            .get(name.strip_prefix("minecraft:").unwrap_or(name))
-            .copied()
-    }
-    pub fn blit_atlas_page(&self, name: &str) -> Option<usize> {
-        self.texture_atlas_page(name)
+        self.registered_owners.get(bare).copied()
     }
 
     /// [`HudAtlas::gui_rect`] for a draw: an id the atlas lacks draws the missing texture, as vanilla's atlas does.
@@ -413,18 +410,17 @@ impl HudAtlas {
         missing_gui_sprite(id);
         self.sprites.get(MISSING_SPRITE)
     }
-    /// The rect of a texture by its exact name: the packed sprite, else a registered atlas's
-    /// sprite, whose name may carry the `minecraft:` namespace. The raw lookup of the camera draw; a GUI id goes through [`HudAtlas::gui_lookup`].
+    /// The rect of a texture by its name: the packed sprite, else a registered atlas's sprite.
+    /// One rule for both: `minecraft:` is the default namespace (vanilla's `Identifier`), so
+    /// `minecraft:block/stone` and `block/stone` are one name, and a sprite packed under a
+    /// spelling with the prefix (`minecraft:optifine/random/...`) is found by that spelling too.
+    /// The raw lookup of `Blit` and the camera draw; a GUI id goes through [`HudAtlas::gui_lookup`].
     pub fn texture_rect(&self, name: &str) -> Option<&Rect> {
-        self.sprites.get(name).or_else(|| {
-            self.registered
-                .get(name.strip_prefix("minecraft:").unwrap_or(name))
-        })
-    }
-    /// The rect of a `Blit` texture by its name ([`HudAtlas::texture_rect`]). One lookup for the
-    /// refusal and the draw.
-    pub fn blit_rect(&self, texture: &str) -> Option<&Rect> {
-        self.texture_rect(texture)
+        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+        self.sprites
+            .get(name)
+            .or_else(|| self.sprites.get(bare))
+            .or_else(|| self.registered.get(bare))
     }
     /// [`HudAtlas::gui_rect`], or the missing sprite where the atlas has no such GUI sprite (an
     /// effect without its icon).
