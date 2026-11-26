@@ -11,6 +11,7 @@ use sunrise_client::mesher::Vertex;
 use sunrise_client::screen_effects::{CameraQuads, sampling};
 use sunrise_client::terrain_model;
 use sunrise_client::world_geometry::{self, ModelBatch, WorldGeometry};
+use sunrise_core::identifier::without_default_namespace;
 
 /// Drives mod world rendering hooks from `Renderer::draw_frame`'s real visibility, sky, prepare,
 /// pass-stage, and post-world boundaries.
@@ -178,8 +179,7 @@ impl Game<'_> {
         let Some(r) = self.gui.atlas.texture_rect(name) else {
             return false;
         };
-        let flags = self.gui.atlas.flags.get(name).copied();
-        let sampling = flags.map_or(0, sampling);
+        let sampling = self.gui.atlas.texture_flags(name).map_or(0, sampling);
         draw.push_on_atlas(
             corners,
             uv,
@@ -827,11 +827,7 @@ impl Game<'_> {
                         let mut mips = None;
                         let (view_id, view) = match other {
                             mod_api::TextureSource::AtlasSprite(id) => {
-                                let sprite_key = id
-                                    .to_string()
-                                    .strip_prefix("minecraft:")
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| id.to_string());
+                                let sprite_key = without_default_namespace(id.as_str()).to_owned();
                                 if !self.pack.render.sprite_layers.contains_key(&sprite_key)
                                     && !self.gui.atlas.sprites.contains_key(&sprite_key)
                                 {
@@ -2065,7 +2061,7 @@ impl Game<'_> {
                         |name| {
                             layers
                                 .get(name)
-                                .or_else(|| layers.get(name.strip_prefix("minecraft:")?))
+                                .or_else(|| layers.get(without_default_namespace(name)))
                                 .copied()
                         },
                     );

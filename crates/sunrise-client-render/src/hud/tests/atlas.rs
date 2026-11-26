@@ -961,6 +961,36 @@ fn a_texture_name_with_the_default_namespace_finds_the_packed_sprite() {
     assert_ne!(atlas.texture_rect(pig_name), Some(cat));
 }
 
+/// A texture's sampling flags are found by the same two spellings as its rect: the sprite's own
+/// flags, not the defaults, for the `minecraft:`-prefixed name.
+#[test]
+fn a_texture_name_with_the_default_namespace_finds_the_sprites_flags() {
+    let root = std::env::temp_dir().join(format!("sunrise-atlas-flags-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let cat = root.join("assets/minecraft/textures/entity/cat");
+    fs::create_dir_all(&cat).unwrap();
+    write_strip(
+        &cat.join("cat.png"),
+        64,
+        32,
+        &[[1, 1, 1, 255]],
+        Some(r#"{"texture":{"blur":true,"clamp":true}}"#),
+    );
+    let atlas = HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
+        root.to_path_buf(),
+    ))
+    .unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let own = TextureFlags {
+        blur: true,
+        clamp: true,
+    };
+    assert_eq!(atlas.flags.get("entity/cat/cat"), Some(&own));
+    assert_eq!(atlas.texture_flags("entity/cat/cat"), Some(own));
+    assert_eq!(atlas.texture_flags("minecraft:entity/cat/cat"), Some(own));
+    assert_eq!(atlas.texture_flags("minecraft:entity/cat/none"), None);
+}
+
 /// A random variant's emissive overlay packs beside the variant, under its name.
 #[test]
 fn variant_overlays_pack_under_their_names() {

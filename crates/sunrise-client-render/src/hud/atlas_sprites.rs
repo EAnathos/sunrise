@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_core::identifier::without_default_namespace;
 
 /// How the GUI atlas publishes one of its ids.
 pub(super) enum GuiPublished {
@@ -79,7 +80,7 @@ pub(super) fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> At
         .iter()
         .copied()
         .zip(crate::par::par_map(&ids, |id| {
-            let name = id.strip_prefix("minecraft:").unwrap_or(id);
+            let name = without_default_namespace(id);
             materials.resolve(id, |origin| match origin {
                 // The walked file stands if its frames tile it, as a finished sprite's do.
                 SpriteOrigin::File(texture)
@@ -101,7 +102,7 @@ pub(super) fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> At
         .collect();
     let model_names: HashSet<&str> = winners
         .keys()
-        .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
+        .map(|id| without_default_namespace(id))
         .collect();
     let mut dropped = HashSet::new();
     let mut out = Vec::new();
@@ -125,11 +126,7 @@ pub(super) fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> At
             }
         }
         finished.extend(winners.into_iter().filter_map(|(id, winner)| {
-            Some((
-                id.strip_prefix("minecraft:").unwrap_or(id).to_owned(),
-                winner??,
-                true,
-            ))
+            Some((without_default_namespace(id).to_owned(), winner??, true))
         }));
     }
     // The GUI atlas owns every id its final list names, and every id a filter or `Remove` took
@@ -148,14 +145,14 @@ pub(super) fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> At
             .map(|(id, origin)| (id, Some(origin)))
             .chain(removed)
         {
-            let plain = id.strip_prefix("minecraft:").unwrap_or(id);
+            let plain = without_default_namespace(id);
             let key = gui_sprite::atlas_key_of_gui_sprite(id);
             let own = (have.contains(key.as_str()) && !model_names.contains(key.as_str()))
                 .then(|| key.clone());
             claimed.extend(own.clone());
             let stands = match origin {
                 Some(SpriteOrigin::File(texture)) => {
-                    let name = texture.strip_prefix("minecraft:").unwrap_or(texture);
+                    let name = without_default_namespace(texture);
                     ([key.as_str(), plain].contains(&name)
                         && have.contains(name)
                         && !model_names.contains(name)
@@ -268,7 +265,7 @@ pub(super) fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> At
             continue;
         }
         for (id, origin) in sprites {
-            let name = id.strip_prefix("minecraft:").unwrap_or(id).to_owned();
+            let name = without_default_namespace(id).to_owned();
             // A model's sprite is the model atlases' winner above and a GUI sprite the GUI
             // atlas's: not another atlas's output.
             if matches!(origin, SpriteOrigin::File(_))

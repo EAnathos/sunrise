@@ -1,4 +1,5 @@
 use super::{HudAtlas, MISSING_SPRITE, Rect};
+use sunrise_core::identifier::without_default_namespace;
 
 /// The packed key of a GUI sprite id: `minecraft:boss_bar/pink_background` is
 /// `gui/sprites/boss_bar/pink_background`, another namespace's `ns:gui/sprites/...`.
@@ -20,8 +21,8 @@ impl HudAtlas {
 
     /// Resolve an inline sprite without substituting the missing sprite.
     pub fn find_inline_sprite(&self, atlas: &str, sprite: &str) -> Option<Rect> {
-        let plain = sprite.strip_prefix("minecraft:").unwrap_or(sprite);
-        let gui_atlas = atlas.strip_prefix("minecraft:").unwrap_or(atlas) == "gui";
+        let plain = without_default_namespace(sprite);
+        let gui_atlas = without_default_namespace(atlas) == "gui";
         // The GUI atlas's sprites are found by GUI id; another atlas's by its packed name, then
         // as a GUI sprite. A GUI entry the list removed or failed has no sprite to give.
         let gui = || self.gui_present(plain).map(|(rect, _)| rect);
