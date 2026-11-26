@@ -316,9 +316,9 @@ A set-1 sampler entry takes one `Sampler` descriptor, the shape of vanilla's
 SamplerAddress::ClampToEdge))` is one filter and one address mode for both axes, with no `max_lod`.
 For anything else set the public fields of the descriptor: `address_u`, `address_v`, `min`, `mag` and
 `max_lod: Option<f32>`. Like vanilla's, a sampler has no separate mipmap filter and no minimum level of
-detail: a `max_lod` above `0.25` blends linearly between the two nearest mip levels (vanilla's
-`NEAREST_MIPMAP_LINEAR` and `LINEAR_MIPMAP_LINEAR`, and Vulkan's linear mipmap mode for `maxLod > 0.25`), and
-`Some(0.0)` reads only the base level. `None` is what `Sampler::new` gives: no limit, the one nearest level.
+detail: a sampler blends linearly between the two nearest mip levels unless `max_lod` is `0.25` or less (vanilla's
+Vulkan `maxLod.orElse(1000) > 0.25`), so `Some(0.0)` reads only the base level. `None` is what
+`Sampler::new` gives: no limit, and the levels blend.
 A negative or non-finite `max_lod` is `BindGroupLayoutError::BadMaxLod`. Anisotropy is not offered.
 
 A dynamic texture (see [Textures made at run time](dynamic-textures.md)) made with `mip_levels` above 1 is

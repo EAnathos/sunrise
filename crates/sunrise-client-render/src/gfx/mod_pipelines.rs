@@ -892,17 +892,17 @@ pub struct ModPipelines {
 }
 
 /// Whether `sampler` blends texels: a linear minification or magnification filter, or linear
-/// blending between mip levels, which vanilla's backends do whenever `maxLod` allows more than
-/// the base level (`GlSampler`'s `*_MIPMAP_LINEAR`; Vulkan's linear mipmap mode for
-/// `maxLod > 0.25`). Such a sampler needs a filterable texture.
+/// blending between mip levels, which vanilla's Vulkan backend does unless `maxLod` is at most
+/// 0.25 (an absent `maxLod` counts as 1000). Such a sampler needs a filterable texture.
 pub fn sampler_filtering(sampler: &Sampler) -> bool {
     sampler.min == SamplerFilter::Linear
         || sampler.mag == SamplerFilter::Linear
         || blends_mip_levels(sampler)
 }
 
+/// `VulkanGpuSampler`'s `maxLod.orElse(1000) > 0.25`: an absent `max_lod` is no limit.
 fn blends_mip_levels(sampler: &Sampler) -> bool {
-    sampler.max_lod.is_some_and(|lod| lod > 0.25)
+    sampler.max_lod.unwrap_or(1000.0) > 0.25
 }
 
 fn address_mode(address: SamplerAddress) -> wgpu::AddressMode {
@@ -4526,6 +4526,20 @@ mod tests {
     use crate::gfx::world_primitives::{self, STAGES, WorldPrimitives};
     use glam::Vec3;
     use mod_api::{BlendFunction, Identifier, RenderPipeline, WorldDepth};
+
+    #[test]
+    fn a_sampler_without_max_lod_blends_mip_levels_and_a_tiny_one_does_not() {
+        let mut sampler = Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
+        assert!(blends_mip_levels(&sampler));
+        assert!(sampler_filtering(&sampler));
+        sampler.max_lod = Some(0.0);
+        assert!(!blends_mip_levels(&sampler));
+        assert!(!sampler_filtering(&sampler));
+        sampler.max_lod = Some(0.25);
+        assert!(!blends_mip_levels(&sampler));
+        sampler.max_lod = Some(0.5);
+        assert!(blends_mip_levels(&sampler));
+    }
 
     const SIZE: u32 = 64;
     /// The frame before any quad: a quarter grey, stored as 64 in 8 bits.
