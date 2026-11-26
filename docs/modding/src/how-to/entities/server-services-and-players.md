@@ -388,8 +388,12 @@ at partial tick 1. These strengths stay with the level across swaps and idle tic
 `level.is_raining(host)` and `level.is_thundering(host)` compare those strengths, not
 the shared flags, against the double thresholds `0.2` and `0.9` respectively.
 `0.2_f32` counts as rain in a level that can have weather. Use
-`level.is_raining_at(host, pos)` to check whether rain reaches a specific block;
-it uses the biome selected by the named level's `getBiome(pos)` zoom.
+`level.is_raining_at(host, pos)` to check whether rain reaches a specific block.
+The server handle returns `None` if it needs the zoom-selected biome and that
+biome's column is absent, even when the queried block is loaded. A borrowed
+`LevelHost` returns `false` at that edge on the server. The client's read-only
+level and motion views use the registered plains biome. None of these reads
+loads chunks.
 
 ## World borders
 

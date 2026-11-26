@@ -104,6 +104,7 @@ macro_rules! game_side {
     ($s:expr) => {
         $crate::game::native_surface::GameSide {
             dim: $s.dim,
+            execution_role: $s.options.execution_role,
             level: $s.native_lifecycle.epoch().and_then(|epoch| {
                 let key = $s.dim.key();
                 let id = mod_api::__private::dimension_id(key)?;

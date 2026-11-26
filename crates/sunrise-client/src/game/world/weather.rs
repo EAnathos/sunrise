@@ -15,13 +15,21 @@ pub(super) fn precipitation_at(
     if !world.chunks.contains_key(&(pos.x >> 4, pos.z >> 4)) {
         return None;
     }
-    // `LevelReader.getBiome` zooms first. If that quart's chunk is missing,
-    // `ClientLevel.getUncachedNoiseBiome` supplies plains.
-    let [x, y, z] = zoom.quart_at_block(pos).map(|q| q << 2);
+    client_precipitation_biome(world, biomes, zoom, pos).snows_at(pos, sea_level)
+}
+
+/// `LevelReader.getBiome` zooms first. If that quart's column is absent,
+/// `ClientLevel.getUncachedNoiseBiome` supplies the registered plains biome.
+pub(super) fn client_precipitation_biome<'a>(
+    world: &World,
+    biomes: &'a Biomes,
+    zoom: BiomeZoom,
+    pos: BlockPos,
+) -> &'a sunrise_client::biome::BiomeInfo {
     let id = world
-        .noise_biome(x, y, z)
+        .biome_at(zoom, pos.x, pos.y, pos.z)
         .unwrap_or_else(|| biomes.id("minecraft:plains"));
-    biomes.get(id).snows_at(pos, sea_level)
+    biomes.get(id)
 }
 
 /// What `Level.precipitationAt` reads of the level in place: it rains (the rain level above 0.2),

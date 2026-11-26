@@ -21,8 +21,11 @@ pub trait LevelWeatherBackend {
     /// Side: server.
     /// `Level.isRainingAt(pos)` in the level a handle names, the one in place or a parked one:
     /// it rains there and `pos` is under open sky in a biome that rains. The biome is selected
-    /// by the named level's `getBiome(pos)` zoom. None for a stale handle, on a client, and where
-    /// `pos` is not loaded or outside the world's height; a read never loads a chunk.
+    /// by the named level's `getBiome(pos)` zoom. Returns `None` for a stale handle, on a
+    /// client, or if `pos` is unloaded or outside the world's height. If precipitation
+    /// needs the biome and its selected column is absent, also returns `None` (the server
+    /// does not yet query its generator there; see [#6194](https://github.com/sunrise-org/sunrise/issues/6194)).
+    /// Clear weather or a roof still gives `Some(false)` at a loaded position. Never loads chunks.
     fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// Whether it thunders in the named server level (`Level.isThundering`): its

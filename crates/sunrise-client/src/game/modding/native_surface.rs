@@ -24,6 +24,7 @@ use sunrise_world::{
 /// tick's other borrows of the game stand beside it (`game_side!`).
 pub(crate) struct GameSide<'a> {
     pub(in crate::game) dim: super::Dim,
+    pub(in crate::game) execution_role: super::execution_role::ExecutionRole,
     /// The level handle of the open world, absent before a world has an epoch.
     pub(in crate::game) level: Option<LevelRef>,
     pub(in crate::game) facts: &'a sunrise_client::blocks::BlockFacts,
@@ -56,15 +57,16 @@ pub(crate) struct HitBorrows<'a> {
 impl sunrise_client::motion::SideLevel for GameSide<'_> {
     fn is_raining_at(&self, world: &World, pos: BlockPos) -> bool {
         world.is_loaded_at(pos.x, pos.y, pos.z)
-            && super::native_level_world::rain_at(
+            && super::native_level_world::RainView::new(
                 world,
                 self.biome_zoom,
                 self.facts,
                 self.biomes,
-                self.behaviours,
                 self.dim,
-                pos,
+                self.execution_role,
             )
+            .at(self.behaviours, pos)
+            .unwrap_or(false)
     }
 
     fn enabled_features(&self) -> &std::sync::Arc<[String]> {

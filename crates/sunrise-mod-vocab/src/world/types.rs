@@ -1929,8 +1929,10 @@ pub trait LevelHost {
     }
     /// `Level.isRainingAt`: it rains in this level and `pos` is open to the sky (full sky light,
     /// nothing motion-blocking or fluid above it). The biome selected by this level's
-    /// `getBiome(pos)` zoom must produce rain, not snow or none. False where `pos` is not loaded;
-    /// this read never loads a chunk.
+    /// `getBiome(pos)` zoom must produce rain, not snow or none. If `pos` is loaded but the
+    /// selected biome's column is absent, server views answer `false`; the client's
+    /// read-only level and motion views use registered plains. Also `false` where `pos`
+    /// is not loaded. Never loads chunks.
     fn is_raining_at(&self, _pos: [i32; 3]) -> bool {
         unimplemented!("LevelHost::is_raining_at")
     }

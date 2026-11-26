@@ -2,21 +2,29 @@
 //! (docs/modding/src/how-to/native-mods.md, "Entity and level handles", #7387): the seed,
 //! difficulty and game rules on the server, and weather on both sides.
 //! Stale handles return `None`.
-use super::{Dim, Game};
+use super::{Dim, Game, execution_role::ExecutionRole};
+use core::cell::Cell;
 use core::ops::ControlFlow;
 use mod_api::{
     BoolGameRuleKey, FeatureFlags, LevelDimensionShape, LevelDimensionType, LevelReadError,
     LevelRef,
 };
 use std::sync::Arc;
-use sunrise_client::command::vanilla::DIFFICULTIES;
-use sunrise_client::world::{World, weather_flags};
+use sunrise_client::{
+    biome::Biomes,
+    blocks::BlockFacts,
+    command::vanilla::DIFFICULTIES,
+    world::{World, weather_flags},
+};
 use sunrise_client_core::gamerules::Value as GameRuleValue;
 use sunrise_core::biome::BiomeZoom;
 use sunrise_core::position::BlockPos;
 use sunrise_core::random::LegacyRandom;
 use sunrise_world::registry::BlockStateId;
-use {sunrise_core::dimension::Dimension as LevelDimension, sunrise_world::level::LevelAccess};
+use {
+    sunrise_core::dimension::Dimension as LevelDimension,
+    sunrise_world::level::{Behaviours, LevelAccess},
+};
 
 fn weather_for_level(
     shape: sunrise_client::chunk::LevelShape,
@@ -34,39 +42,49 @@ pub(super) fn weather_for_world(world: &World, is_end: bool) -> (f32, f32) {
     weather_for_level(world.shape, is_end, world.weather.levels(1.0))
 }
 
-/// `Level.isRainingAt` over `world`, the column of the level in dimension `dim`.
-pub(super) fn rain_at(
-    world: &World,
-    biome_zoom: BiomeZoom,
-    facts: &sunrise_client::blocks::BlockFacts,
-    biomes: &sunrise_client::biome::Biomes,
-    behaviours: &sunrise_world::level::Behaviours,
-    dim: Dim,
-    pos: BlockPos,
-) -> bool {
-    let view = RainView {
-        world,
-        biome_zoom,
-        facts,
-        biomes,
-        dimension: dim.level(),
-        raining: weather_flags(weather_for_world(world, dim == Dim::End)).0,
-        random: LegacyRandom::new(0),
-    };
-    behaviours.is_raining_at(&view, pos)
-}
-
 /// A read-only view of one level's column for `Level.isRainingAt`, so a level parked
 /// while the server ticks another answers like the one in place.
-struct RainView<'a> {
+pub(super) struct RainView<'a> {
     world: &'a World,
     biome_zoom: BiomeZoom,
-    facts: &'a sunrise_client::blocks::BlockFacts,
-    biomes: &'a sunrise_client::biome::Biomes,
+    facts: &'a BlockFacts,
+    biomes: &'a Biomes,
     dimension: LevelDimension,
+    execution_role: ExecutionRole,
     raining: bool,
+    missing_biome: Cell<bool>,
     /// `LevelAccess::random` asks for a generator; the read draws none.
     random: LegacyRandom,
+}
+
+impl<'a> RainView<'a> {
+    pub(super) fn new(
+        world: &'a World,
+        biome_zoom: BiomeZoom,
+        facts: &'a BlockFacts,
+        biomes: &'a Biomes,
+        dim: Dim,
+        execution_role: ExecutionRole,
+    ) -> Self {
+        Self {
+            world,
+            biome_zoom,
+            facts,
+            biomes,
+            dimension: dim.level(),
+            execution_role,
+            raining: weather_flags(weather_for_world(world, dim == Dim::End)).0,
+            missing_biome: Cell::new(false),
+            random: LegacyRandom::new(0),
+        }
+    }
+
+    /// Read at a loaded position. Only an actual biome lookup can make this unavailable;
+    /// the precipitation predicate may already know the answer without the biome.
+    pub(super) fn at(self, behaviours: &Behaviours, pos: BlockPos) -> Option<bool> {
+        let raining = behaviours.is_raining_at(&self, pos);
+        (!self.missing_biome.get()).then_some(raining)
+    }
 }
 
 impl sunrise_world::level::BlockEntityNeighbors for RainView<'_> {}
@@ -100,8 +118,21 @@ impl LevelAccess for RainView<'_> {
         self.world.world_surface(x, z, |s| self.facts.is_air(s))
     }
     fn biome_name(&self, pos: BlockPos) -> Option<&str> {
-        let biome = self.world.biome_at(self.biome_zoom, pos.x, pos.y, pos.z)?;
-        Some(&self.biomes.get(biome).name)
+        let biome = if self.execution_role.is_client() {
+            super::weather::client_precipitation_biome(
+                self.world,
+                self.biomes,
+                self.biome_zoom,
+                pos,
+            )
+        } else if let Some(id) = self.world.biome_at(self.biome_zoom, pos.x, pos.y, pos.z) {
+            self.biomes.get(id)
+        } else {
+            // The server has no general no-load generator biome resolver yet (#6194).
+            self.missing_biome.set(true);
+            return None;
+        };
+        Some(biome.name.as_str())
     }
     fn is_raining(&self) -> bool {
         self.raining
@@ -453,22 +484,22 @@ impl Game<'_> {
     }
     /// `Level.isRainingAt(pos)` in the level a handle names, the one in place or a parked one:
     /// it rains there and `pos` is under open sky in a biome that rains. None for a stale
-    /// handle, on a client, and where `pos` is not loaded or outside the world's height; a
-    /// read never loads a chunk.
+    /// handle, on a client, where `pos` is not loaded or outside the world's height, or if
+    /// precipitation needs the biome and its zoom-selected column is absent. Never loads chunks.
     pub(super) fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
         let world = self.native_level_world(level)?;
         if !world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
-        Some(rain_at(
+        RainView::new(
             world,
             self.level_biome_zoom(level)?,
             self.res.facts(),
             world_biomes!(self),
-            self.res.behaviours(),
             Dim::from_id(level.dimension_id()),
-            BlockPos::new(pos[0], pos[1], pos[2]),
-        ))
+            self.options.execution_role,
+        )
+        .at(self.res.behaviours(), BlockPos::new(pos[0], pos[1], pos[2]))
     }
     /// `LevelReader.enabledFeatures` of the level a handle names. Every level of a world shares
     /// the world's flags. None for a stale handle and on a client.
@@ -544,6 +575,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn rain_at_a_position_checks_sky_roof_and_biome() {
+        use super::super::native_level_signals::ReadLevel;
+        use sunrise_client::motion::SideLevel;
+        use sunrise_core::{biome::BiomeZoom, position::BlockPos};
+
         with_game(|game| {
             game.install_live_features();
             for (x, biome) in [
@@ -599,17 +634,12 @@ mod tests {
                 (snowy, false),
                 (unloaded, false),
             ] {
-                let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-                assert_eq!(
-                    sunrise_client::motion::SideLevel::is_raining_at(&side, &game.world, at),
-                    rains,
-                    "{pos:?}"
-                );
+                let at = BlockPos::new(pos[0], pos[1], pos[2]);
+                assert_eq!(side.is_raining_at(&game.world, at), rains, "{pos:?}");
             }
 
             let server_view = |game: &super::Game<'_>| {
-                let view =
-                    super::super::native_level_signals::ReadLevel::new(game, level, &game.world);
+                let view = ReadLevel::new(game, level, &game.world);
                 mod_api::LevelHost::is_raining(&view)
             };
             // The level view a block part's callback gets (`ReadLevel`) answers too.
@@ -624,6 +654,24 @@ mod tests {
             assert_eq!(server_view(game), Some(false));
             assert_eq!(game.world.chunks.len(), chunks, "nothing was loaded");
 
+            // Vanilla's seed-0 zoom selects quart [3,16,2] in (0,0), not the
+            // queried block's desert column (1,0). Remove just the selected column.
+            let border @ [x, y, z] = [16, 64, 8];
+            let at = BlockPos::new(x, y, z);
+            let zoom = BiomeZoom::new(0);
+            game.streaming.biome_zoom = zoom;
+            assert!(game.world.chunks.remove(&(0, 0)).is_some());
+            assert!(game.world.is_loaded_at(x, y, z));
+            let before = (game.world.chunks.len(), game.streaming.pending());
+            assert_eq!(level.is_raining_at(&*game, border), Some(false), "clear");
+            game.world.weather.rain_level = (1.0, 1.0);
+            assert_eq!(level.is_raining_at(&*game, border), None);
+            assert!(!ReadLevel::new(game, level, &game.world).is_raining_at(border));
+            assert!(!game_side!(game).is_raining_at(&game.world, at));
+            assert_eq!(before, (game.world.chunks.len(), game.streaming.pending()));
+            game.world.set(x, 100, z, stone).unwrap();
+            assert_eq!(level.is_raining_at(&*game, border), Some(false), "roofed");
+
             // A logged-in client reads the weather its server synced through the same view.
             game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
             game.options.dedicated = None;
@@ -632,12 +680,32 @@ mod tests {
             game.remote.as_mut().unwrap().logged_in = true;
             let client = game.level("minecraft:overworld").unwrap();
             let client_view = |game: &super::Game<'_>| {
-                let view =
-                    super::super::native_level_signals::ReadLevel::new(game, client, &game.world);
+                let view = ReadLevel::new(game, client, &game.world);
                 mod_api::LevelHost::is_raining(&view)
             };
             game.world.weather.rain_level = (1.0, 1.0);
             assert_eq!(client_view(game), Some(true));
+
+            // Join replaces the world and streaming; publish just the queried column.
+            let desert_column = chunk_in(game, 1, "minecraft:desert");
+            game.world.chunks.insert((1, 0), desert_column);
+            game.streaming.biome_zoom = zoom;
+            assert!(!game.world.chunks.contains_key(&(0, 0)));
+            let before = (game.world.chunks.len(), game.streaming.pending());
+            assert!(ReadLevel::new(game, client, &game.world).is_raining_at(border));
+            assert!(game_side!(game).is_raining_at(&game.world, at));
+            assert_eq!(
+                super::super::weather::precipitation_at(
+                    &game.world,
+                    world_biomes!(game),
+                    zoom,
+                    at,
+                    game.weather_sea_level(),
+                ),
+                Some(false), // rain, not snow
+            );
+            assert_eq!(before, (game.world.chunks.len(), game.streaming.pending()));
+
             game.world.weather.rain_level = (0.0, 0.0);
             assert_eq!(client_view(game), Some(false));
         });

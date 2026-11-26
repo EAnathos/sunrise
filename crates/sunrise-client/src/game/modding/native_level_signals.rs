@@ -462,15 +462,19 @@ impl LevelHost for ReadLevel<'_, '_> {
         let Some(biome_zoom) = self.game.level_biome_zoom(self.level) else {
             return false;
         };
-        super::native_level_world::rain_at(
+        super::native_level_world::RainView::new(
             self.world,
             biome_zoom,
             self.game.res.facts(),
             world_biomes!(self.game),
-            self.game.res.behaviours(),
             self.dim,
+            self.game.options.execution_role,
+        )
+        .at(
+            self.game.res.behaviours(),
             BlockPos::new(pos[0], pos[1], pos[2]),
         )
+        .unwrap_or(false)
     }
     #[inline]
     fn is_raining(&self) -> Option<bool> {
