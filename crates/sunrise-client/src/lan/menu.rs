@@ -2558,26 +2558,26 @@ pub(crate) mod tests {
         let mut read = slots.read(&world, &g).unwrap();
         assert_eq!(read.len(), 5);
         assert_eq!(slots.get(&world, &g, 7), None);
+        // Only the dirt being moved needs a catalogued stack limit.
+        let defaults = sunrise_world::item_defaults::ItemDefaults::decode(
+            br#"{"minecraft:dirt":{"minecraft:max_stack_size":64}}"#,
+        )
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let rules = ItemRules(Items::catalog(root.path(), &PackOverlay::NONE, &defaults).unwrap());
         // A shift-click from the hotbar (menu slot 5 + 27) lands in the
         // container's first empty slot, not past its count.
-        if let Some(rules) = rules() {
-            g.inventory[0] = Some(ItemStack::new("minecraft:dirt", 1));
-            let mut drag = None;
-            let mut view = View {
-                guest: &mut g,
-                container: Some(&mut read),
-                shulker: false,
-                container_limits: Vec::new(),
-
-                loop_context: &crate::test_resources::loop_context(
-                    sunrise_world::native_load_context::LoopSide::Server,
-                ),
-            };
-            click(&mut view, &mut drag, 5 + 27, 0, input::QUICK_MOVE, &rules);
-            assert_eq!(view.get(0).map(|s| s.item), Some("minecraft:dirt".into()));
-        } else {
-            read[0] = Some(ItemStack::new("minecraft:dirt", 1));
-        }
+        g.inventory[0] = Some(ItemStack::new("minecraft:dirt", 1));
+        let mut drag = None;
+        let mut view = View {
+            guest: &mut g,
+            container: Some(&mut read),
+            shulker: false,
+            container_limits: Vec::new(),
+            loop_context: crate::test_resources::server_loop_context(),
+        };
+        click(&mut view, &mut drag, 5 + 27, 0, input::QUICK_MOVE, &rules);
+        assert_eq!(view.get(0).map(|s| s.item), Some("minecraft:dirt".into()));
         slots.write(&mut world, &mut g, read);
         let Some(BlockEntity::Mod(m)) = world.block_entities.get(&k) else {
             panic!("not a mod's");
