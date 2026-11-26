@@ -3728,7 +3728,7 @@ mod tests {
             width: 0.6,
             height: 1.8,
             eye_height: 1.62,
-            category: "misc".into(),
+            category: crate::mobs::spawn_selection::Category::Misc,
             max_health: 20.0,
             speed: 0.1,
             flying_speed: 0.02,

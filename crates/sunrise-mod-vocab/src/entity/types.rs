@@ -87,9 +87,10 @@ impl TryFrom<u32> for DamageTypeKey {
 pub struct EntityTypeKey(pub(crate) u32);
 
 impl EntityTypeKey {
-    /// `EntityType.getCategory()` of this registered type, on either side and with no entity
-    /// spawned: `minecraft:zombie` is `Monster`, a mod mob its declared category. See
-    /// `KeysHost::entity_type_category`; a live entity's is `EntityRef::classification`.
+    /// `EntityType.getCategory()` of this registered type, on either side, even if no entity
+    /// has spawned. Reads the type's declared category, including for non-mob types;
+    /// returns `None` if the type is unavailable. A live entity's category is available
+    /// through `EntityRef::classification`.
     pub fn category(self, host: &dyn crate::Host) -> Option<crate::MobCategory> {
         crate::backend_of(host)?.entity_type_category(self)
     }

@@ -19,6 +19,7 @@ use super::{
     nav::Navigation,
     path::{PATH_TYPES, Path},
     push::root_vehicle,
+    spawn_selection::Category,
     undead,
 };
 use crate::blocks::Fluid;
@@ -5361,16 +5362,15 @@ fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
     let feline_goes = feline_removed_when_far(m.species(), m.extra.tame || m.extra.trusting, m.age);
     let removable = !(never_removed_when_far(m.species())
         || super::aquatic::named_keeps_it(m)
-        || m.kind.category == "creature" && m.kind.flags.animal && !m.extra.jockey && !feline_goes
+        || m.category() == Category::Creature
+            && m.kind.flags.animal
+            && !m.extra.jockey
+            && !feline_goes
         || super::raider::keeps_alive(m, d)
         || super::zombie_villager::keeps_alive(m)
         || super::riders::keeps_alive(m));
     // MobCategory.getDespawnDistance / getNoDespawnDistance
-    let despawn = if m.kind.category == "water_ambient" {
-        64.0
-    } else {
-        128.0
-    };
+    let despawn = f64::from(m.category().despawn_distance());
     if !persistent && d > despawn * despawn && removable {
         return false;
     }
@@ -9185,10 +9185,10 @@ mod iron_golem_push_tests {
     use crate::mobs::world::with_test_world;
     use std::sync::Arc;
 
-    fn mob(id: u32, species: Species, category: &str) -> Mob {
+    fn mob(id: u32, species: Species, category: Category) -> Mob {
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.species = species;
-        kind.category = category.into();
+        kind.category = category;
         Mob::new(id, Arc::new(kind), Vec3::ZERO, 0.0)
     }
 
@@ -9206,7 +9206,7 @@ mod iron_golem_push_tests {
             let seen = victim.seen(None, &crate::items::Items::empty());
             let mut hits = 0;
             let ran = with_test_world(&[seen], |w, _| {
-                let mut golem = mob(1, Species::IronGolem, "monster");
+                let mut golem = mob(1, Species::IronGolem, Category::Monster);
                 for _ in 0..400 {
                     let mut events = Vec::new();
                     push_entities(&mut golem, w, level, &mut events);
@@ -9218,7 +9218,7 @@ mod iron_golem_push_tests {
             });
             ran.then_some(hits)
         };
-        let Some(zombie) = hits(mob(2, Species::Zombie, "monster")) else {
+        let Some(zombie) = hits(mob(2, Species::Zombie, Category::Monster)) else {
             return;
         };
         assert!(
@@ -9226,12 +9226,12 @@ mod iron_golem_push_tests {
             "a zombie that bumps the golem is taken as its target"
         );
         assert_eq!(
-            hits(mob(3, Species::Creeper, "monster")),
+            hits(mob(3, Species::Creeper, Category::Monster)),
             Some(0),
             "IronGolem.doPush never targets a creeper"
         );
         assert_eq!(
-            hits(mob(4, Species::Cow, "creature")),
+            hits(mob(4, Species::Cow, Category::Creature)),
             Some(0),
             "a pushed animal is not an Enemy"
         );

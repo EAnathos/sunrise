@@ -613,7 +613,7 @@ pub(in crate::game) mod tests {
             width: 0.6,
             height: 1.95,
             eye_height: 1.5,
-            category: "monster".into(),
+            category: sunrise_client::mobs::spawn_selection::Category::Monster,
             max_health: 20.0,
             speed: 0.25,
             flying_speed: 0.0,
@@ -1239,7 +1239,9 @@ pub(in crate::game) mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("entity-types.json"),
-            r#"{"minecraft:happy_ghast": {}, "minecraft:nautilus": {}, "minecraft:parrot": {}}"#,
+            r#"{"minecraft:happy_ghast":{"category":"creature"},
+                "minecraft:nautilus":{"category":"water_creature"},
+                "minecraft:parrot":{"category":"creature"}}"#,
         )
         .unwrap();
         fs::write(
@@ -1301,7 +1303,11 @@ pub(in crate::game) mod tests {
         let root =
             std::env::temp_dir().join(format!("sunrise-bat-animation-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("entity-types.json"), r#"{"minecraft:bat": {}}"#).unwrap();
+        fs::write(
+            root.join("entity-types.json"),
+            r#"{"minecraft:bat":{"category":"ambient"}}"#,
+        )
+        .unwrap();
         fs::write(
             root.join("entity-models.json"),
             r#"{"minecraft:bat#main": {"children": {"right_wing": {}, "head": {}}}}"#,
@@ -1749,7 +1755,8 @@ pub(in crate::game) mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("entity-types.json"),
-            r#"{"minecraft:pig": {}, "minecraft:strider": {}}"#,
+            r#"{"minecraft:pig":{"category":"creature"},
+                "minecraft:strider":{"category":"creature"}}"#,
         )
         .unwrap();
         fs::write(

@@ -548,7 +548,6 @@ pub fn main() -> sunrise_client::Result<()> {
     } else {
         None
     };
-    let types = MobTypes::load(root)?;
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))?;
@@ -563,6 +562,7 @@ pub fn main() -> sunrise_client::Result<()> {
         root,
         ids.iter().map(String::as_str).filter(|id| !id.is_empty()),
     )?;
+    let types = MobTypes::load_registered(root, true, None, None, None, &entity_types)?;
     let shared = Shared {
         facts: &facts,
         data: &data,
@@ -844,7 +844,7 @@ pub fn main() -> sunrise_client::Result<()> {
                     let kind = types.types.get(t)?;
                     Some(Counted {
                         entity: t,
-                        category: Category::from_name(&kind.category),
+                        category: kind.category,
                         block: [
                             p[0].floor() as i32,
                             p[1].floor() as i32,
@@ -890,7 +890,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 })
             };
             if mode == "pos" {
-                let category = Category::from_name(&get("cat", "monster"));
+                let category = Category::from_name(&get("cat", "monster"))?;
                 let v: Vec<i32> = get("start", "0,0,0")
                     .split(',')
                     .map(|n| n.parse().unwrap_or(0))

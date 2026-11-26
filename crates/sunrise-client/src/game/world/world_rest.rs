@@ -96,19 +96,14 @@ pub(super) fn load_world_rest(
     let load_mobs = || -> Result<_> {
         let _step = startup::step("rest.mobs");
         let catalog = &resources.motion().attributes;
-        let mut types = if draws {
-            match entity_models {
-                Some(document) => MobTypes::load_with_document_and_defaults(
-                    root,
-                    document,
-                    item_defaults.entries(),
-                    catalog,
-                )?,
-                None => MobTypes::load_with_defaults(root, item_defaults.entries(), catalog)?,
-            }
-        } else {
-            MobTypes::load_for_server(root, catalog)?
-        };
+        let mut types = MobTypes::load_registered(
+            root,
+            draws,
+            entity_models,
+            draws.then_some(item_defaults.entries()),
+            Some(catalog),
+            &spawner_types,
+        )?;
         // #845: the declared sets take their types' rows — the merged rows
         // the live attribute map's catalog took in core (the template's with
         // the declared set on top) — as their attribute map and spawn

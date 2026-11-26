@@ -130,7 +130,7 @@ fn load_player_type(models: &sunrise_client::mobs::EntityModelDocument) -> Optio
             width: 0.6,
             height: 1.8,
             eye_height: 1.62,
-            category: "misc".into(),
+            category: sunrise_client::mobs::spawn_selection::Category::Misc,
             max_health: 20.0,
             speed: f64::from(0.1_f32), // Player.createAttributes' MOVEMENT_SPEED
             flying_speed: 0.02,

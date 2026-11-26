@@ -1601,7 +1601,7 @@ impl<'a> Game<'a> {
                 .iter()
                 .map(|m| Counted {
                     entity: &m.kind.id,
-                    category: Category::from_name(&m.kind.category),
+                    category: m.category(),
                     block: [
                         m.position.x.floor() as i32,
                         m.position.y.floor() as i32,

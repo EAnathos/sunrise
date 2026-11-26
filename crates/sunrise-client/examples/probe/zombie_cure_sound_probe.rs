@@ -20,7 +20,7 @@ fn kind(eye_height: f64) -> Arc<MobType> {
         width: 0.6,
         height: 1.95,
         eye_height,
-        category: "monster".into(),
+        category: sunrise_client::mobs::spawn_selection::Category::Monster,
         max_health: 20.0,
         speed: 0.23,
         flying_speed: 0.4,

@@ -513,7 +513,7 @@ mod tests {
             width: 0.4,
             height: 0.5,
             eye_height: 0.4,
-            category: "creature".into(),
+            category: crate::mobs::spawn_selection::Category::Creature,
             max_health: 3.0,
             speed: 0.3,
             flying_speed: 0.4,

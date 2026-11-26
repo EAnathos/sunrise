@@ -25,7 +25,7 @@ pub(in crate::game) fn mob(
         width,
         height,
         eye_height: height * 0.6,
-        category: "creature".into(),
+        category: sunrise_client::mobs::spawn_selection::Category::Creature,
         max_health: 10.0,
         speed: 0.2,
         flying_speed: 0.02,

@@ -192,6 +192,8 @@ use crate::{
 };
 pub use data::MobData;
 use serde_json::Value;
+use spawn_selection::Category;
+use spawner::SpawnerTypeFacts;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -240,7 +242,7 @@ pub struct MobType {
     pub width: f64,
     pub height: f64,
     pub eye_height: f64,
-    pub category: String,
+    pub category: Category,
     pub max_health: f32,
     pub speed: f64,
     pub flying_speed: f64,
@@ -352,18 +354,7 @@ impl MobTypes {
     /// The types with the attribute catalog of the same resources
     /// (`attributes.json`), for a caller without the game's own.
     pub fn load(root: &Path) -> crate::Result<Self> {
-        Self::load_with_models(root, true, None, None, &Self::root_catalog(root)?)
-    }
-
-    /// Load client mob data using defaults already decoded by the resource
-    /// bootstrap. This avoids decoding `items.json` a second time for Allay
-    /// inventory limits.
-    pub fn load_with_defaults(
-        root: &Path,
-        defaults: &sunrise_world::item_defaults::Defaults,
-        attributes: &Arc<sunrise_world::attributes::entity::Catalog>,
-    ) -> crate::Result<Self> {
-        Self::load_with_models(root, true, None, Some(defaults), attributes)
+        Self::load_with_models(root, true, None, None, &Self::root_catalog(root)?, None)
     }
 
     /// The dedicated server needs entity facts and AI, but never their render
@@ -373,7 +364,7 @@ impl MobTypes {
         root: &Path,
         attributes: &Arc<sunrise_world::attributes::entity::Catalog>,
     ) -> crate::Result<Self> {
-        Self::load_with_models(root, false, None, None, attributes)
+        Self::load_with_models(root, false, None, None, attributes, None)
     }
 
     /// The client startup already parsed `entity-models.json` for the handoff
@@ -383,19 +374,42 @@ impl MobTypes {
         root: &Path,
         document: &EntityModelDocument,
     ) -> crate::Result<Self> {
-        Self::load_with_models(root, true, Some(document), None, &Self::root_catalog(root)?)
+        Self::load_with_models(
+            root,
+            true,
+            Some(document),
+            None,
+            &Self::root_catalog(root)?,
+            None,
+        )
     }
 
-    /// The client startup already has the entity model document, the item
-    /// defaults and the attribute catalog. Reuse them instead of decoding
-    /// their files again.
-    pub fn load_with_document_and_defaults(
+    /// Load the simulated mob subset of the registered entity types. Reuse their
+    /// validated categories and any documents the caller already loaded.
+    pub fn load_registered(
         root: &Path,
-        document: &EntityModelDocument,
-        defaults: &sunrise_world::item_defaults::Defaults,
-        attributes: &Arc<sunrise_world::attributes::entity::Catalog>,
+        models_needed: bool,
+        document: Option<&EntityModelDocument>,
+        item_defaults: Option<&sunrise_world::item_defaults::Defaults>,
+        attributes: Option<&Arc<sunrise_world::attributes::entity::Catalog>>,
+        registered: &HashMap<String, SpawnerTypeFacts>,
     ) -> crate::Result<Self> {
-        Self::load_with_models(root, true, Some(document), Some(defaults), attributes)
+        let catalog;
+        let attributes = match attributes {
+            Some(attributes) => attributes,
+            None => {
+                catalog = Self::root_catalog(root)?;
+                &catalog
+            }
+        };
+        Self::load_with_models(
+            root,
+            models_needed,
+            document,
+            item_defaults,
+            attributes,
+            Some(registered),
+        )
     }
 
     fn root_catalog(root: &Path) -> crate::Result<Arc<sunrise_world::attributes::entity::Catalog>> {
@@ -412,6 +426,7 @@ impl MobTypes {
         document: Option<&EntityModelDocument>,
         item_defaults: Option<&sunrise_world::item_defaults::Defaults>,
         attributes: &Arc<sunrise_world::attributes::entity::Catalog>,
+        registered: Option<&HashMap<String, SpawnerTypeFacts>>,
     ) -> crate::Result<Self> {
         let attribute_bounds = finalize::AttrBounds::of(attributes);
         let bytes = fs::read(root.join("entity-types.json"))?;
@@ -495,6 +510,18 @@ impl MobTypes {
             let Some(t) = types.get(&id).filter(|row| !row.is_null()) else {
                 continue;
             };
+            let category = if let Some(registered) = registered {
+                registered
+                    .get(&id)
+                    .ok_or_else(|| format!("entity-types.json: no registered type facts for {id}"))?
+                    .category()
+            } else {
+                let name = t["category"].as_str().ok_or_else(|| {
+                    format!("entity-types.json: missing or non-string category for {id}")
+                })?;
+                Category::from_name(name)
+                    .map_err(|error| format!("entity-types.json: {id}: {error}"))?
+            };
             let model_key = format!("minecraft:{}", def.model);
             let model = models.as_ref().and_then(|models| models.model(&model_key));
             if models_needed && model.is_none() {
@@ -522,7 +549,6 @@ impl MobTypes {
                     }
                 }
             }
-            let category = t["category"].as_str().unwrap_or("creature").to_owned();
             let mut flags = def.flags(t["fire_immune"].as_bool().unwrap_or(false));
             if let Some(allowed) = t["allowed_in_peaceful"].as_bool() {
                 flags.not_in_peaceful = !allowed;
@@ -3104,7 +3130,6 @@ impl Mob {
             sleeping: villager::sleeping(m)
                 || (species == Species::Fox && fox::flag(m, fox::SLEEPING)),
             cold_strider: strider::suffocating(m),
-            category: m.category(),
             potential_job: villager_brain::potential_job_site(m),
             meeting: villager.then_some(m.extra.meeting).flatten(),
             profession: villager.then(|| m.extra.profession.index()).flatten(),
@@ -3137,18 +3162,9 @@ impl Mob {
             huntable: m.species() == Species::Hoglin && !m.is_baby() && !m.extra.cannot_be_hunted,
         }
     }
-    /// `EntityType.getCategory`'s name.
-    pub fn category(&self) -> &'static str {
-        match self.kind.category.as_str() {
-            "monster" => "monster",
-            "creature" => "creature",
-            "ambient" => "ambient",
-            "axolotls" => "axolotls",
-            "underground_water_creature" => "underground_water_creature",
-            "water_creature" => "water_creature",
-            "water_ambient" => "water_ambient",
-            _ => "misc",
-        }
+    /// `EntityType.getCategory` for this mob's type.
+    pub fn category(&self) -> Category {
+        self.kind.category
     }
 }
 /// `Entity.push` on other mobs acts at once in vanilla: a mob ticking later
@@ -4374,7 +4390,7 @@ impl Mob {
         self.invulnerable_flag || self.invulnerable_time > 0
     }
     pub fn hostile(&self) -> bool {
-        self.kind.category == "monster"
+        self.category() == Category::Monster
     }
     /// `instanceof Enemy`. The zombie horse, camel husk and zombie nautilus are in
     /// the monster category but extend `Animal`/`AbstractNautilus`, which do
@@ -6345,7 +6361,7 @@ pub mod sensor_scan_tests {
             width: 0.9,
             height: 1.4,
             eye_height: 1.3,
-            category: "creature".into(),
+            category: Category::Creature,
             max_health: 10.0,
             speed: 0.2,
             flying_speed: 0.4,
@@ -8058,9 +8074,9 @@ fn content_mob_tag_slot_uses_the_entity_registry_index() {
     fs::write(
         root.join("entity-types.json"),
         json!({
-            "test:walker": {"template": "minecraft:zombie"},
+            "test:walker": {"template": "minecraft:zombie", "category": "monster"},
             "minecraft:item": {},
-            "minecraft:zombie": {},
+            "minecraft:zombie": {"category": "monster"},
         })
         .to_string(),
     )
@@ -8089,6 +8105,30 @@ fn content_mob_tag_slot_uses_the_entity_registry_index() {
             .entity_type_tags
             .has_bit(Some(slot), EntityTypeTags::POWDER_SNOW_WALKABLE)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_mob_loader_refuses_an_unknown_category() {
+    let dir = tempfile::tempdir().unwrap();
+    let attributes = sunrise_world::attributes::entity::Catalog::from_json(&serde_json::json!({
+        "data_version": sunrise_core::version::DATA_VERSION,
+        "attributes": [], "entities": {},
+    }))
+    .unwrap();
+    fs::write(
+        dir.path().join("entity-types.json"),
+        r#"{"example:walker":{"template":"minecraft:zombie","category":"not_a_category"}}"#,
+    )
+    .unwrap();
+
+    let Err(error) = MobTypes::load_for_server(dir.path(), &Arc::new(attributes)) else {
+        panic!("loaded a mob type with an unknown category");
+    };
+    let error = error.to_string();
+    assert!(error.contains("entity-types.json"), "{error}");
+    assert!(error.contains("example:walker"), "{error}");
+    assert!(error.contains("unknown category not_a_category"), "{error}");
 }
 
 #[cfg(test)]
