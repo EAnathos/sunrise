@@ -126,7 +126,8 @@ def main():
     args = parser.parse_args()
     if args.apply:
         move = (ROOT / OLD_PATH).is_dir()
-        assert move != (ROOT / NEW_PATH).is_dir(), "expected exactly one crate directory"
+        if move == (ROOT / NEW_PATH).is_dir():
+            raise SystemExit("expected exactly one crate directory")
         for path in sorted(text_paths() - OWN_FILES):
             original = (ROOT / path).read_bytes()
             updated = normalized(path, original)

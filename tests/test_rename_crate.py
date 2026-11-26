@@ -89,6 +89,31 @@ let registry = "https://github.com/horizon-rust/horizon-mods";
             self.assertEqual(verified.returncode, 0, verified.stderr)
             self.assertIn("Verified ", verified.stdout)
 
+    def test_apply_rejects_both_crate_directories_before_rewriting(self):
+        with TemporaryDirectory() as directory, patch.object(rename, "ROOT", Path(directory)):
+            # Empty crate directories make a missed guard fail at git mv, before Cargo runs.
+            for crate in (rename.OLD_PATH, rename.NEW_PATH):
+                (rename.ROOT / crate).mkdir(parents=True)
+            manifest = rename.ROOT / "Cargo.toml"
+            original = b'[package]\nname = "sunrise-mods"\n'
+            manifest.write_bytes(original)
+            rename.run("git", "init", "-q")
+            rename.run("git", "add", "--", "Cargo.toml")
+            index = rename.ROOT / ".git/index"
+            staged = index.read_bytes()
+
+            script = rename.ROOT / "tools/rename_crate.py"
+            script.parent.mkdir()
+            shutil.copyfile(rename.__file__, script)
+            report = rename.ROOT / "report.txt"
+            command = [sys.executable, "-O", str(script), "--apply", "--report", str(report)]
+            refused = subprocess.run(command, cwd=rename.ROOT, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0, refused.stdout)
+            self.assertEqual(refused.stderr.strip(), "expected exactly one crate directory")
+            self.assertEqual(manifest.read_bytes(), original)
+            self.assertEqual(index.read_bytes(), staged)
+            self.assertFalse(report.exists())
+
     def test_book_filters_and_translations_obey_the_boundary(self):
         source = '{{#include ../../crates/sunrise-mods/src/lib.rs}}\n(crates/sunrise-mods)\ncrates/sunrise-mods/**\n'
         expected = '{{#include ../../crates/sunrise-mod-package/src/lib.rs}}\n(crates/sunrise-mod-package)\ncrates/sunrise-mod-package/**\n'
