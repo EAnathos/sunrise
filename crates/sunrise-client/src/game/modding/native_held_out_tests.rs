@@ -29,7 +29,7 @@ impl Observer {
         let results = state
             .handles
             .iter()
-            .map(|e| e.set_velocity(host, [2.0, 0.0, 0.0]))
+            .map(|e| e.set_velocity(host, [2.0, 0.0, 0.0]).is_ok())
             .collect();
         state.reads.push(reads);
         state.results.push(results);
@@ -75,7 +75,7 @@ fn boat_tick_refuses_a_write_from_a_leash_drop_hook() {
         game.tick_boats();
         assert_eq!(state.lock().unwrap().reads.as_slice(), &[vec![None]]);
         assert_eq!(state.lock().unwrap().results.as_slice(), &[vec![false]]);
-        assert!(handle.set_velocity(game, [2.0, 0.0, 0.0]));
+        assert_eq!(handle.set_velocity(game, [2.0, 0.0, 0.0]), Ok(()));
         assert_eq!(handle.velocity(game), Some([2.0, 0.0, 0.0]));
     });
 }
@@ -95,7 +95,7 @@ fn statue_conversion_refuses_a_write_from_an_item_spawn_hook() {
         game.mobs.push(golem);
         let handle = game.entity(101).unwrap();
         state.lock().unwrap().handles.push(handle);
-        assert!(handle.set_velocity(game, [2.0, 0.0, 0.0]));
+        assert_eq!(handle.set_velocity(game, [2.0, 0.0, 0.0]), Ok(()));
         assert_eq!(handle.velocity(game), Some([2.0, 0.0, 0.0]));
         game.golem_become_statue(101);
         assert_eq!(state.lock().unwrap().reads.as_slice(), &[vec![None]]);
@@ -119,7 +119,7 @@ fn cart_tick_refuses_a_write_from_a_mount_hook() {
         game.tick_carts();
         assert_eq!(state.lock().unwrap().reads.as_slice(), &[vec![None]]);
         assert_eq!(state.lock().unwrap().results.as_slice(), &[vec![false]]);
-        assert!(handle.set_velocity(game, [2.0, 0.0, 0.0]));
+        assert_eq!(handle.set_velocity(game, [2.0, 0.0, 0.0]), Ok(()));
         assert_eq!(handle.velocity(game), Some([2.0, 0.0, 0.0]));
     });
 }
@@ -155,8 +155,8 @@ fn nested_held_out_entities_both_refuse() {
         state.lock().unwrap().handles.extend(handles);
         game.with_entity_held_out(104, |game| {
             game.tick_boats();
-            assert!(!handles[0].set_velocity(game, [2.0, 0.0, 0.0]));
-            assert!(handles[1].set_velocity(game, [2.0, 0.0, 0.0]));
+            assert!(handles[0].set_velocity(game, [2.0, 0.0, 0.0]).is_err());
+            assert_eq!(handles[1].set_velocity(game, [2.0, 0.0, 0.0]), Ok(()));
         });
         assert_eq!(state.lock().unwrap().reads.as_slice(), &[vec![None, None]]);
         assert_eq!(
@@ -164,7 +164,7 @@ fn nested_held_out_entities_both_refuse() {
             &[vec![false, false]]
         );
         for handle in handles {
-            assert!(handle.set_velocity(game, [2.0, 0.0, 0.0]));
+            assert_eq!(handle.set_velocity(game, [2.0, 0.0, 0.0]), Ok(()));
         }
     });
 }

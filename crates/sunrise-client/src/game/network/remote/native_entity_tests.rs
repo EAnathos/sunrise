@@ -172,7 +172,10 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     assert_eq!(game.entity_nbt(stand), None);
     assert!(game.entity_tags(stand).is_none());
     assert!(!game.entity_add_tag(stand, "seen"));
-    assert!(!game.entity_set_velocity(stand, [0.0, 1.0, 0.0]));
+    assert_eq!(
+        game.entity_set_velocity(stand, [0.0, 1.0, 0.0]),
+        Err(mod_api::MoveWriteError::NotSimulatedHere)
+    );
 
     // An entity the client keeps no list of its own for: its type and
     // where the server put it.

@@ -1,3 +1,6 @@
-# A client mod's writes to the player it moves itself (ClientHost::set_local_player_velocity and set_local_player_on_ground).
+# A client mod's movement-state writes (EntityRef::set_pos, set_velocity, push, set_on_ground, reset_fall_distance, move_self) on the bodies it simulates.
+sunrise-client game::native_local_player_writes::tests::a_client_writes_only_the_bodies_it_simulates lib daily resources
+sunrise-client game::native_local_player_writes::tests::a_push_adds_to_the_velocity_as_given_in_any_mode lib daily resources
 sunrise-client game::native_local_player_writes::tests::a_velocity_written_before_the_tick_is_what_the_tick_moves_by lib daily resources
-sunrise-client game::native_local_player_writes::tests::with_no_player_of_its_own_both_writes_answer_false lib daily resources
+sunrise-client game::native_local_player_writes::tests::set_pos_moves_without_collision_keeps_velocity_and_tells_the_section_listeners lib daily resources
+sunrise-client game::native_local_player_writes::tests::with_no_player_of_its_own_every_write_is_refused lib daily resources

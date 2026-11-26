@@ -780,7 +780,7 @@ mod tests {
                     assert!(game.entity_teleport_to(hidden, moved_pos, None));
                     // Teleport follows /tp and can replace velocity; set the expected live
                     // motion through the same handle before saving the moved entity.
-                    assert!(hidden.set_velocity(game, velocity));
+                    assert_eq!(hidden.set_velocity(game, velocity), Ok(()));
                     assert!(discarded.discard(game));
                     game.save_entities(false).unwrap();
                     game.save.flush().unwrap();

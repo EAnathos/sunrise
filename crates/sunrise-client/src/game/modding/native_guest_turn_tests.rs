@@ -607,8 +607,8 @@ fn another_guests_menu_and_push_work_during_a_turn() {
             assert!(game.entity_set_rotation(b.entity(), 90.0, 10.0));
             assert!(game.entity_set_head_yaw(b.entity(), 45.0));
             assert_eq!(game.entity_head_yaw(b.entity()), Some(45.0));
-            assert!(game.entity_push(b.entity(), [0.25, 0.5, -0.25]));
-            assert!(game.entity_push(a.entity(), [0.5, 0.0, 0.0]));
+            assert_eq!(game.entity_push(b.entity(), [0.25, 0.5, -0.25]), Ok(()));
+            assert_eq!(game.entity_push(a.entity(), [0.5, 0.0, 0.0]), Ok(()));
             game.as_guest(13, |game| {
                 assert_eq!(
                     game.player.as_ref().unwrap().velocity,
@@ -617,7 +617,7 @@ fn another_guests_menu_and_push_work_during_a_turn() {
                 assert!(game.player_container_menu(a).is_none());
                 assert_eq!(game.player_container_menu(b), Some(b_menu));
                 assert_eq!(b_menu.slot_count(game), Some(46));
-                assert!(!game.entity_push(a.entity(), [1.0, 0.0, 0.0]));
+                assert!(game.entity_push(a.entity(), [1.0, 0.0, 0.0]).is_err());
             })
             .unwrap();
             assert_eq!(
@@ -700,15 +700,21 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
         let b = game.player(13).unwrap().entity();
         let stale = mod_api::EntityRef::new(mod_api::WorldEpoch::new(a.epoch().get() + 1), a.id());
         game.as_guest(12, |game| {
-            assert!(!a.set_velocity(game, [0.0, f64::INFINITY, 0.0]));
-            assert!(!stale.set_velocity(game, [0.0; 3]));
+            assert_eq!(
+                a.set_velocity(game, [0.0, f64::INFINITY, 0.0]),
+                Err(mod_api::MoveWriteError::NotFinite)
+            );
+            assert_eq!(
+                stale.set_velocity(game, [0.0; 3]),
+                Err(mod_api::MoveWriteError::Stale)
+            );
             assert_eq!(
                 game.player.as_ref().unwrap().velocity,
                 Vec3::new(4.0, 8.0, 16.0)
             );
-            assert!(a.set_velocity(game, [1.0, 0.0, -1.0]));
-            assert!(a.push(game, [0.0, 1.0, 0.0]));
-            assert!(b.set_velocity(game, [-2.0, 0.0, 2.0]));
+            assert_eq!(a.set_velocity(game, [1.0, 0.0, -1.0]), Ok(()));
+            assert_eq!(a.push(game, [0.0, 1.0, 0.0]), Ok(()));
+            assert_eq!(b.set_velocity(game, [-2.0, 0.0, 2.0]), Ok(()));
             assert_eq!(
                 game.player.as_ref().unwrap().velocity,
                 Vec3::new(1.0, 1.0, -1.0)
@@ -718,7 +724,7 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
                     game.player.as_ref().unwrap().velocity,
                     Vec3::new(-2.0, 0.0, 2.0)
                 );
-                assert!(!a.set_velocity(game, [0.0; 3]));
+                assert!(a.set_velocity(game, [0.0; 3]).is_err());
             })
             .unwrap();
             assert_eq!(
