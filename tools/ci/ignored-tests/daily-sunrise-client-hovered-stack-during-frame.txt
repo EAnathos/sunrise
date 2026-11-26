@@ -1,0 +1,1 @@
+sunrise-client game::native_hooks::screen_hovered_stack::tests::screen_hovered_stack_is_read_during_a_frame lib daily child-process
