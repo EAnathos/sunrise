@@ -58,7 +58,7 @@ impl CloudSettings {
 #[derive(Clone, Debug)]
 pub(super) struct ThrownPotion {
     /// Its entity id once a server's clients track it (0 until then).
-    id: u32,
+    pub(in crate::game) id: u32,
     stack: ItemStack,
     /// The position before the last tick, for drawing between ticks.
     previous: Vec3,
@@ -1211,7 +1211,11 @@ impl Game<'_> {
                                 );
                                 self.finish_mob_damage_at(index);
                             } else {
-                                m.heal(&self.loop_context, (4 << amp.min(30)) as f32);
+                                m.heal(
+                                    &self.loop_context,
+                                    &|| crate::game::entity::hit_reads_of!(self),
+                                    (4 << amp.min(30)) as f32,
+                                );
                             }
                         }
                         _ => {
@@ -1231,9 +1235,17 @@ impl Game<'_> {
             EffectAction::Heal(mut amount) => {
                 if let Some(player) = self.player.as_ref() {
                     let mut cancel = false;
+                    let reads = || crate::game::entity::hit_reads_of!(self);
+                    let healed = sunrise_client::health::LivingLend::player(
+                        player.entity_id,
+                        &player.attributes,
+                        &player.health.data,
+                        player.health.ids,
+                        &reads,
+                    );
                     sunrise_client::hunger::native_living_heal(
                         &self.loop_context,
-                        player.entity_id as u32,
+                        healed,
                         &mut amount,
                         &mut cancel,
                     );
@@ -2329,7 +2341,11 @@ impl Game<'_> {
                             };
                             if (*id == "instant_damage") != inverted {
                                 // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(cloud, owner).
-                                let source = Damage::indirect_magic(owner, at);
+                                let source = Damage::indirect_magic(
+                                    "minecraft:area_effect_cloud",
+                                    owner,
+                                    at,
+                                );
                                 let attack = self.potion_attack(
                                     owner,
                                     guest,
@@ -2356,7 +2372,11 @@ impl Game<'_> {
                                 );
                                 self.finish_mob_damage_at(index);
                             } else {
-                                m.heal(&self.loop_context, amount(4));
+                                m.heal(
+                                    &self.loop_context,
+                                    &|| crate::game::entity::hit_reads_of!(self),
+                                    amount(4),
+                                );
                             }
                         }
                         _ => {
@@ -2747,7 +2767,11 @@ impl Game<'_> {
                 } else if harm {
                     // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(potion, owner).
                     let harm = (intensity * f64::from(6 << amp) + 0.5) as i32 as f32;
-                    let source = Damage::indirect_magic(owner.who(), [at.x, at.y, at.z]);
+                    let source = Damage::indirect_magic(
+                        "minecraft:splash_potion",
+                        owner.who(),
+                        [at.x, at.y, at.z],
+                    );
                     let mob = m.id;
                     let mut attack = self.potion_attack(
                         owner.who(),
@@ -2774,6 +2798,7 @@ impl Game<'_> {
                 } else {
                     m.heal(
                         &self.loop_context,
+                        &|| crate::game::entity::hit_reads_of!(self),
                         (intensity * f64::from(4 << amp) + 0.5) as i32 as f32,
                     );
                 }

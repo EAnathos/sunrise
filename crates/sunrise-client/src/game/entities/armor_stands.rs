@@ -230,7 +230,14 @@ impl ArmorStandAssets {
                 let Ok(v) = v else { continue };
                 let id = format!("{namespace}:{name}");
                 let mut kinds = HashMap::new();
-                for kind in ["humanoid", "humanoid_leggings", "humanoid_baby", "wings"] {
+                for kind in [
+                    "humanoid",
+                    "humanoid_leggings",
+                    "humanoid_baby",
+                    "wings",
+                    "horse_body",
+                    "nautilus_body",
+                ] {
                     // Every layer of the kind: leather's overlay is layer 1.
                     let layers: Vec<super::equipment_piece::EquipmentAssetLayer> = v["layers"]
                         [kind]
@@ -1065,7 +1072,14 @@ impl Game<'_> {
         // `isPassengerOfSameVehicle` leaves those riders out.
         let mut obstacles: Option<sunrise_client::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
+        let mut round = self.native_tick_round();
+        // The stand whose turn just ended: it hears its Post before the next one's Pre.
+        let mut told = None;
         for join in joins {
+            if let Some(id) = told.take() {
+                self.settle_armor_stand_turn(&mut drowned, &mut dead);
+                self.native_tick_post_one(&round, id, TYPE_ID);
+            }
             let Some(i) = self.armor_stands.locate(join) else {
                 continue;
             };
@@ -1077,6 +1091,19 @@ impl Game<'_> {
                 continue;
             }
             let id = self.armor_stands[i].id;
+            // ServerLevel.tick skips an entity that `isRemoved`, here one whose removal is queued.
+            let target = super::commands::Target::Stand(id);
+            if self.target_removed(&target) || !self.native_tick_pre_one(&mut round, id, TYPE_ID) {
+                continue;
+            }
+            // The Pre's listener may have removed stands, this one included.
+            if self.target_removed(&target) {
+                continue;
+            }
+            let Some(i) = self.armor_stands.locate(join) else {
+                continue;
+            };
+            told = Some(id);
             self.armor_stands[i].enchantment_tick =
                 self.armor_stands[i].enchantment_tick.wrapping_add(1);
             if !self.armor_stands[i].equipment.is_empty() {
@@ -1370,7 +1397,20 @@ impl Game<'_> {
                 a.impulse_grace -= 1;
             }
         }
-        for (id, bubbles) in drowned {
+        if let Some(id) = told {
+            self.settle_armor_stand_turn(&mut drowned, &mut dead);
+            self.native_tick_post_one(&round, id, TYPE_ID);
+        }
+        Ok(())
+    }
+    /// The end of a stand's own turn, before its Post: its drowning bubbles, then its death
+    /// (`LivingEntity.baseTick` and `tickDeath` run inside the stand's tick).
+    fn settle_armor_stand_turn(
+        &mut self,
+        drowned: &mut Vec<(u32, i32)>,
+        dead: &mut Vec<(u32, Option<&'static str>)>,
+    ) {
+        for (id, bubbles) in drowned.drain(..) {
             let Some((at, v)) = self.armor_stands.iter().find(|a| a.id == id).map(|a| {
                 (
                     [a.position.x, a.position.y, a.position.z],
@@ -1384,7 +1424,7 @@ impl Game<'_> {
                 self.drown_particles(at, v, 8);
             }
         }
-        for (id, damage_type) in dead.into_iter().rev() {
+        for (id, damage_type) in dead.drain(..) {
             match damage_type {
                 Some(damage_type) => {
                     if let Some(i) = self.armor_stands.iter().position(|a| a.id == id) {
@@ -1404,7 +1444,6 @@ impl Game<'_> {
                 }
             }
         }
-        Ok(())
     }
     /// `Entity.move(mover, delta)` for a stand with physics (not a marker or
     /// `NoGravity`). Mob lids act on the shulker's turn; block-entity lids act
@@ -1960,6 +1999,7 @@ impl Game<'_> {
             baby: a.small,
             partial,
             observer: None,
+            data: None,
         };
         let mut humanoid = anim::Hum::new(ArmPose::Empty, ArmPose::Empty);
         humanoid.passenger = a.vehicle.is_some();
@@ -1981,6 +2021,7 @@ impl Game<'_> {
                 use_hand: None,
                 ticks_using_item: 0,
                 use_animation: mod_api::UseAnimation::None,
+                is_swinging: false,
                 main_arm_pose: mod_api::ArmPose::Empty,
                 off_arm_pose: mod_api::ArmPose::Empty,
             };
@@ -2460,7 +2501,7 @@ impl Game<'_> {
         }
         // `CustomHeadLayer`: a worn skull draws the skull model.
         if let Some(stack) = &a.equipment[5]
-            && let Some(kind) = skull_kind(&stack.item)
+            && let Some(kind) = skull_kind(&self.pack.item_renderer.models, &stack.item)
             && let Some(head) = part_matrix(model, base, poses, "head", 0.0)
         {
             let pose = head * glam::Mat4::from_scale(glam::Vec3::splat(1.1875));
@@ -2530,8 +2571,25 @@ fn stand_box(a: &ArmorStand) -> (f32, f32) {
         (false, false) => (0.5, 1.975),
     }
 }
-/// `AbstractSkullBlock.getType` of a skull item.
-pub(super) fn skull_kind(item: &str) -> Option<&'static str> {
+/// `AbstractSkullBlock.getType` of a worn item: vanilla's skulls by item, then a native mod's
+/// skull, named by the `minecraft:head` kind of its item model (`create_skull_models`), as the
+/// game knows no mod block as a skull.
+pub(super) fn skull_kind<'a>(
+    models: &'a sunrise_assets::item_model::ItemModels,
+    item: &str,
+) -> Option<&'a str> {
+    skull_kind_among(models, item, sunrise_assets::item_model::is_skull_kind)
+}
+/// [`skull_kind`] with the registered skull kinds named by `registered`.
+fn skull_kind_among<'a>(
+    models: &'a sunrise_assets::item_model::ItemModels,
+    item: &str,
+    registered: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    vanilla_skull_kind(item).or_else(|| models.head_kind(item).filter(|kind| registered(kind)))
+}
+/// `AbstractSkullBlock.getType` of vanilla's skull items.
+fn vanilla_skull_kind(item: &str) -> Option<&'static str> {
     Some(match item {
         "minecraft:skeleton_skull" => "skeleton",
         "minecraft:wither_skeleton_skull" => "wither_skeleton",
@@ -3386,5 +3444,81 @@ mod setup_anim_tests {
             });
         });
         assert_eq!(HEARD.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[cfg(test)]
+mod worn_skull_tests {
+    use super::skull_kind_among;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use sunrise_assets::item_model::{
+        ClientItem, ItemModelNode, ItemModels, SpecialKind, SpecialModel,
+    };
+
+    /// A worn skull's kind (#5969): vanilla's skulls by item, then a mod's skull by the
+    /// `minecraft:head` kind its item model names, once a mod registered that kind
+    /// (`create_skull_models`); a plain item, or a head model naming an unregistered kind, is
+    /// no skull. The registered kinds are this test's own, not the process-wide table.
+    #[test]
+    fn a_mods_skull_item_resolves_to_its_registered_kind() {
+        let registered = |kind: &str| kind == "worntest:goblin";
+        // Decoding checks a head's kind against the process-wide table, so decode a vanilla
+        // head and name the kind afterwards rather than register a mod kind for the process.
+        let head = |named: &str| {
+            let mut item = ClientItem::decode(&json!({"model": {
+                "type": "minecraft:special",
+                "base": "minecraft:item/template_skull",
+                "model": {"type": "minecraft:head", "kind": "zombie"}
+            }}))
+            .unwrap();
+            let ItemModelNode::Special {
+                model:
+                    SpecialModel {
+                        kind: SpecialKind::Head { kind, .. },
+                    },
+                ..
+            } = &mut item.model
+            else {
+                panic!("a head model");
+            };
+            *kind = named.to_owned();
+            item
+        };
+        let prototype =
+            |model: &str| BTreeMap::from([("minecraft:item_model".to_owned(), json!(model))]);
+        let models = ItemModels {
+            definitions: BTreeMap::from([
+                ("worntest:goblin_head".to_owned(), head("worntest:goblin")),
+                ("worntest:zombie_look".to_owned(), head("zombie")),
+            ]),
+            prototypes: std::sync::Arc::new(BTreeMap::from([
+                (
+                    "worntest:goblin_head".to_owned(),
+                    prototype("worntest:goblin_head"),
+                ),
+                (
+                    "worntest:zombie_look".to_owned(),
+                    prototype("worntest:zombie_look"),
+                ),
+            ])),
+        };
+        assert_eq!(
+            skull_kind_among(&models, "worntest:goblin_head", registered),
+            Some("worntest:goblin")
+        );
+        assert_eq!(
+            skull_kind_among(&models, "minecraft:zombie_head", registered),
+            Some("zombie")
+        );
+        assert_eq!(
+            skull_kind_among(&models, "minecraft:stick", registered),
+            None
+        );
+        assert_eq!(
+            skull_kind_among(&models, "worntest:zombie_look", registered),
+            None,
+            "a vanilla kind on a mod item is no registered mod skull"
+        );
     }
 }

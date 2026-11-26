@@ -53,6 +53,93 @@ pub trait RenderDataSource {
     fn variants(&self) -> Option<&super::variants::VariantTables> {
         None
     }
+    /// The observer of `living_model_posed`, present only while a mod listens, so a draw with
+    /// none builds nothing and asks nothing.
+    fn model_posed(&self) -> Option<&dyn ModelPosed> {
+        None
+    }
+    /// `PiglinAi.isLovedItem`: whether `item` is in `#minecraft:piglin_loved` of the tags the
+    /// game plays with (on a client, the server's). False for a source without item tags.
+    fn piglin_loves(&self, _item: &str) -> bool {
+        false
+    }
+    /// `ItemStack.has(DataComponents.TOOL)` by the game's item data
+    /// (`AbstractPiglin.isHoldingMeleeWeapon`). False for a source without item data.
+    fn has_tool(&self, _stack: &crate::items::ItemStack) -> bool {
+        false
+    }
+}
+
+impl std::fmt::Debug for dyn RenderDataSource + '_ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RenderDataSource")
+    }
+}
+
+/// What a draw tells the game at the RETURN of `EntityModel.setupAnim` for each model it poses.
+pub trait ModelPosed {
+    /// `layer` is the model's `ModelLayerLocation` (`minecraft:zombie#chestplate`); `camera` is
+    /// the draw's camera position (`None` for a draw placed without one, such as a screen's);
+    /// `model` lends the posed hierarchy.
+    fn posed(
+        &self,
+        mob: &Mob,
+        partial: f32,
+        camera: Option<glam::DVec3>,
+        layer: &str,
+        model: &mut dyn mod_api::FrameModelPoseEdit,
+    );
+}
+
+/// The `living_model_posed` hook, for the entity `entity` drawn with the model `layer` (its
+/// `ModelLayerLocation`, `namespace:path#layer`). It runs inside the draw, so it takes the
+/// loop context of the client and no `Host`.
+#[inline(never)]
+pub fn native_living_model_posed(
+    context: &sunrise_world::native_load_context::LoopContext,
+    entity: &mod_api::EntityRenderState,
+    layer: &str,
+    model: &mut dyn mod_api::FrameModelPoseEdit,
+) {
+    crate::native_client_hooks::living_model_posed(context, entity, layer, model);
+}
+
+/// The RETURN of `EntityModel.setupAnim` for the model `key` (a body, or an armour or equipment
+/// model that runs its own setup): the `living_model_posed` listeners edit `poses`, which the
+/// draw then uses. The model's `ModelLayerLocation` is its key under `minecraft:` unless a mod
+/// registered it under its own namespace; the default body is `<entity>#main`.
+fn model_posed(
+    m: &Mob,
+    partial: f32,
+    camera: Option<glam::DVec3>,
+    data: &dyn RenderDataSource,
+    key: &str,
+    layout: Option<&BakedFrameModel>,
+    poses: &mut Poses,
+) {
+    let (Some(observer), Some(layout)) = (data.model_posed(), layout) else {
+        return;
+    };
+    // Interned: a listener is asked for every posed model of every draw.
+    let location: Cow<'_, str> = if key == "main" {
+        interned(format_args!("{}#main", m.kind.id))
+    } else if !key.contains('#') {
+        interned(format_args!("minecraft:{key}#main"))
+    } else if key
+        .split_once('#')
+        .is_some_and(|(model, _)| model.contains(':'))
+    {
+        Cow::Borrowed(key)
+    } else {
+        interned(format_args!("minecraft:{key}"))
+    };
+    observer.posed(
+        m,
+        partial,
+        camera,
+        &location,
+        &mut frame_model::PosedEdit::new(layout, poses),
+    );
 }
 
 impl RenderDataSource for MobData {
@@ -783,7 +870,7 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
                 push(&mut v, model, texture, white, false);
             }
         }
-        // HorseMarkingLayer, the saddle and the horse armour.
+        // HorseMarkingLayer and the saddle; the body armour is an equipment layer.
         s if super::equine::is_equine(s) => {
             let name = super::equine::model_name(s);
             let body = if m.is_baby() {
@@ -802,25 +889,6 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
                     white,
                     false,
                 );
-            }
-            if let Some(armor) = m.extra.body_id()
-                && let Some(material) = armor
-                    .strip_prefix("minecraft:")
-                    .and_then(super::equine::horse_armor_asset)
-            {
-                let tex = interned(format_args!("entity/equipment/horse_body/{material}"));
-                let color = if material == "leather" {
-                    abgr(0xA06540)
-                } else {
-                    white
-                };
-                // UndeadHorseRenderer bakes its own armour layer.
-                let layer = if matches!(s, S::ZombieHorse | S::SkeletonHorse) {
-                    "undead_horse_armor#main"
-                } else {
-                    "horse_armor#main"
-                };
-                push(&mut v, layer, tex, color, false);
             }
         }
         // SimpleEquipmentLayer: pig and strider saddles.
@@ -859,11 +927,8 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
                 push(&mut v, "iron_golem#main", texture, white, false);
             }
         }
-        // NautilusRenderer: the armour and saddle SimpleEquipmentLayers.
+        // NautilusRenderer: the saddle SimpleEquipmentLayer; the armour is an equipment layer.
         S::Nautilus | S::ZombieNautilus if !m.is_baby() => {
-            if let Some(texture) = m.extra.body_id().and_then(super::nautilus::armor_texture) {
-                push(&mut v, "nautilus_armor#main", texture, white, false);
-            }
             if m.extra.saddled() {
                 push(
                     &mut v,
@@ -1753,7 +1818,18 @@ pub fn render_with_frame(
                     base_transform(m, alpha, shifted)
                 });
             render_visible(
-                m, alpha, bases, atlas, light, data, extra, paint, frame, out, None,
+                m,
+                alpha,
+                Some(camera),
+                bases,
+                atlas,
+                light,
+                data,
+                extra,
+                paint,
+                frame,
+                out,
+                None,
             );
         } else {
             frame.model = None;
@@ -1764,6 +1840,7 @@ pub fn render_with_frame(
     render_visible(
         m,
         alpha,
+        Some(camera),
         [base_transform(m, alpha, camera)],
         atlas,
         light,
@@ -1797,6 +1874,7 @@ pub fn render_skinned(
     render_visible(
         m,
         alpha,
+        Some(camera),
         [base_transform(m, alpha, camera)],
         atlas,
         light,
@@ -1825,7 +1903,7 @@ pub fn cape(
     let Some(model) = m.kind.layer("player#cape") else {
         return;
     };
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let mut poses = Poses::new(model);
     anim::setup(m, &s, &mut poses, &data.mob_data().animations);
     let a = f64::from(alpha);
@@ -1870,7 +1948,7 @@ pub fn ears(
     let Some(model) = m.kind.layer("player#ears") else {
         return;
     };
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let mut poses = Poses::new(model);
     anim::setup(m, &s, &mut poses, &data.mob_data().animations);
     // LivingEntityRenderer.getOverlayCoords(state, 0.0F).
@@ -1946,7 +2024,7 @@ pub fn stuck_in_body(
         return;
     }
     let base = base_transform(m, alpha, camera);
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let (model_key, _) = body(m);
     let model = m
         .kind
@@ -2068,6 +2146,7 @@ pub fn render_layers(
     render_visible(
         m,
         alpha,
+        Some(camera),
         [base],
         atlas,
         light,
@@ -2094,6 +2173,7 @@ pub fn render_posed(
     render_visible(
         m,
         alpha,
+        None,
         [base],
         atlas,
         light,
@@ -2191,7 +2271,7 @@ fn posed_body(
     alpha: f32,
     data: &dyn RenderDataSource,
 ) -> (std::sync::Arc<Part>, Poses, Vec<(String, String, [f32; 3])>) {
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let (model_key, _) = body(m);
     let cem = data
         .mob_data()
@@ -2276,6 +2356,15 @@ pub fn render_extra_layers(
     {
         animation.run(m, &s, &mut poses);
     }
+    model_posed(
+        m,
+        alpha,
+        Some(camera),
+        data,
+        body.keys()[0],
+        body.layout(data.mob_data()).map(|l| &**l),
+        &mut poses,
+    );
     poses.apply_frame_visibility(false);
     for (part, uv, color, layer_overlay, glows) in extra {
         let light = if *glows { FULL_BRIGHT } else { light };
@@ -2379,6 +2468,15 @@ pub fn render_equipment_layers(
     {
         animation.run(m, &s, &mut poses);
     }
+    model_posed(
+        m,
+        alpha,
+        Some(camera),
+        data,
+        body.keys()[0],
+        body.layout(data.mob_data()).map(|l| &**l),
+        &mut poses,
+    );
     let mut all_layers = layers(m, s.age);
     let first = all_layers.len();
     all_layers.extend(equipment);
@@ -2425,6 +2523,17 @@ pub fn render_equipment_layers(
                 if let Some(animation) = custom.and_then(|c| c.animation.as_ref()) {
                     animation.run(m, &s, &mut layer_poses);
                 }
+                model_posed(
+                    m,
+                    alpha,
+                    Some(camera),
+                    data,
+                    &layer.model,
+                    custom
+                        .map(|c| &*c.frame_model)
+                        .or_else(|| data.mob_data().frame_models.get(part).map(|l| &**l)),
+                    &mut layer_poses,
+                );
                 &mut layer_poses
             }
             _ => {
@@ -2468,6 +2577,7 @@ pub fn render_equipment_layers(
 fn render_visible(
     m: &Mob,
     alpha: f32,
+    camera: Option<glam::DVec3>,
     bases: impl IntoIterator<Item = glam::Mat4>,
     atlas: Atlas,
     light: u32,
@@ -2501,6 +2611,7 @@ fn render_visible(
         render_selected(
             m,
             alpha,
+            camera,
             base,
             atlas,
             light,
@@ -2532,6 +2643,7 @@ fn render_visible(
 fn render_selected(
     m: &Mob,
     alpha: f32,
+    camera: Option<glam::DVec3>,
     base: glam::Mat4,
     atlas: Atlas,
     light: u32,
@@ -2549,7 +2661,7 @@ fn render_selected(
     let equipment = data.equipment_layers(m);
     let extra = if layers_shown(m) { extra } else { &[] };
     let overlay = u32::from(red_overlay(m));
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let cem = &body.cem;
     let body_model = body.model();
     // OptiFine random textures and ETF blinking: the sprite a texture draws with instead, when
@@ -2605,6 +2717,15 @@ fn render_selected(
     {
         animation.run(m, &s, poses);
     }
+    model_posed(
+        m,
+        alpha,
+        camera,
+        data,
+        body.keys()[0],
+        body.layout(data.mob_data()).map(|l| &**l),
+        poses,
+    );
     let mut all_layers = layers(m, s.age);
     all_layers.extend(equipment);
     // WardenRenderer: the translucent emissive layers fade with the animations.
@@ -2801,6 +2922,17 @@ fn render_selected(
                 if let Some(animation) = custom.and_then(|c| c.animation.as_ref()) {
                     animation.run(m, &s, &mut layer_poses);
                 }
+                model_posed(
+                    m,
+                    alpha,
+                    camera,
+                    data,
+                    &layer.model,
+                    custom
+                        .map(|c| &*c.frame_model)
+                        .or_else(|| data.mob_data().frame_models.get(part).map(|l| &**l)),
+                    &mut layer_poses,
+                );
                 &mut layer_poses
             }
             _ => {
@@ -2900,6 +3032,15 @@ fn render_selected(
     {
         layer_poses.reset(part);
         anim::setup(m, &s, &mut layer_poses, &data.mob_data().animations);
+        model_posed(
+            m,
+            alpha,
+            camera,
+            data,
+            model,
+            data.mob_data().frame_models.get(part).map(|l| &**l),
+            &mut layer_poses,
+        );
         // `RenderTypes.energySwirl`'s texture offset, as the sprite-local UV.
         let (du, dv) = (x_offset % 1.0, s.age * 0.01 % 1.0);
         let start = out.len();
@@ -3195,7 +3336,7 @@ fn fox_item_transform(
     data: &dyn RenderDataSource,
 ) -> glam::Mat4 {
     use glam::{Mat4, Vec3};
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let (model, mut poses, anchors) = posed_body(m, alpha, data);
     let head = *poses.get("head");
     let fox = super::fox::pose(m, alpha);
@@ -3291,9 +3432,7 @@ pub fn held_item_transform(
     // pulled in as the dolphin pitches (up or down) toward 60 degrees.
     if anchor == HeldItemAnchor::Dolphin {
         return (!left).then(|| {
-            let pitch = anim::state(m, alpha)
-                .observed(m, data.humanoid_setup())
-                .x_rot;
+            let pitch = anim::state(m, alpha).drawn_from(m, data).x_rot;
             let percent = pitch.abs() / 60.0;
             let offset = if pitch < 0.0 {
                 glam::Vec3::new(0.0, 1.0 - percent * 0.5, -1.0 + percent * 0.5)
@@ -3307,7 +3446,7 @@ pub fn held_item_transform(
         return None;
     }
     let base = base_transform(m, alpha, camera);
-    let s = anim::state(m, alpha).observed(m, data.humanoid_setup());
+    let s = anim::state(m, alpha).drawn_from(m, data);
     let (model, poses, anchors) = posed_body(m, alpha, data);
     // WitchItemLayer.applyTranslation: a potion is held at the nose, any other
     // item as CrossedArmsItemLayer holds it; only the main hand's item is drawn.

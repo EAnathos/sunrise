@@ -3277,8 +3277,11 @@ impl Game<'_> {
                     let mut source =
                         super::explosion::ExplosionSource::default().with_silence(silent);
                     if let Some(id) = source_mob {
-                        source = source
-                            .with_damage_direct(id, sunrise_client::health::DirectEntity::Living);
+                        source = source.with_damage_direct(
+                            id,
+                            None,
+                            sunrise_client::health::DirectEntity::Living,
+                        );
                     }
                     if let Some(id) = source_mob
                         && matches!(species, Species::Creeper | Species::Wither)
@@ -3459,6 +3462,7 @@ impl Game<'_> {
                                 kind: DamageKind::SonicBoom,
                                 attacker: Some(Who::Mob(attacker)),
                                 from: Some(from),
+                                direct: None,
                                 attacker_species: Some(Species::Warden),
                             };
                             let hurt = self.mob_hits_mob(id, 10.0, source);
@@ -6899,6 +6903,7 @@ impl Game<'_> {
             kind: source_kind,
             attacker: arrow.owner,
             from: Some([arrow.previous.x, arrow.previous.y, arrow.previous.z]),
+            direct: Some(arrow.entity_type()),
             attacker_species,
         };
         let aim = self.attacker_aim(source.attacker);
@@ -7631,6 +7636,7 @@ impl Game<'_> {
             kind: source_kind,
             attacker: p.owner,
             from: Some([p.previous.x, p.previous.y, p.previous.z]),
+            direct: Some(p.entity_type()),
             attacker_species,
         };
         let aim = self.attacker_aim(source.attacker);
@@ -8055,7 +8061,7 @@ impl Game<'_> {
                 self.combat.explosion_in_water = p.touching_water;
                 self.set_blast_by_player(p.owner == Some(Who::Player));
                 let fire = self.large_fireball_fire(p.owner, p.guest);
-                self.combat.explosion_direct = Some(p.id);
+                self.combat.explosion_direct = Some((p.id, p.entity_type()));
                 let result = self.explode_mob(
                     atp,
                     *power as f32,
@@ -8778,7 +8784,11 @@ impl Game<'_> {
                     .map_or(2.0, |f| f.0 as f32 * 2.0);
                 // TamableAnimal.feed(.., 2.0F, 2.0F): heals twice the nutrition,
                 // then playEatingSound, which wolves leave empty.
-                m.heal(&self.loop_context, heal);
+                m.heal(
+                    &self.loop_context,
+                    &|| crate::game::entity::hit_reads_of!(self),
+                    heal,
+                );
                 consume = true;
             }
             // Wolf.mobInteract: the owner puts wolf armor on a tamed adult.
@@ -8934,7 +8944,11 @@ impl Game<'_> {
                     .and_then(|i| i.food.as_ref())
                     .map_or(1.0, |f| f.0 as f32);
                 // TamableAnimal.feed.
-                m.heal(&self.loop_context, heal);
+                m.heal(
+                    &self.loop_context,
+                    &|| crate::game::entity::hit_reads_of!(self),
+                    heal,
+                );
                 consume = true;
                 let variants = self
                     .world_tables
@@ -9002,7 +9016,11 @@ impl Game<'_> {
             Species::IronGolem
                 if item == "minecraft:iron_ingot" && m.health < m.attrs.max_health =>
             {
-                m.heal(&self.loop_context, 25.0);
+                m.heal(
+                    &self.loop_context,
+                    &|| crate::game::entity::hit_reads_of!(self),
+                    25.0,
+                );
                 consume = true;
                 eat = Some((
                     std::borrow::Cow::Borrowed("entity.iron_golem.repair"),

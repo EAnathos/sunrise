@@ -85,6 +85,21 @@ pub trait ClientSession {
         Err(ClientSessionReadError::Unavailable)
     }
     /// Side: client.
+    /// The locator bar's tracked waypoints: each waypoint's identifier, target, icon style and
+    /// icon colour, farthest first by squared distance from the camera entity when one
+    /// exists (ties in no promised order; no promised order without one). What this client
+    /// has been sent; None outside a logged-in client world. Sends nothing.
+    fn client_waypoints(&self) -> Option<ClientWaypoints> {
+        unimplemented!("ClientSession::client_waypoints")
+    }
+    /// Side: client.
+    /// The listed players' skins as the Tab overlay draws them: each player's skin texture path
+    /// and whether it uses the slim model. What this client has been sent; None outside a
+    /// logged-in client world. Sends nothing.
+    fn client_player_skins(&self) -> Option<ClientPlayerSkins> {
+        unimplemented!("ClientSession::client_player_skins")
+    }
+    /// Side: client.
     /// Existing local frame counters; None outside a logged-in client world.
     /// This read collects no history and sends nothing anywhere.
     fn client_frame_stats(&self) -> Option<ClientFrameStats> {
@@ -501,10 +516,10 @@ pub trait RenderAssets {
     /// readback. `sprite` is the reference `texture_sprites` and `block_sprites` answer; it names
     /// the blocks atlas, the only atlas a `SpriteRef` indexes (`TextureAtlas::Blocks`).
     ///
-    /// The size is the sprite's own frame as the engine stitched it. It never exceeds the atlas
-    /// array's edge: a sprite larger than the texture budget allows comes back at the array's
-    /// size, and a frame the atlas squared (a `.mcmeta` frame that is not square) comes back
-    /// squared. `AtlasSpriteError::NoSuchSprite` only for a reference whose array or layer is
+    /// The size is the sprite's own frame as the engine stitched it, larger than the texture
+    /// budget lets the atlas array hold it included: such a sprite comes back at its own size, not
+    /// shrunk to the array's edge. A frame the atlas squared (a `.mcmeta` frame that is not
+    /// square) comes back squared. `AtlasSpriteError::NoSuchSprite` only for a reference whose array or layer is
     /// out of range; `AtlasSpriteError::NotReady` before any resources are published. A
     /// `SpriteRef` carries no generation: one kept across a resource reload may name a different
     /// sprite and is read as that sprite, so resolve references again whenever

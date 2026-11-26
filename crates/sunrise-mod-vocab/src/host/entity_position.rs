@@ -55,6 +55,17 @@ pub trait EntityPositionBackend {
     /// authority. None for a stale handle or an entity whose body the client doesn't keep.
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool>;
     /// Side: server.
+    /// Whether the entity's last collided move was stopped on a horizontal axis
+    /// (`Entity.horizontalCollision`): a general entity row's, written by every `Entity.move`
+    /// of any cause and cleared with it when the row has `noPhysics`. None for a stale handle
+    /// and for the other kinds, whose flag Sunrise keeps inside their own tick.
+    fn entity_horizontal_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the entity's last collided move was stopped vertically
+    /// (`Entity.verticalCollision`): a general entity row's, as for
+    /// [`EntityRef::horizontal_collision`]. None for a stale handle and for the other kinds.
+    fn entity_vertical_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
     /// `Entity.getOnPos()`: the supporting block when available, otherwise the feet block with
     /// vanilla's `1.0E-5F` subtracted from Y. Simulated bodies with retained support use
     /// `Entity.mainSupportingBlockPos` from their last support check, not a new collision query.
@@ -218,4 +229,32 @@ pub trait EntityPositionBackendMut {
     /// in eighths of a turn, wrapped to 0..=7 as vanilla's `rotation % 8`; the comparators reading
     /// the frame take its new signal. False for another kind or a stale handle.
     fn entity_set_item_frame_rotation(&mut self, entity: EntityRef, rotation: u8) -> bool;
+}
+
+/// The handles' client writes of the `entity_position` area, implemented by the game and reached through [`ClientBackendMut`].
+// hidden: a handle's backend, reached through `ClientBackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait EntityPositionClientBackendMut {
+    /// Side: client.
+    /// Moves or interpolates an observed remote entity to `position` (and
+    /// optional `[yaw, pitch]` rotation in degrees), as vanilla's
+    /// `Entity.moveOrInterpolateTo` does: routes to the entity family's own
+    /// interpolation handler (its own step count), and falls back to setting
+    /// the position and rotation directly for families without a handler (as
+    /// vanilla's `InterpolationHandler.NO_OP` does).
+    ///
+    /// This updates client display state for bodies the server owns; the next
+    /// server update wins. Returns `false` and changes nothing for a body the
+    /// client simulates (the local player, a vehicle the local player is
+    /// driving, or a `SERVER_AND_CLIENT` body such as an item, primed TNT,
+    /// falling block, projectile, experience orb or dying dragon), for any
+    /// non-finite coordinate or angle, for a stale or untracked handle, or
+    /// outside a client world.
+    fn entity_interpolate_to(
+        &mut self,
+        entity: EntityRef,
+        position: [f64; 3],
+        rotation: Option<[f32; 2]>,
+    ) -> bool;
 }

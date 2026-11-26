@@ -400,6 +400,15 @@ impl TravelTail {
     }
 }
 
+/// What a travel branch started its own move with: the `living_travel_moved` inputs that
+/// the move itself overwrites (#5074).
+#[derive(Clone, Copy, Debug)]
+struct TravelStart {
+    mode: sunrise_world::travel::TravelMode,
+    position: Vec3,
+    on_ground: bool,
+}
+
 /// Travel stopped in `Entity.move` or after `handleFallFlyingCollisions`' hurt.
 #[derive(Debug)]
 pub struct TravelPause(TravelStop);
@@ -409,6 +418,7 @@ enum TravelStop {
     Move {
         movement: MovePause,
         tail: TravelTail,
+        start: TravelStart,
     },
     AfterHit,
 }
@@ -442,13 +452,19 @@ impl TravelPause {
         level: &mut DamageLevel<'_>,
         events: &mut Vec<MobEvent>,
     ) -> ControlFlow<Self> {
-        let TravelStop::Move { movement, tail } = self.0 else {
+        let TravelStop::Move {
+            movement,
+            tail,
+            start,
+        } = self.0
+        else {
             return ControlFlow::Continue(());
         };
         if let Some(fall) = mob.resume_fall(w, level, events, movement.fall) {
             return ControlFlow::Break(Self(TravelStop::Move {
                 movement: MovePause { fall, ..movement },
                 tail,
+                start,
             }));
         }
         if !mob.removed {
@@ -460,6 +476,7 @@ impl TravelPause {
                 movement.effect,
                 events,
             );
+            mob.fire_travel_moved(w, start);
             tail.finish(mob, w, level, events, true)?;
         }
         ControlFlow::Continue(())
@@ -927,13 +944,14 @@ impl Mob {
         gate: &mut MoveGate,
         pause: bool,
     ) -> Option<MovePause> {
-        crate::move_gate::arm(
+        crate::move_gate::arm_controlled(
             gate,
             w.loop_context,
             self.id,
             &self.kind.id,
             MoverType::SelfMovement,
             self.velocity,
+            super::equine::controlled(self),
         );
         if gate.skipped() {
             return None;
@@ -1959,23 +1977,33 @@ impl Mob {
                 speed
             }
         } else {
-            self.flying_speed(w.loop_context)
+            self.flying_speed(w.loop_context, w.side)
         }
     }
     /// `LivingEntity.getSpeed`, through the `living_speed` hook.
     fn speed(&self, w: &MobWorld) -> f32 {
         let mut speed = self.ai.speed;
-        crate::motion::native_living_speed(w.loop_context, self.id, &self.kind.id, &mut speed);
+        let side = w.side;
+        let reads = || side.hit_reads();
+        let living = crate::health::LivingLend::mob(self, &reads);
+        crate::motion::native_living_speed(w.loop_context, living, &mut speed);
         speed
     }
-    /// `LivingEntity.getFlyingSpeed`, through the `living_flying_speed` hook.
-    fn flying_speed(&self, context: &sunrise_world::native_load_context::LoopContext) -> f32 {
+    /// `LivingEntity.getFlyingSpeed`, through the `living_flying_speed` hook, whose view reads
+    /// `side`'s tables.
+    fn flying_speed(
+        &self,
+        context: &sunrise_world::native_load_context::LoopContext,
+        side: &dyn crate::motion::SideLevel,
+    ) -> f32 {
         let mut speed = if super::equine::controlled(self) {
             self.ai.speed * 0.1
         } else {
             0.02
         };
-        crate::motion::native_living_flying_speed(context, self.id, &self.kind.id, &mut speed);
+        let reads = || side.hit_reads();
+        let living = crate::health::LivingLend::mob(self, &reads);
+        crate::motion::native_living_flying_speed(context, living, &mut speed);
         speed
     }
     /// `LivingEntity.getEffectiveGravity`: the gravity, floored to 0.01 while a
@@ -2024,7 +2052,14 @@ impl Mob {
             self.yaw,
             self.effective_gravity(),
         ));
-        self.travel_move_with(w, level, events, pause, TravelTail::FallFlying { before })
+        self.travel_move_with(
+            w,
+            level,
+            events,
+            pause,
+            sunrise_world::travel::TravelMode::Glide,
+            TravelTail::FallFlying { before },
+        )
     }
     /// LivingEntity.travelFlying: no gravity, `0.91F` drag in the air,
     /// `0.8F` in water and 0.5 in lava. A happy ghast swims as fast as it
@@ -2077,7 +2112,14 @@ impl Mob {
             (air_speed, f64::from(0.91_f32))
         };
         self.move_relative(speed, input);
-        self.travel_move_with(w, level, events, pause, TravelTail::Flying { drag })
+        self.travel_move_with(
+            w,
+            level,
+            events,
+            pause,
+            sunrise_world::travel::TravelMode::Flying,
+            TravelTail::Flying { drag },
+        )
     }
 
     /// Continue immediately unless movement needs the owning game. Only a
@@ -2088,9 +2130,10 @@ impl Mob {
         level: &mut DamageLevel<'_>,
         events: &mut Vec<MobEvent>,
         pause: bool,
+        mode: sunrise_world::travel::TravelMode,
         tail: TravelFinish,
     ) -> ControlFlow<TravelPause> {
-        self.travel_move_with(w, level, events, pause, TravelTail::Fixed(tail))
+        self.travel_move_with(w, level, events, pause, mode, TravelTail::Fixed(tail))
     }
 
     fn travel_move_with(
@@ -2099,13 +2142,50 @@ impl Mob {
         level: &mut DamageLevel<'_>,
         events: &mut Vec<MobEvent>,
         pause: bool,
+        mode: sunrise_world::travel::TravelMode,
         tail: TravelTail,
     ) -> ControlFlow<TravelPause> {
+        let start = TravelStart {
+            mode,
+            position: self.position,
+            on_ground: self.ground.on_ground,
+        };
         if let Some(movement) = self.move_until_pause(w, level, events, &mut MoveGate::new(), pause)
         {
-            return ControlFlow::Break(TravelPause(TravelStop::Move { movement, tail }));
+            return ControlFlow::Break(TravelPause(TravelStop::Move {
+                movement,
+                tail,
+                start,
+            }));
         }
+        self.fire_travel_moved(w, start);
         tail.finish(self, w, level, events, pause)
+    }
+
+    /// `living_travel_moved` (movement phase 4, #5074): the branch's own move is done and its
+    /// drag and gravity are not. A listener's finite velocity is what they act on.
+    fn fire_travel_moved(&mut self, w: &MobWorld, start: TravelStart) {
+        if self.removed {
+            return;
+        }
+        let mut velocity = self.velocity;
+        crate::travel_gate::moved_controlled(
+            w.loop_context,
+            self.id,
+            &self.kind.id,
+            || start.mode,
+            crate::travel_gate::Moved {
+                moved: self.position.subtract(start.position),
+                on_ground_before: start.on_ground,
+                on_ground: self.ground.on_ground,
+                jumping: self.ai.jumping,
+            },
+            &mut velocity,
+            super::equine::controlled(self),
+        );
+        if velocity != self.velocity {
+            self.set_velocity(velocity);
+        }
     }
     /// `Entity.getBlockPosBelowThatAffectsMyMovement` for air travel and restitution.
     fn movement_support_position(&self, w: &MobWorld) -> BlockPos {
@@ -2194,6 +2274,7 @@ impl Mob {
             level,
             events,
             pause,
+            sunrise_world::travel::TravelMode::Air,
             TravelTail::Air {
                 friction,
                 stop_gliding,
@@ -2279,6 +2360,11 @@ impl Mob {
             level,
             events,
             pause,
+            if water {
+                sunrise_world::travel::TravelMode::Water
+            } else {
+                sunrise_world::travel::TravelMode::Lava
+            },
             TravelTail::Fluid {
                 falling,
                 old_y,
@@ -2474,7 +2560,10 @@ impl Mob {
     pub(crate) fn jump_power_with(&self, w: &MobWorld, multiplier: f32) -> f32 {
         let mut power = self.attrs.jump_strength as f32 * multiplier * self.block_jump_factor(w)
             + self.jump_boost_power();
-        crate::motion::native_living_jump_power(w.loop_context, self.id, &self.kind.id, &mut power);
+        let side = w.side;
+        let reads = || side.hit_reads();
+        let living = crate::health::LivingLend::mob(self, &reads);
+        crate::motion::native_living_jump_power(w.loop_context, living, &mut power);
         power
     }
     /// `LivingEntity.getJumpBoostPower`: amplifier + 1 times 0.1, or 0.0 without the effect.
@@ -4511,12 +4600,13 @@ mod tests {
         let mut m = Mob::new(1, kind, Vec3::ZERO, 0.0);
         // Flying speed needs only the hook context, not prepared vanilla resources.
         let context = crate::test_resources::server_loop_context();
+        let side = crate::motion::dry_side();
         m.ai.speed = 0.3;
-        assert_eq!(m.flying_speed(context), 0.02, "no rider");
+        assert_eq!(m.flying_speed(context, side), 0.02, "no rider");
         m.rider = Some(super::super::equine::Rider::default());
-        assert_eq!(m.flying_speed(context), 0.02, "unsaddled");
+        assert_eq!(m.flying_speed(context, side), 0.02, "unsaddled");
         m.extra.set_saddled(true);
-        assert_eq!(m.flying_speed(context), 0.3_f32 * 0.1);
+        assert_eq!(m.flying_speed(context, side), 0.3_f32 * 0.1);
     }
     /// `Drowned.isPushedByFluid` is `!isSwimming()`; water animals, turtles and nautiluses answer false, land mobs true.
     #[test]

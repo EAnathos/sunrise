@@ -47,13 +47,17 @@ pub fn register(m: &mut Mob) {
     m.set_malus(super::path::PathType::Water, -1.0);
 }
 /// Enderman.isBeingStaredBy: the player's look within a cone of 0.025 / distance
-/// of the eyes, with line of sight, and no head item in #minecraft:gaze_disguise_equipment. Last,
-/// a mod may keep the enderman calm (`EnderManAngerEvent`).
+/// of the eyes, with line of sight, and no head item in #minecraft:gaze_disguise_equipment (or
+/// what a mod's `gaze_disguise` answers for it). Last, a mod may keep the enderman calm
+/// (`EnderManAngerEvent`).
 pub fn stared_at(m: &Mob, w: &MobWorld) -> bool {
     let Some(p) = w.selected_player() else {
         return false;
     };
-    if !p.alive || super::ai::wears_gaze_disguise(p.head.as_deref(), w) {
+    if !p.alive {
+        return false;
+    }
+    if super::ai::gaze_disguised(m.id, p, w) {
         return false;
     }
     let look = p.look;
@@ -655,7 +659,7 @@ mod tests {
     fn explicit_indirect_magic_is_not_assumed_to_be_a_thrown_potion() {
         let mut m = enderman();
         m.random = sunrise_core::random::LegacyRandom::new(1);
-        let positioned = Damage::indirect_magic(None, [0.0; 3]);
+        let positioned = Damage::indirect_magic("minecraft:splash_potion", None, [0.0; 3]);
         after_hurt(&mut m, &positioned, false);
         assert_eq!(m.extra.counter2, 0, "the built-in potion path handles this");
         after_hurt(&mut m, &positioned, true);
