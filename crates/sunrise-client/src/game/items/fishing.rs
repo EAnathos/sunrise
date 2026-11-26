@@ -195,71 +195,6 @@ fn bounds(p: Vec3) -> Aabb {
         Vec3::new(p.x + h, p.y + SIZE, p.z + h),
     )
 }
-#[cfg(test)]
-fn segment_entry(start: Vec3, end: Vec3, bounds: Aabb) -> Option<f64> {
-    let min = bounds.min_position();
-    let max = bounds.max_position();
-    let start = [start.x, start.y, start.z];
-    let min = [min.x, min.y, min.z];
-    let max = [max.x, max.y, max.z];
-    if (0..3).all(|axis| start[axis] >= min[axis] && start[axis] < max[axis]) {
-        return None;
-    }
-    let delta = [end.x - start[0], end.y - start[1], end.z - start[2]];
-    let mut entry: f64 = 0.0;
-    let mut exit: f64 = 1.0;
-    for axis in 0..3 {
-        if delta[axis] == 0.0 {
-            if start[axis] < min[axis] || start[axis] > max[axis] {
-                return None;
-            }
-            continue;
-        }
-        let a = (min[axis] - start[axis]) / delta[axis];
-        let b = (max[axis] - start[axis]) / delta[axis];
-        entry = entry.max(a.min(b));
-        exit = exit.min(a.max(b));
-        if entry > exit {
-            return None;
-        }
-    }
-    (entry <= 1.0 && exit >= 0.0).then_some(entry)
-}
-/// `ProjectileUtil.computeMargin`: the fishing hook's target-box margin grows
-/// to 0.3 blocks over its first eight ticks.
-#[cfg(test)]
-fn entity_hit_margin(tick_count: i32) -> f64 {
-    f64::from((tick_count - 2).clamp(0, 6)) / 20.0
-}
-#[cfg(test)]
-fn first_entity_hit(
-    start: Vec3,
-    end: Vec3,
-    margin: f64,
-    targets: impl IntoIterator<Item = (u32, Aabb)>,
-) -> Option<(u32, Vec3)> {
-    let mut hit = None;
-    let mut hit_at = f64::INFINITY;
-    for (id, target_bounds) in targets {
-        if let Some(at) = segment_entry(
-            start,
-            end,
-            target_bounds.inflate(Vec3::new(margin, margin, margin)),
-        ) && at < hit_at
-        {
-            hit = Some((
-                id,
-                Vec3::new(
-                    start.x + (end.x - start.x) * at,
-                    start.y + (end.y - start.y) * at,
-                    start.z + (end.z - start.z) * at,
-                ),
-            ));
-            hit_at = at;
-        }
-    }
-    hit
-}
 fn pull_item(item: &mut sunrise_client::entities::ItemEntity, delta: Vec3) {
     item.velocity = item.velocity.add_vector(delta);
     // The change is made outside ItemEntity::tick, so its velocity comparison
@@ -2633,7 +2568,11 @@ fn cast_direction(yaw: f32, pitch: f32) -> (f32, f32, f32) {
 
 #[cfg(test)]
 pub(in crate::game) mod tests {
-    use super::{Hook, cast_direction, entity_hit_margin, first_entity_hit, pull_item, rebound};
+    use super::{Hook, cast_direction, pull_item, rebound};
+    use sunrise_client::{
+        mobs::Who,
+        projectiles::{NearestHit, TargetCandidate, TargetOrder, compute_margin},
+    };
 
     /// `FishingHookRenderer.getPlayerHandPos` in first person on HotSpot 25.0.4.1: the camera at
     /// yaw 30 looking straight up, fov 70 on 854 x 480, the right arm mid-swing (0.5). The
@@ -2951,51 +2890,124 @@ pub(in crate::game) mod tests {
 
         pull_item(&mut item, Vec3::new(0.5, 0.1, -0.2));
 
-        assert!((item.velocity.x - 0.7).abs() < 1.0e-12);
-        assert!((item.velocity.y - 0.1).abs() < 1.0e-12);
-        assert!((item.velocity.z + 0.3).abs() < 1.0e-12);
+        // `FishingHook.pullEntity` adds the scaled vector to the delta movement: `0.2 + 0.5`,
+        // `0.0 + 0.1` and `-0.1 + -0.2` in IEEE doubles.
+        assert_eq!(
+            bits(item.velocity),
+            [
+                0x3fe6_6666_6666_6666,
+                0x3fb9_9999_9999_999a,
+                0xbfd3_3333_3333_3334
+            ]
+        );
         assert!(item.needs_sync);
     }
 
-    #[test]
-    fn a_flying_hook_hits_a_small_target_between_ticks() {
-        let target = Aabb::new(Vec3::new(0.45, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
-
-        assert!(super::segment_entry(Vec3::ZERO, Vec3::new(0.8, 0.0, 0.0), target).is_some());
-        assert!(super::segment_entry(Vec3::ZERO, Vec3::new(0.4, 0.0, 0.0), target).is_none());
+    /// `ProjectileUtil.getEntityHitResult` over `targets` visited in the order given, through the
+    /// production accumulator `FishingHook.tick` feeds: the nearest clip of each box widened by
+    /// `margin`, broad-phase tested against a search area that holds every scenario here.
+    fn nearest(
+        start: Vec3,
+        end: Vec3,
+        margin: f64,
+        targets: &[(u32, Aabb, Vec3)],
+    ) -> Option<(Who, Vec3)> {
+        let search = Aabb::new(Vec3::new(-8.0, -8.0, -8.0), Vec3::new(40.0, 8.0, 8.0));
+        let mut best = NearestHit::new();
+        for &(id, bounds, position) in targets {
+            best.consider(
+                TargetCandidate {
+                    who: Who::Mob(id),
+                    bounds,
+                    position,
+                    order: TargetOrder::entity(position, u64::from(id)),
+                },
+                search,
+                start,
+                end,
+                margin,
+            );
+        }
+        best.finish()
+    }
+    fn target(id: u32, bounds: Aabb) -> (u32, Aabb, Vec3) {
+        (id, bounds, bounds.bottom_center())
+    }
+    fn bits(v: Vec3) -> [u64; 3] {
+        [v.x, v.y, v.z].map(f64::to_bits)
     }
 
+    /// `AABB.clip` meets the box's near plane at `0.45 / 0.8` of the way (exactly 0.5625), and a
+    /// segment that stops short of it misses. Expected bits are IEEE double arithmetic of that
+    /// formula, `0.0 + 0.8 * 0.5625` and its square.
     #[test]
-    fn a_flying_hook_uses_vanillas_growing_entity_hit_margin() {
-        let start = Vec3::ZERO;
-        let end = Vec3::new(1.0, 0.0, 0.0);
-        let target = Aabb::new(Vec3::new(0.5, 0.31, -0.1), Vec3::new(0.7, 0.5, 0.1));
-
-        assert_eq!(entity_hit_margin(2), 0.0);
-        assert_eq!(entity_hit_margin(8), 0.3);
+    fn a_flying_hook_hits_a_small_target_between_ticks() {
+        let target_box = Aabb::new(Vec3::new(0.45, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
+        let hit = nearest(
+            Vec3::ZERO,
+            Vec3::new(0.8, 0.0, 0.0),
+            0.0,
+            &[target(1, target_box)],
+        )
+        .unwrap();
+        assert_eq!(hit.0, Who::Mob(1));
+        assert_eq!(bits(hit.1), [0x3fdc_cccc_cccc_cccd, 0, 0]);
         assert_eq!(
-            first_entity_hit(start, end, entity_hit_margin(8), [(1, target)]).map(|(id, _)| id),
+            Vec3::ZERO.distance_squared(hit.1).to_bits(),
+            0x3fc9_eb85_1eb8_51ec
+        );
+        assert_eq!(
+            nearest(
+                Vec3::ZERO,
+                Vec3::new(0.4, 0.0, 0.0),
+                0.0,
+                &[target(1, target_box)]
+            ),
             None
         );
-        let within_margin = Aabb::new(Vec3::new(0.5, 0.29, -0.1), Vec3::new(0.7, 0.5, 0.1));
-        assert_eq!(
-            first_entity_hit(start, end, entity_hit_margin(8), [(1, within_margin)])
-                .map(|(id, _)| id),
-            Some(1)
-        );
+    }
+
+    /// `ProjectileUtil.computeMargin` is `max(0.0F, min(0.3F, (tickCount - 2) / 20.0F))` in float,
+    /// so the cap and every step are `f64::from` a float, never the decimal `0.3`.
+    #[test]
+    fn a_flying_hook_uses_vanillas_growing_entity_hit_margin() {
+        for (tick, margin) in [(0, 0.0_f32), (2, 0.0), (5, 0.15), (8, 0.3), (40, 0.3)] {
+            assert_eq!(
+                compute_margin(tick).to_bits(),
+                f64::from(margin).to_bits(),
+                "tick {tick}"
+            );
+        }
+        let start = Vec3::ZERO;
+        let end = Vec3::new(1.0, 0.0, 0.0);
+        let margin = compute_margin(8);
+        // The box's bottom is 0.31 above the path: 0.30000001192092896 of margin falls short.
+        let beyond = Aabb::new(Vec3::new(0.5, 0.31, -0.1), Vec3::new(0.7, 0.5, 0.1));
+        assert_eq!(nearest(start, end, margin, &[target(1, beyond)]), None);
+        // At 0.29 it reaches the path, entering through the widened near face at 0.5 - margin.
+        let within = Aabb::new(Vec3::new(0.5, 0.29, -0.1), Vec3::new(0.7, 0.5, 0.1));
+        let hit = nearest(start, end, margin, &[target(1, within)]).unwrap();
+        assert_eq!(hit.0, Who::Mob(1));
+        assert_eq!(bits(hit.1), [0x3fc9_9999_8000_0000, 0, 0]);
     }
 
     #[test]
     fn a_flying_hook_does_not_hit_a_target_it_starts_inside() {
-        let target = Aabb::new(Vec3::new(-0.1, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
+        let inside = Aabb::new(Vec3::new(-0.1, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
 
         assert_eq!(
-            first_entity_hit(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, [(1, target)])
-                .map(|(id, _)| id),
+            nearest(
+                Vec3::ZERO,
+                Vec3::new(1.0, 0.0, 0.0),
+                0.0,
+                &[target(1, inside)]
+            ),
             None
         );
     }
 
+    /// The nearer box wins whichever is visited first; the far one alone is hit at 0.8 and the
+    /// near one at 0.45 along the unit segment.
     #[test]
     fn a_flying_hook_uses_the_first_target_along_its_path() {
         let start = Vec3::ZERO;
@@ -3003,10 +3015,33 @@ pub(in crate::game) mod tests {
         let near = Aabb::new(Vec3::new(0.45, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
         let far = Aabb::new(Vec3::new(0.8, -0.1, -0.1), Vec3::new(0.95, 0.15, 0.1));
 
-        assert_eq!(
-            first_entity_hit(start, end, 0.0, [(2, far), (1, near)]).map(|(id, _)| id),
-            Some(1)
-        );
+        let alone = nearest(start, end, 0.0, &[target(2, far)]).unwrap();
+        assert_eq!(alone.0, Who::Mob(2));
+        assert_eq!(bits(alone.1), [0x3fe9_9999_9999_999a, 0, 0]);
+        for order in [
+            [target(2, far), target(1, near)],
+            [target(1, near), target(2, far)],
+        ] {
+            let hit = nearest(start, end, 0.0, &order).unwrap();
+            assert_eq!(hit.0, Who::Mob(1));
+            assert_eq!(bits(hit.1), [0x3fdc_cccc_cccc_cccd, 0, 0]);
+        }
+    }
+
+    /// Equal distances go to the target met first in section order (`TargetOrder`), not to the one
+    /// visited first: both boxes clip at 0.45, one in section 1 of x and one in section 0.
+    #[test]
+    fn a_flying_hook_breaks_an_equal_distance_by_section_order() {
+        let start = Vec3::ZERO;
+        let end = Vec3::new(1.0, 0.0, 0.0);
+        let shared = Aabb::new(Vec3::new(0.45, -0.1, -0.1), Vec3::new(0.7, 0.15, 0.1));
+        let later = (1, shared, Vec3::new(16.5, 0.0, 0.5));
+        let earlier = (2, shared, Vec3::new(0.5, 0.0, 0.5));
+        for order in [[later, earlier], [earlier, later]] {
+            let hit = nearest(start, end, 0.0, &order).unwrap();
+            assert_eq!(hit.0, Who::Mob(2));
+            assert_eq!(bits(hit.1), [0x3fdc_cccc_cccc_cccd, 0, 0]);
+        }
     }
 
     #[test]
@@ -3040,10 +3075,12 @@ pub(in crate::game) mod tests {
         use super::super::minecarts::{CartKind, Minecart};
         let cart = Minecart::new(7, CartKind::Rideable, Vec3::new(0.6, 0.0, 0.0));
         let ridden = Minecart::new(3, CartKind::Chest, Vec3::new(0.2, 0.0, 0.0));
-        let boxes = super::minecart_hook_targets([&cart, &ridden].into_iter(), Some(3));
+        let boxes: Vec<_> = super::minecart_hook_targets([&cart, &ridden].into_iter(), Some(3))
+            .map(|(id, bounds)| target(id, bounds))
+            .collect();
         assert_eq!(
-            first_entity_hit(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, boxes).map(|(id, _)| id),
-            Some(7)
+            nearest(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, &boxes).map(|(who, _)| who),
+            Some(Who::Mob(7))
         );
     }
 
