@@ -16,8 +16,8 @@ confirms, which a client does at the start of its next frame, the server drops t
 (their rotation is kept, and nothing is counted against the player).
 
 So `move_by` is for a one-off move, a launch or a pull, and not for every tick: a development build logs a warning when
-one player is moved on 20 ticks in a row. For motion on every tick, use `player.entity().push(host, delta)` from the
-server half of the mod, or move the player from the client half of the mod.
+one player is moved on 20 ticks in a row. For a player carried on every tick (a conveyor, a current), use `player.entity().move_self(host, delta)`: the server's
+copy moves in place, nothing is sent, and the client makes the same move on its own side (see below).
 
 A player on a moving collider stays on it when the target is still over it, and lets go otherwise. The call is refused
 (`None`, nothing moves) for a value that is not finite, a target outside the world, a player that is riding something,
@@ -33,15 +33,18 @@ One set of writes on `EntityRef` serves both sides; each takes any `&mut dyn Hos
 - `entity.set_on_ground(host, flag)` sets the on-ground flag (`Entity.setOnGround`), with no movement or fall processing.
 - `entity.reset_fall_distance(host)` clears the accumulated fall distance (`Entity.resetFallDistance`).
 - `entity.set_pos(host, [x, y, z])` is `Entity.setPos`: the body, its box and its section tracking move to the
-  position, with no collision and no packet, and nothing else changes. A server player is refused
-  (`NotSimulatedHere`): move one with `teleport_to`.
+  position, with no collision and no packet, and nothing else changes. A server player's copy is placed in place, its
+  client is told nothing and its reports are not dropped.
 - `entity.move_self(host, delta)` is `Entity.move(MoverType.SELF, delta)`: it collides, steps up and updates the
-  ground flag and fall state, and returns the displacement made.
+  ground flag and fall state, and returns the displacement made. On a server player it uses the player's own
+  collisions, collision exclusions and mod colliders (a spectator goes through blocks), sends no packet and waits for
+  no confirmation. The `entity_move` hook hears it with `MoveCause::SelfMovement`, and a listener's replacement or
+  veto applies to the server copy only.
 
 `entity.fall_distance(host)` reads the accumulated fall distance in blocks, or `None` for a stale handle.
 
 The error says why nothing was written: `Stale` (the handle's body is gone), `NotSimulatedHere`
-(see below), `Riding` and `Sleeping` (a `move_self` of a player held in place), `NotFinite` (only a value
+(see below), `Riding` and `Sleeping` (a `move_self` of a player held in place by its vehicle or bed), `NotFinite` (only a value
 that is not finite is refused; vanilla bounds none of these) and `Unavailable` (the host cannot write here: a
 callback that lends no writable host, such as `entity_entering_section`, or a player with no body).
 
@@ -50,6 +53,13 @@ velocity reaches its own client by a motion packet. On a client they work on the
 player and the vehicle it steers. Any other entity answers `NotSimulatedHere`; the server moves it, and
 `interpolate_to` is the client's write for what it shows. The `entity_move` and `living_travel` hooks take no
 host, so a write cannot arrive from inside one.
+
+### Carrying a server player
+
+The server's copy and the client make the same move, as vanilla block code does on both sides. The hub then measures the
+player's next report from the moved position, as `handleMovePlayer` measures from the server player's current position,
+so the carried distance does not count toward the speed check. A move the client did not predict is corrected by the
+usual "moved wrongly" or "moved too quickly" path. Calls apply at once, in call order.
 
 ## Checking what blocks a move
 

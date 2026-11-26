@@ -166,8 +166,10 @@ impl EntityRef {
     /// `Entity.setPos`: the position becomes `pos`, the box and section tracking follow, and
     /// velocity, look, riding and the ground flag stay. No collision and no packet of its own.
     /// Any finite `pos` is held, as vanilla's `setPos` has no bound of its own. A server player's
-    /// position is not written here (`NotSimulatedHere`); a client writes only its own player and
-    /// the vehicle it drives, and its next position report carries the write.
+    /// copy is placed in place with no packet and no wait for a confirmation, and its reports are
+    /// not dropped: the next one is measured from the new position, as `handleMovePlayer` measures
+    /// from the server player's current position. A client writes only its own player and the
+    /// vehicle it drives, and its next position report carries the write.
     pub fn set_pos(self, host: &mut dyn Host, pos: [f64; 3]) -> Result<(), MoveWriteError> {
         self.movement_write(host, |backend, entity| backend.entity_set_pos(entity, pos))
     }
@@ -213,8 +215,13 @@ impl EntityRef {
     /// `Entity.move(MoverType.SELF, delta)`: collision, step-up, ground, fall and block effects as
     /// the body's own move makes them on this side, through `entity_move` with
     /// `MoveCause::SelfMovement`. Any finite `delta` is swept (vanilla bounds none). Returns the
-    /// displacement made. The bodies of [`Self::set_pos`]; the local player is refused while it
-    /// rides (`Riding`) or sleeps (`Sleeping`). Use [`Self::move_by`] for another cause.
+    /// displacement made. The bodies of [`Self::set_pos`]; a player that rides (`Riding`) or sleeps
+    /// (`Sleeping`) is refused, as `handleMovePlayer` leaves its position to the vehicle or the bed.
+    /// A server player's copy moves in place with the player's own collisions, step-up, collision
+    /// exclusions and mod colliders (a spectator goes through blocks), its ground flag and support
+    /// following as that copy's own moves make them. No packet is sent, no confirmation is waited
+    /// for and no report is dropped; the next report is measured from where the copy ended. Calls
+    /// apply at once, in call order. Use [`Self::move_by`] for a move the client must be told.
     pub fn move_self(
         self,
         host: &mut dyn Host,
@@ -1113,13 +1120,12 @@ pub enum MoveWriteError {
     /// The handle names an entity that is gone, or one from an earlier world.
     Stale,
     /// This side does not simulate the body: a client simulates only its own player and the
-    /// vehicle it drives (`Entity.isLocalInstanceAuthoritative`), a server every body it keeps
-    /// except that a server player's position is not written here (`set_pos`, `move_self`), and
-    /// neither simulates a display or a painting.
+    /// vehicle it drives (`Entity.isLocalInstanceAuthoritative`), a server every body it keeps,
+    /// and neither simulates a display or a painting.
     NotSimulatedHere,
-    /// The local player rides a vehicle, which holds it in place (`move_self`).
+    /// The player rides a vehicle, which holds it in place (`move_self`).
     Riding,
-    /// The local player sleeps in a bed (`move_self`).
+    /// The player sleeps in a bed (`move_self`).
     Sleeping,
     /// A component of the position, vector or delta is NaN or infinite.
     NotFinite,

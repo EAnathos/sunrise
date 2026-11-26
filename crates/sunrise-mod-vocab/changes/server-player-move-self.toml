@@ -1,0 +1,20 @@
+ids = [
+    "handle:EntityRef::set_pos",
+    "handle:EntityRef::move_self",
+]
+why = """
+A server player could not be carried every tick by a block: `set_pos` and `move_self` refused it, and `move_by` sends
+a relative teleport and drops the player's reports until it confirms. Vanilla block code moves the server player with
+`Entity.move` and `Entity.setPos`, and `ServerGamePacketListenerImpl.handleMovePlayer` measures the next report from
+the server player's position. `set_pos` and `move_self` now move a server player's copy in place: `move_self` with
+the player's collisions, step-up, collision exclusions and mod colliders, and its ground flag and support following;
+`set_pos` without collision. Neither sends a packet, waits for a confirmation or drops a report, and the hub measures
+the next report from the moved position. `move_self` still refuses a rider and a sleeper. `entity_move` hears
+`move_self` with `MoveCause::SelfMovement`, and a listener's replacement or veto applies to the server copy only.
+`move_by` keeps its relative teleport for one-off moves.
+"""
+migrate = """
+Nothing to rename. A server player that `set_pos` or `move_self` answered `NotSimulatedHere` for is now moved; use
+`move_self` instead of a per-tick `move_by`. `MoveWriteError::NotSimulatedHere` is no longer the answer for a server
+player.
+"""

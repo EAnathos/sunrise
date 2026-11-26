@@ -71,10 +71,10 @@ pub trait EntityPositionBackendMut {
     /// nothing else changes: not its velocity, look, riding or ground flag. No collision, no
     /// step-up, no fall or block effect, and no packet of its own. Any finite `pos` is held (vanilla
     /// `Entity.setPos` has no bound of its own). Writes the body this side simulates: on a server
-    /// every body it simulates except a player (a player's position is a teleport, or the
-    /// client's own report), on a client the local player and the vehicle it drives
-    /// (`Entity.isLocalInstanceAuthoritative`); the next position report carries a client's
-    /// write. `Err` names why not: `Stale`, `NotSimulatedHere`, `NotFinite`, or `Unavailable`
+    /// every body it simulates, a player's copy included (no packet, no report dropped; the
+    /// next report is measured from `pos`), on a client the local player and the vehicle it
+    /// drives (`Entity.isLocalInstanceAuthoritative`); the next position report carries a
+    /// client's write. `Err` names why not: `Stale`, `NotSimulatedHere`, `NotFinite`, or `Unavailable`
     /// outside a world phase or on a host without a game. Refused inside a movement-phase
     /// hook, which takes no host.
     #[manual_handle]
@@ -83,10 +83,12 @@ pub trait EntityPositionBackendMut {
     /// `Entity.move(MoverType.SELF, delta)`: collision, step-up, ground, fall and block effects
     /// as that body's own move makes them on this side, through the `entity_move` hook with
     /// `MoveCause::SelfMovement`. Any finite `delta` is swept (vanilla has no bound). Returns the
-    /// displacement made. The same bodies as `entity_set_pos`; a local player that
-    /// rides or sleeps is refused with `Riding` or `Sleeping` (its vehicle or bed holds it), a
-    /// dead one with `Unavailable`. A client's move sends nothing: the next position report
-    /// carries it, and the server checks it as any report.
+    /// displacement made. The same bodies as `entity_set_pos`; a player that rides or
+    /// sleeps is refused with `Riding` or `Sleeping` (its vehicle or bed holds it), and a local
+    /// player that is dead with `Unavailable`. A server player's copy moves in place with its own
+    /// collisions, step-up, exclusions and mod colliders, sends nothing and drops no report. A
+    /// client's move sends nothing either: the next position report carries it, and the server
+    /// checks it as any report.
     #[manual_handle]
     fn entity_move_self(
         &mut self,
@@ -98,7 +100,7 @@ pub trait EntityPositionBackendMut {
     /// blocks under its current footprint without moving it. False clears retained
     /// support; true retains the previous block on the first miss and clears it on
     /// a second miss. Does not change velocity, fall distance, or collision flags.
-    /// The bodies of `entity_set_pos`, and a server player too. `NotSimulatedHere`
+    /// The bodies of `entity_set_pos`. `NotSimulatedHere`
     /// for a body that keeps no ground state. If the support scan fails the flag is still
     /// written, the previous supporting block is retained and the answer is `Unavailable`.
     #[manual_handle]
@@ -145,8 +147,8 @@ pub trait EntityPositionBackendMut {
     /// is told with a relative teleport, so it adds the displacement to where it is when the
     /// packet arrives and keeps its motion and look. Until the client confirms, the server drops
     /// the player's own movement reports: a mod that moves a player on many ticks in a row holds
-    /// it still (a development build warns after 20), so use `entity_push` or a client-side
-    /// write for motion every tick. A player a moving collider carries stays carried while the
+    /// it still (a development build warns after 20), so use `entity_move_self` (`EntityRef::move_self`)
+    /// for motion every tick. A player a moving collider carries stays carried while the
     /// target is still over the collider. `None` for a player who is a rider (its vehicle moves
     /// it), a sleeper, one without a connection, a target outside the world's bounds or a move
     /// the collision query cannot answer; nothing moves then.
