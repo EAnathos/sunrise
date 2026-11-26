@@ -263,9 +263,6 @@ pub struct EntityMemory {
     /// lookup from the call on, taken out of their lists at the next sweep of
     /// departed entities. Mobs go at once and never wait here.
     pub(super) removals: Vec<super::commands::Target>,
-    /// First attachment persistence error raised while building the current entity record.
-    pub(super) attachment_encode_error:
-        Option<sunrise_mod_runtime::attachments::AttachmentEncodeError>,
 }
 
 impl EntityMemory {
@@ -484,13 +481,13 @@ pub(super) fn write_attachments(
     tag: &mut Tag,
     id: u32,
     maps: &super::native_colliders::EntityMaps,
-) -> std::result::Result<(), sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+) {
     if let Tag::Compound(root) = tag {
         maps.write_collider(root, id);
         if let Some(map) = maps.get(&id)
             && attachment_compound(root.get(&ATTACHMENTS_KEY.into())).is_ok()
         {
-            let data = map.try_to_nbt()?;
+            let data = map.to_nbt(&format_args!("entity {id}"));
             if data.is_empty() {
                 root.remove(&ATTACHMENTS_KEY.into());
             } else {
@@ -498,7 +495,6 @@ pub(super) fn write_attachments(
             }
         }
     }
-    Ok(())
 }
 
 fn painting_center(p: &sunrise_client::entities::Painting) -> Vec3 {
@@ -642,18 +638,9 @@ impl Game<'_> {
             extras
                 .block_entities
                 .retain(|tag| block_entity_pos(tag) != [p.x, p.y, p.z]);
-            match self.saved_moving_piston(*p, piston) {
-                Ok(tag) => extras.block_entities.push(tag),
-                Err(_) => {
-                    if let Some(carried) = self.world.block_entities.carried(&(p.x, p.y, p.z))
-                        && let Some(attachments) = carried.attachments.as_ref()
-                    {
-                        extras
-                            .block_entity_attachments
-                            .push(((p.x, p.y, p.z), attachments.clone()));
-                    }
-                }
-            }
+            extras
+                .block_entities
+                .push(self.saved_moving_piston(*p, piston));
         }
         // TheEndGatewayBlockEntity saves its Age (the server copy's).
         for tag in &mut extras.block_entities {
@@ -1555,9 +1542,7 @@ impl Game<'_> {
     }
 
     pub(super) fn write_entity_attachments(&mut self, tag: &mut Tag, id: u32) {
-        if let Err(error) = write_attachments(tag, id, &self.entity_attachments) {
-            self.persist.attachment_encode_error.get_or_insert(error);
-        }
+        write_attachments(tag, id, &self.entity_attachments);
     }
 
     /// The root vehicle `root` with its passengers (`Entity.save`).
@@ -1999,30 +1984,23 @@ impl Game<'_> {
         } else {
             EntitySnapshot::Save
         };
-        self.snapshot_entity_chunks(keys, purpose).0
+        self.snapshot_entity_chunks(keys, purpose)
     }
 
-    /// The entity NBT in `keys`, plus any unknown entities kept for them,
-    /// and the chunks whose record was refused because an attachment failed
-    /// to encode. A refused chunk has no record, and an unload keeps its
-    /// entities. No snapshot holds a player vehicle: a mob seated on a player
-    /// gets off first.
+    /// The entity NBT in `keys`, plus any unknown entities kept for them. No snapshot holds
+    /// a player vehicle: a mob seated on a player gets off first.
     pub(super) fn snapshot_entity_chunks(
         &mut self,
         keys: &HashSet<ChunkKey>,
         purpose: EntitySnapshot,
-    ) -> (Vec<(ChunkKey, Vec<Tag>)>, HashSet<ChunkKey>) {
+    ) -> Vec<(ChunkKey, Vec<Tag>)> {
         use sunrise_client::join_seq::{JoinSeq, Joined};
         self.eject_player_riders(None);
         let include_transient = matches!(purpose, EntitySnapshot::Structure);
         // Each root with its id and join number, ordered once all are in.
         let mut roots: HashMap<ChunkKey, Vec<(u32, JoinSeq, Tag)>> = HashMap::new();
-        let mut failed_chunks: HashMap<
-            ChunkKey,
-            sunrise_mod_runtime::attachments::AttachmentEncodeError,
-        > = HashMap::new();
         // Every kind in `entity_lists!` saves itself (`Entity::save_nbt`).
-        self.save_every_entity(keys, &mut roots, &mut failed_chunks, include_transient);
+        self.save_every_entity(keys, &mut roots, include_transient);
         // Owned, since saving a passenger tree borrows `self` mutably.
         let transient = self.persist.transient.clone();
         let include = |id, at| {
@@ -2040,29 +2018,21 @@ impl Game<'_> {
                 self.persist.raw.get(&d.id),
             );
             let key = chunk_of(d.position);
-            match write_attachments(&mut tag, d.id, &self.entity_attachments) {
-                Ok(()) => roots
-                    .entry(key)
-                    .or_default()
-                    .push((d.id, d.join_seq(), tag)),
-                Err(error) => {
-                    failed_chunks.entry(key).or_insert(error);
-                }
-            }
+            write_attachments(&mut tag, d.id, &self.entity_attachments);
+            roots
+                .entry(key)
+                .or_default()
+                .push((d.id, d.join_seq(), tag));
         }
         for c in &self.crystals {
             if include(c.id, c.position) {
                 let mut tag = self.crystal_nbt(c);
                 let key = chunk_of(c.position);
-                match write_attachments(&mut tag, c.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((c.id, c.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, c.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((c.id, c.join_seq(), tag));
             }
         }
         for s in &self.ominous_spawners {
@@ -2078,15 +2048,11 @@ impl Game<'_> {
                     self.res.items(),
                 );
                 let key = chunk_of(at);
-                match write_attachments(&mut tag, s.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((s.id, s.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, s.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((s.id, s.join_seq(), tag));
             }
         }
         for f in &self.item_frames {
@@ -2110,15 +2076,11 @@ impl Game<'_> {
                     self.res.items(),
                 );
                 let key = chunk_of(at);
-                match write_attachments(&mut tag, f.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((f.id, f.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, f.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((f.id, f.join_seq(), tag));
             }
         }
         for c in &self.cushions {
@@ -2131,15 +2093,11 @@ impl Game<'_> {
                     .unwrap_or_else(random_uuid);
                 let mut tag = entity_nbt::cushion_to_nbt(c, uuid, self.persist.raw.get(&c.id));
                 let key = chunk_of(c.position);
-                match write_attachments(&mut tag, c.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((c.id, c.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, c.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((c.id, c.join_seq(), tag));
             }
         }
         for p in &self.paintings {
@@ -2153,15 +2111,11 @@ impl Game<'_> {
                     .unwrap_or_else(random_uuid);
                 let mut tag = entity_nbt::painting_to_nbt(p, uuid, self.persist.raw.get(&p.id));
                 let key = chunk_of(at);
-                match write_attachments(&mut tag, p.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((p.id, p.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, p.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((p.id, p.join_seq(), tag));
             }
         }
         for f in &self.fangs.list {
@@ -2175,15 +2129,11 @@ impl Game<'_> {
                     .unwrap_or_else(random_uuid);
                 let mut tag = self.fangs_to_nbt(f, uuid);
                 let key = chunk_of(at);
-                match write_attachments(&mut tag, f.id, &self.entity_attachments) {
-                    Ok(()) => roots
-                        .entry(key)
-                        .or_default()
-                        .push((f.id, f.join_seq(), tag)),
-                    Err(error) => {
-                        failed_chunks.entry(key).or_insert(error);
-                    }
-                }
+                write_attachments(&mut tag, f.id, &self.entity_attachments);
+                roots
+                    .entry(key)
+                    .or_default()
+                    .push((f.id, f.join_seq(), tag));
             }
         }
         // `AreaEffectCloud.addAdditionalSaveData`: a lingering potion's cloud is
@@ -2202,15 +2152,11 @@ impl Game<'_> {
                 .unwrap_or_else(random_uuid);
             let mut tag = super::potions::potion_cloud_to_nbt(c, uuid, self.persist.raw.get(&c.id));
             let key = chunk_of(at);
-            match write_attachments(&mut tag, c.id, &self.entity_attachments) {
-                Ok(()) => roots
-                    .entry(key)
-                    .or_default()
-                    .push((c.id, c.join_seq(), tag)),
-                Err(error) => {
-                    failed_chunks.entry(key).or_insert(error);
-                }
-            }
+            write_attachments(&mut tag, c.id, &self.entity_attachments);
+            roots
+                .entry(key)
+                .or_default()
+                .push((c.id, c.join_seq(), tag));
         }
         for i in 0..self.others.len() {
             let o = &self.others[i];
@@ -2224,7 +2170,6 @@ impl Game<'_> {
                     .unwrap_or_else(random_uuid);
                 let (id, position, join) = (o.id, o.position, o.join_seq());
                 let key = chunk_of(position);
-                self.persist.attachment_encode_error = None;
                 let tag = if super::general::quarantined_kind(&o.kind)
                     && let Some(raw) = self.persist.raw.get(&o.id)
                 {
@@ -2235,11 +2180,7 @@ impl Game<'_> {
                     self.write_entity_attachments(&mut tag, id);
                     tag
                 };
-                if let Some(error) = self.persist.attachment_encode_error.take() {
-                    failed_chunks.entry(key).or_insert(error);
-                } else {
-                    roots.entry(key).or_default().push((id, join, tag));
-                }
+                roots.entry(key).or_default().push((id, join, tag));
             }
         }
         // `PersistentEntitySectionManager.storeChunkSections`: section by
@@ -2247,14 +2188,6 @@ impl Game<'_> {
         // yet given an id is not a lookup member: its join stands in.
         let mut out: HashMap<(i32, i32), Vec<Tag>> =
             keys.iter().map(|k| (*k, Vec::new())).collect();
-        let refused: HashSet<ChunkKey> = failed_chunks.keys().copied().collect();
-        for (key, error) in failed_chunks {
-            out.remove(&key);
-            if !matches!(purpose, EntitySnapshot::Structure) {
-                self.save
-                    .report_entity_record_failure(key, &std::io::Error::other(error));
-            }
-        }
         {
             // A native discard takes effect before the physical removal sweep.
             let removed: HashSet<_> = self
@@ -2283,10 +2216,9 @@ impl Game<'_> {
             }
         }
         if matches!(purpose, EntitySnapshot::Unload) {
-            let unloading = keys.difference(&refused).copied().collect();
-            self.remove_unloading_entities(&unloading);
+            self.remove_unloading_entities(keys);
         }
-        (out.into_iter().collect(), refused)
+        out.into_iter().collect()
     }
     /// Every chunk that currently holds an in-memory savable entity or kept
     /// unknown record (`PersistentEntitySectionManager.getAllChunksToSave`).
@@ -2557,12 +2489,11 @@ impl Game<'_> {
             };
     }
     /// Capture the entity records before committing a chunk unload
-    /// (`PersistentEntitySectionManager.processChunkUnload`), with the chunks
-    /// whose record was refused: those stay loaded with their entities.
+    /// (`PersistentEntitySectionManager.processChunkUnload`).
     pub(super) fn unloading_entity_snapshots(
         &mut self,
         keys: &HashSet<ChunkKey>,
-    ) -> (Vec<(ChunkKey, Vec<Tag>)>, HashSet<ChunkKey>) {
+    ) -> Vec<(ChunkKey, Vec<Tag>)> {
         self.spawn_loaded_entities();
         self.snapshot_entity_chunks(keys, EntitySnapshot::Save)
     }

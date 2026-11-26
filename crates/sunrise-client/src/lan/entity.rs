@@ -1403,14 +1403,17 @@ pub fn report_attachment_sync_refusal(
     log::warn!("Sunrise: attachment sync for {holder:?} not sent: {error}");
 }
 
-fn capture_attachment_projection() -> impl Fn(
+/// `initial` is true while a client's first snapshot of the holder is built.
+fn capture_attachment_projection(
+    initial: bool,
+) -> impl Fn(
     AttachmentHolder,
     &mod_api::JavaString,
     &mod_api::JavaString,
     AttachmentSyncInput<'_>,
 ) -> Option<mod_api::Compound>
 + Sync {
-    let project = mod_api::__private::attachment_sync_projection();
+    let project = mod_api::__private::attachment_sync_projection(initial);
     move |holder, namespace, name, input| match project(namespace, name, input) {
         Ok(value) => value,
         Err(error) => {
@@ -1429,12 +1432,13 @@ fn capture_attachment_projection() -> impl Fn(
 
 pub fn project_attachment_sync(
     holder: AttachmentHolder,
+    initial: bool,
 ) -> impl FnMut(
     &mod_api::JavaString,
     &mod_api::JavaString,
     AttachmentSyncInput<'_>,
 ) -> Option<mod_api::Compound> {
-    let project = capture_attachment_projection();
+    let project = capture_attachment_projection(initial);
     move |namespace, name, input| project(holder, namespace, name, input)
 }
 
@@ -1600,7 +1604,7 @@ impl Entities {
         attachments: Option<&InitialAttachmentLookup<'_>>,
         mut kind: impl FnMut(&str) -> Option<i32>,
     ) {
-        let project = capture_attachment_projection();
+        let project = capture_attachment_projection(true);
         for e in entities {
             if self.states.contains_key(&e.id) {
                 continue;
@@ -2064,7 +2068,7 @@ impl Entities {
         active: &[usize],
         attachments: Option<&InitialAttachmentLookup<'_>>,
     ) {
-        let project = capture_attachment_projection();
+        let project = capture_attachment_projection(true);
         for &index in active {
             let e = entities[self.probes[index].input as usize];
             let s = self.states.at_mut(self.states.slot_of_index(index));
@@ -2229,7 +2233,7 @@ impl Entities {
         // Only a new, eligible negotiated tracker causes an encode. Mod codecs
         // run on the server owner; parallel packet assembly consumes only bytes.
         if attachments.is_some() && viewers.iter().any(|v| v.attachment_sender.is_some()) {
-            let project = capture_attachment_projection();
+            let project = capture_attachment_projection(true);
             for m in &made {
                 if let (Some(pairing), Some(kind)) = (&m.pairing, m.state.kind)
                     && viewers.iter().zip(&*flags).any(|(v, flags)| {

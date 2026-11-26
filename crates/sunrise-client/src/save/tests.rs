@@ -4521,11 +4521,10 @@ fn mod_attachments_save_in_sunrises_namespace_only_when_some() {
 }
 
 #[test]
-fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
+fn an_attachment_whose_encode_fails_at_save_is_lost_without_failing_the_record() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use sunrise_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentEncodeError, AttachmentError, AttachmentType, Attachments,
-        Holder,
+        AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
     };
 
     #[derive(Clone)]
@@ -4590,22 +4589,20 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
     // First save accepts and persists 42 on disk.
     save.save_attachments(&attachments).unwrap();
 
-    // Next encode fails: level save refuses the record and disk keeps 42.
+    // The encode runs at save time, so one that fails now loses the key from what is written
+    // (NeoForge's `serializeAttachments` skips it); the save itself goes through.
     fail.store(true, Ordering::Relaxed);
-    let err = save.save_attachments(&attachments).unwrap_err();
-    let encode_err = err.downcast_ref::<AttachmentEncodeError>().unwrap();
-    assert_eq!(encode_err.namespace, "example_mod");
-    assert_eq!(encode_err.name, "persisted");
+    save.save_attachments(&attachments).unwrap();
     let mut reloaded = save.load_attachments();
     assert_eq!(
         FALLIBLE
             .get_existing(&mut reloaded, Holder::Level)
             .unwrap()
             .map(|v| v.value),
-        Some(42)
+        None
     );
 
-    // Same contract for a chunk record: save accepted value, fail next encode, reload keeps 42.
+    // Same for a chunk record: save the value, fail the next encode, and the reload has none.
     let (reg, biomes) = loot_tests::fixture();
     let reg = &*Box::leak(Box::new(reg));
     let biomes = Arc::new(biomes);
@@ -4636,7 +4633,7 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
     save.save_later(std::slice::from_ref(&chunk), reg, &biomes)
         .unwrap();
     save.flush().unwrap();
-    assert_eq!(save.record_save_failures(), 1);
+    assert_eq!(save.record_save_failures(), 0);
 
     let reloaded_chunk = save.load(0, 0, reg, &biomes).unwrap();
     let mut reloaded_chunk_attachments = reloaded_chunk.saved.as_ref().unwrap().attachments.clone();
@@ -4645,15 +4642,15 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
             .get_existing(&mut reloaded_chunk_attachments, Holder::Chunk([0, 0]))
             .unwrap()
             .map(|v| v.value),
-        Some(42)
+        None
     );
 }
 
 /// A block caught mid-move carries its block entity's attachments with no live block entity
-/// to write them. If they cannot encode, the whole chunk record is refused and the old record
-/// stays, rather than the moving block being saved without them.
+/// to write them. One that cannot encode is lost at save like any other; the chunk record
+/// and its other attachments are still written.
 #[test]
-fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
+fn a_moving_blocks_attachment_encode_failure_does_not_refuse_its_chunk_record() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use sunrise_mod_runtime::attachments::{
         AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
@@ -4733,8 +4730,7 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
         Arc::new(chunk)
     };
 
-    // Setting a value encodes it once, so the codec starts out working and fails only from
-    // the save that should be refused.
+    // The codec works for the first save and fails from the second.
     let carried_fails = Arc::new(AtomicBool::new(false));
     save.save_later(&[saved(42, &carried_fails)], reg, &biomes)
         .unwrap();
@@ -4745,15 +4741,15 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
         Some(42)
     );
 
-    let refused = saved(9, &carried_fails);
+    let failing = saved(9, &carried_fails);
     carried_fails.store(true, Ordering::Relaxed);
-    save.save_later(&[refused], reg, &biomes).unwrap();
+    save.save_later(&[failing], reg, &biomes).unwrap();
     save.flush().unwrap();
-    assert_eq!(save.record_save_failures(), 1);
+    assert_eq!(save.record_save_failures(), 0);
     assert_eq!(
         chunk_value(&save.load(0, 0, reg, &biomes).unwrap()),
-        Some(42),
-        "the refused record left the old one on disk"
+        Some(9),
+        "the chunk's own attachment is written though its block entity's was lost"
     );
 }
 

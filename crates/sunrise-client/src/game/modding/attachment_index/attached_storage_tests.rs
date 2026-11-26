@@ -81,7 +81,13 @@ fn attached_items_are_undone_by_an_abort_and_saved_by_their_codec() {
             .get_existing(host, CHUNK, |value| value.cloned())
             .unwrap()
             .unwrap();
-        let reloaded = (ITEM_STACKS.decode)(&(ITEM_STACKS.encode)(&held).unwrap()).unwrap();
+        let reloaded = (ITEM_STACKS.decode)(
+            &(ITEM_STACKS.encode)(&held, &mod_api::EncodeContext::empty())
+                .unwrap()
+                .unwrap(),
+            &mod_api::DecodeContext::empty(),
+        )
+        .unwrap();
         assert_eq!(reloaded, StackList::from([(4, (dirt, 10))]));
     });
 }

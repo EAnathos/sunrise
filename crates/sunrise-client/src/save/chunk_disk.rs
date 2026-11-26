@@ -2,7 +2,7 @@
 use super::*;
 use mod_api::{ChunkDiskContext, ChunkDiskJob, ChunkDiskKind, ChunkDiskPhase, WorldEpoch};
 use sunrise_client_render::api_context::WorldgenReader;
-use sunrise_mod_runtime::attachments::{AttachmentEncodeError, Attachments};
+use sunrise_mod_runtime::attachments::Attachments;
 
 pub(super) struct DiskRuntime {
     world: WorldEpoch,
@@ -18,7 +18,7 @@ impl DiskRuntime {
         chunk: &Chunk,
         kind: ChunkDiskKind,
         phase: ChunkDiskPhase,
-    ) -> std::result::Result<Option<ChunkDiskJob>, AttachmentEncodeError> {
+    ) -> Option<ChunkDiskJob> {
         let context = ChunkDiskContext::new(
             self.world,
             self.dimension.clone(),
@@ -50,7 +50,7 @@ impl DiskRuntime {
 
 pub(super) struct DiskRecord {
     pub(super) original: Record,
-    entries: Compound,
+    entries: CapturedAttachments,
     encoded: OnceLock<std::result::Result<Option<Arc<NamedTag>>, String>>,
 }
 impl DiskRecord {
@@ -121,31 +121,34 @@ impl SaveDir {
         }));
     }
 
-    pub(super) fn capture_disk_record(
-        &self,
-        record: Record,
-    ) -> std::result::Result<Record, AttachmentEncodeError> {
+    /// Encode a queued chunk's attachments, here on the server thread (NeoForge's
+    /// `AttachmentHolder.serializeAttachments` runs when the holder saves), so the writer
+    /// thread only writes bytes. A chunk with no live codec and no chunk-disk subscriber has
+    /// nothing to encode and stays as it was queued.
+    pub(super) fn capture_disk_record(&self, record: Record) -> Record {
         let (chunk, kind) = match &record {
             Record::Chunk(chunk, ..) => (&**chunk, ChunkDiskKind::Full),
             Record::Proto(proto, ..) => (&proto.column, ChunkDiskKind::Proto),
-            _ => return Ok(record),
+            _ => return record,
         };
-        let entries = if let Some(runtime) = self.disk.get()
-            && let Some(job) = runtime.capture(chunk, kind, ChunkDiskPhase::Save)?
-        {
-            runtime.run(&job)
-        } else if let Some(extras) = &chunk.saved
-            && extras.attachments.has_live_persistence()
-        {
-            extras.attachments.try_to_nbt()?
-        } else {
-            return Ok(record);
-        };
-        Ok(Record::Disk(Arc::new(DiskRecord {
+        let live = chunk.saved.as_ref().is_some_and(|extras| {
+            extras.attachments.has_live_persistence()
+                || extras
+                    .block_entity_attachments
+                    .iter()
+                    .any(|(_, attachments)| attachments.has_live_persistence())
+        });
+        let job = self.disk.get().and_then(|runtime| {
+            Some((runtime, runtime.capture(chunk, kind, ChunkDiskPhase::Save)?))
+        });
+        if !live && job.is_none() {
+            return record;
+        }
+        Record::Disk(Arc::new(DiskRecord {
+            entries: capture_attachments(chunk, job.map(|(runtime, job)| runtime.run(&job))),
             original: record,
-            entries,
             encoded: OnceLock::new(),
-        })))
+        }))
     }
 
     pub(super) fn has_chunk_disk_hook(&self, phase: ChunkDiskPhase) -> bool {
@@ -163,18 +166,11 @@ impl SaveDir {
             return;
         };
         match runtime.capture(chunk, kind, ChunkDiskPhase::Load) {
-            Ok(Some(job)) => {
+            Some(job) => {
                 Arc::make_mut(chunk.saved.get_or_insert_with(Default::default)).attachments =
                     Attachments::from_nbt(runtime.run(&job));
             }
-            Ok(None) => {}
-            Err(error) => {
-                log::error!(
-                    "Sunrise: chunk [{}, {}] disk-load attachment capture failed: {error}",
-                    chunk.x,
-                    chunk.z
-                );
-            }
+            None => {}
         }
     }
 
@@ -193,9 +189,12 @@ impl SaveDir {
             let edits: Vec<_> = chunks
                 .iter()
                 .map(|chunk| {
-                    runtime
-                        .capture(chunk, ChunkDiskKind::Full, ChunkDiskPhase::Save)
-                        .map(|job| job.map(|job| runtime.run(&job)))
+                    capture_attachments(
+                        chunk,
+                        runtime
+                            .capture(chunk, ChunkDiskKind::Full, ChunkDiskPhase::Save)
+                            .map(|job| runtime.run(&job)),
+                    )
                 })
                 .collect();
             let work = || {
@@ -204,17 +203,6 @@ impl SaveDir {
                     .zip(edits)
                     .filter_map(|(chunk, entries)| {
                         let key = (chunk.x, chunk.z);
-                        let entries = match entries {
-                            Ok(entries) => entries,
-                            Err(error) => {
-                                self.report_record_failure(
-                                    Folder::Region,
-                                    key,
-                                    &std::io::Error::other(error),
-                                );
-                                return None;
-                            }
-                        };
                         let tag = compression_pool::catch_encoding_panic(|| {
                             let blending = self.calculated_blending(chunk.x, chunk.z);
                             let mut tag = encode_full(
@@ -226,10 +214,9 @@ impl SaveDir {
                                 items,
                                 ChunkEncodingEdits {
                                     block_entities: true,
-                                    attachments: entries.as_ref(),
+                                    attachments: Some(&entries),
                                 },
-                            )
-                            .map_err(std::io::Error::other)?;
+                            );
                             if let Some(blending) = blending {
                                 put_calculated_blending(&mut tag, &blending);
                             }
@@ -251,5 +238,34 @@ impl SaveDir {
             self.save_poi(chunks, true)?;
             Ok(chunks.len())
         })())
+    }
+}
+
+/// The chunk's attachment envelopes as the save snapshot writes them: `listened` is what the
+/// chunk-save listeners made of them, or `None` to encode the live map. Block entities'
+/// maps are encoded alongside, so no mod codec runs on the writer thread.
+fn capture_attachments(chunk: &Chunk, listened: Option<Compound>) -> CapturedAttachments {
+    let holder = format_args!("chunk {}, {}", chunk.x, chunk.z);
+    let block_entities = chunk.saved.as_ref().map_or_else(Vec::new, |extras| {
+        extras
+            .block_entity_attachments
+            .iter()
+            .map(|(pos, attachments)| {
+                (
+                    *pos,
+                    attachments.to_nbt(&format_args!("block entity {pos:?} in {holder}")),
+                )
+            })
+            .collect()
+    });
+    let chunk_entries = listened.unwrap_or_else(|| {
+        chunk
+            .saved
+            .as_ref()
+            .map_or_else(Compound::new, |extras| extras.attachments.to_nbt(&holder))
+    });
+    CapturedAttachments {
+        chunk: chunk_entries,
+        block_entities,
     }
 }

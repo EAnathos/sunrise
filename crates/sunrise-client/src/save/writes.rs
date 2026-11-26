@@ -177,10 +177,6 @@ impl SaveDir {
         self.save_reporting.report(folder, key, error);
     }
 
-    pub fn report_entity_record_failure(&self, key: (i32, i32), error: &std::io::Error) {
-        self.save_reporting.report(Folder::Entities, key, error);
-    }
-
     /// Queue `records` for the writer thread. With `wait`, wait for these and all earlier
     /// write attempts. Individual failures are reported; a failed sync fails the wait.
     pub(super) fn write_records(
@@ -219,20 +215,7 @@ impl SaveDir {
             let records: Vec<_> = if folder == Folder::Region {
                 records
                     .into_iter()
-                    .filter_map(|(key, record)| match self.capture_disk_record(record) {
-                        Ok(record) => Some((key, record)),
-                        Err(error) => {
-                            if let Some(eviction) = eviction {
-                                eviction.refuse(key);
-                            }
-                            self.report_record_failure(
-                                Folder::Region,
-                                key,
-                                &std::io::Error::other(error),
-                            );
-                            None
-                        }
-                    })
+                    .map(|(key, record)| (key, self.capture_disk_record(record)))
                     .collect()
             } else {
                 records

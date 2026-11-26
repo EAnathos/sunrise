@@ -40,7 +40,7 @@ mod transient_entities {
             let uuid =
                 sunrise_client::lan::playerdata::uuid_ints(game.entity_uuid(display).unwrap());
             assert_eq!(game.entity_chunks(&chunks, false), vec![((0, 0), vec![])]);
-            let (capture, _) = game.snapshot_entity_chunks(&chunks, EntitySnapshot::Structure);
+            let capture = game.snapshot_entity_chunks(&chunks, EntitySnapshot::Structure);
             assert_eq!(capture[0].1.len(), 1);
             assert_eq!(entity_nbt::uuid(&capture[0].1[0]), Some(uuid));
 
@@ -67,7 +67,7 @@ mod transient_entities {
 
             let chunk = game.world.chunks.remove(&(0, 0)).unwrap();
             let keys = HashSet::from([(0, 0)]);
-            let (records, _) = game.unloading_entity_snapshots(&keys);
+            let records = game.unloading_entity_snapshots(&keys);
             game.save.save_entities_later(records).unwrap();
             game.remove_unloading_entities(&keys);
             game.save.flush().unwrap();
@@ -749,7 +749,7 @@ fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
             )])]),
         ),
     ]);
-    write_attachments(&mut root, 12, &maps).unwrap();
+    write_attachments(&mut root, 12, &maps);
     let Some(Tag::List(children)) = root.get("Passengers") else {
         panic!("passenger missing");
     };

@@ -166,10 +166,7 @@ pub fn save_owner(
     // — the server's own profile on every save, never the stale `singleplayer_uuid` a
     // world arrived with (a Realms download, a server world). The player file written is
     // then the owner's own, not another player's the world happened to name.
-    if let Err(error) = try_store(guest, level, None) {
-        log::error!("Sunrise: the owner's playerdata is not saved: {error}");
-        return false;
-    }
+    store(guest, level, None);
     level.player_uuid = Some(uuid_ints(guest.uuid));
     match level.write_player(world, items) {
         Ok(()) => true,
@@ -413,34 +410,19 @@ fn apply_player_fields(guest: &mut Guest, level: &Level) {
 
 /// The shared player compound for logout and autosave snapshots, and for
 /// `player-export`'s record (`arrivals::export_record`).
-pub fn try_player_tag(
-    guest: &Guest,
-    items: &crate::items::Items,
-) -> Result<Tag, sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+pub fn player_tag(guest: &Guest, items: &crate::items::Items) -> Tag {
     let mut level = Level {
         player_uuid: Some(uuid_ints(guest.uuid)),
         ..Level::default()
     };
-    try_store(guest, &mut level, None)?;
-    Ok(level.player_tag(items))
-}
-
-/// The shared player compound for tests and callers whose attachments are known to encode.
-pub fn player_tag(guest: &Guest, items: &crate::items::Items) -> Tag {
-    try_player_tag(guest, items).expect("player attachments encode cleanly")
+    store(guest, &mut level, None);
+    level.player_tag(items)
 }
 
 /// Save a leaving guest, including its saved vehicle tree. Returns whether the file was replaced.
 pub fn save(guest: &Guest, world: &Path, items: &crate::items::Items) -> bool {
     let file = path(world, guest.uuid);
-    let tag = match try_player_tag(guest, items) {
-        Ok(tag) => tag,
-        Err(error) => {
-            log::error!("Sunrise: {} is not saved: {error}", file.display());
-            return false;
-        }
-    };
-    match write_dat(&file, tag) {
+    match write_dat(&file, player_tag(guest, items)) {
         Ok(()) => true,
         Err(e) => {
             log::warn!("Sunrise: {} is not saved: {e}", file.display());
@@ -453,9 +435,7 @@ pub fn save(guest: &Guest, world: &Path, items: &crate::items::Items) -> bool {
 /// point (`player-confirm`) answers only once it is.
 pub fn save_now(guest: &Guest, world: &Path, items: &crate::items::Items) -> Result<(), String> {
     let file = path(world, guest.uuid);
-    let tag = try_player_tag(guest, items)
-        .map_err(|error| format!("{} is not saved: {error}", file.display()))?;
-    crate::save::write_dat_durable(&file, tag)
+    crate::save::write_dat_durable(&file, player_tag(guest, items))
         .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
 
@@ -501,13 +481,7 @@ pub struct Autosaves {
 impl Autosaves {
     pub fn enqueue(&mut self, guest: &Guest, world: &Path, items: &crate::items::Items) {
         let file = path(world, guest.uuid);
-        let tag = match try_player_tag(guest, items) {
-            Ok(tag) => tag,
-            Err(error) => {
-                log::error!("Sunrise: {} is not saved: {error}", file.display());
-                return;
-            }
-        };
+        let tag = player_tag(guest, items);
         let snapshot = Snapshot {
             uuid: guest.uuid,
             name: guest.name.clone(),
@@ -615,12 +589,9 @@ impl Drop for Autosaves {
 
 /// Put a guest's state in `level`'s player fields; `vehicle` is the
 /// RootVehicle compound of the ride (`ServerPlayer.saveParentVehicle`).
-/// Refuses the update without modifying `level` if any persistent attachment fails to encode.
-pub fn try_store(
-    guest: &Guest,
-    level: &mut Level,
-    vehicle: Option<Tag>,
-) -> Result<(), sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+/// The guest's attachments are encoded here, on the server thread (a key whose encoder fails
+/// is logged and left out of the record).
+pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     let encoded_attachments = if attachment_compound(
         guest
             .saved
@@ -629,7 +600,11 @@ pub fn try_store(
     )
     .is_ok()
     {
-        Some(guest.attachments.try_to_nbt()?)
+        Some(
+            guest
+                .attachments
+                .to_nbt(&format_args!("player {}", guest.name)),
+        )
     } else {
         None
     };
@@ -791,12 +766,6 @@ pub fn try_store(
             put(saved, &guest.equipment[slot]);
         }
     }
-    Ok(())
-}
-
-/// Put a guest's state in `level`'s player fields for tests whose attachments are known to encode.
-pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
-    try_store(guest, level, vehicle).expect("player attachments encode cleanly");
 }
 
 #[cfg(test)]

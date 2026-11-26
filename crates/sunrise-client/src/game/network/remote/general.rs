@@ -846,13 +846,14 @@ mod tests {
                     let value = map
                         .synced(sunrise_client::lan::entity::project_attachment_sync(
                             Holder::Entity(id),
+                            true,
                         ))
                         .into_iter()
                         .find(|entry| {
                             entry.namespace == "mymod".into() && entry.name == "fuel".into()
                         })?
                         .value?;
-                    (FUEL_CODEC.decode)(&value).ok()
+                    (FUEL_CODEC.decode)(&value, &mod_api::DecodeContext::empty()).ok()
                 };
                 assert_eq!(fuel(game, 5), Some(9));
                 // A second row spawned with no attachment_sync at all is immediately visible with

@@ -26,17 +26,21 @@ impl Game<'_> {
                 .chunks
                 .get(&(x, z))
                 .and_then(|chunk| chunk.saved.as_ref())
-                .map(|extras| extras.attachments.synced(project_attachment_sync(holder))),
+                .map(|extras| {
+                    extras
+                        .attachments
+                        .synced(project_attachment_sync(holder, true))
+                }),
             // Read in place: lending the map would give the entity one.
             Holder::Entity(id) => self
                 .entity_attachments
                 .get(&id)
-                .map(|map| map.synced(project_attachment_sync(holder))),
+                .map(|map| map.synced(project_attachment_sync(holder, true))),
             _ => self
                 .attachment_map_read(holder)
                 .ok()
                 .flatten()
-                .map(|map| map.synced(project_attachment_sync(holder))),
+                .map(|map| map.synced(project_attachment_sync(holder, true))),
         }
         .unwrap_or_default();
         let mut holders = vec![(holder, changes)];
@@ -48,7 +52,7 @@ impl Game<'_> {
                     .into_iter()
                     .map(|((x, y, z), map)| {
                         let holder = Holder::BlockEntity([x, y, z]);
-                        (holder, map.synced(project_attachment_sync(holder)))
+                        (holder, map.synced(project_attachment_sync(holder, true)))
                     }),
             );
         }
@@ -196,7 +200,7 @@ impl Game<'_> {
                 );
                 continue;
             }
-            let changes = map.take_sync_changes(project_attachment_sync(holder));
+            let changes = map.take_sync_changes(project_attachment_sync(holder, false));
             if changes.is_empty() {
                 continue;
             }
@@ -225,7 +229,7 @@ impl Game<'_> {
             if senders.peek().is_none() {
                 continue;
             }
-            let Some(change) = pending.project(project_attachment_sync(*holder)) else {
+            let Some(change) = pending.project(project_attachment_sync(*holder, false)) else {
                 continue;
             };
             self.send_attachment_sync(

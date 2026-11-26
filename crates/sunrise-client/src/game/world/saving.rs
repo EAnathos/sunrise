@@ -300,12 +300,7 @@ impl Game<'_> {
                     if keys.is_empty() {
                         self.prune_entity_memory();
                         self.save_raids();
-                        if let Err(error) = self.save.save_attachments(&self.world.attachments)
-                            && !error
-                                .is::<sunrise_mod_runtime::attachments::AttachmentEncodeError>()
-                        {
-                            return Err(error);
-                        }
+                        self.save.save_attachments(&self.world.attachments)?;
                         self.save_chunk_tickets()?;
                         self.save_game_metadata()?;
                         save.stage = Stage::Writes(Some(self.save.flush_later()?));
@@ -517,11 +512,7 @@ impl Game<'_> {
             }
         }
         let keys: Vec<_> = self.world.modified.iter().copied().collect();
-        if let Err(error) = self.save.save_attachments(&self.world.attachments)
-            && !error.is::<sunrise_mod_runtime::attachments::AttachmentEncodeError>()
-        {
-            return Err(error);
-        }
+        self.save.save_attachments(&self.world.attachments)?;
         // ChunkMap.save calls tryMarkSaved before creating the snapshot. A record failure
         // finishes this attempt and does not put the mark back.
         for key in &keys {

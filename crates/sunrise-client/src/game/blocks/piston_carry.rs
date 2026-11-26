@@ -165,11 +165,7 @@ impl GameLevel<'_> {
 impl Game<'_> {
     /// `PistonMovingBlockEntity.saveAdditional` for a chunk save, with the
     /// block entity the piston carries under [`CARRIED_KEY`].
-    pub(super) fn saved_moving_piston(
-        &self,
-        pos: BlockPos,
-        piston: &MovingPiston,
-    ) -> Result<Tag, sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+    pub(super) fn saved_moving_piston(&self, pos: BlockPos, piston: &MovingPiston) -> Tag {
         let mut tag = self.moving_piston_to_nbt(pos, piston);
         if let Some(Carried {
             entity,
@@ -192,8 +188,7 @@ impl Game<'_> {
                 );
                 match attachments
                     .as_ref()
-                    .map(Attachments::try_to_nbt)
-                    .transpose()?
+                    .map(|map| map.to_nbt(&format_args!("piston at {:?}", (pos.x, pos.y, pos.z))))
                 {
                     Some(data) if !data.is_empty() => {
                         fields.insert(ATTACHMENTS_KEY.into(), Tag::Compound(data));
@@ -205,7 +200,7 @@ impl Game<'_> {
             }
             map.insert(CARRIED_KEY.into(), carried);
         }
-        Ok(tag)
+        tag
     }
     /// `PistonMovingBlockEntity.loadAdditional`: the moving piston at `pos`
     /// as a new ticker, holding again the block entity its saved tag in
@@ -318,7 +313,7 @@ mod tests {
             };
 
             // Saved with one key more than vanilla's tag, and only while it carries.
-            let saved = game.saved_moving_piston(at, &piston).unwrap();
+            let saved = game.saved_moving_piston(at, &piston);
             let vanilla = game.moving_piston_to_nbt(at, &piston);
             let Tag::Compound(mut without) = saved.clone() else {
                 unreachable!()
@@ -345,14 +340,14 @@ mod tests {
                 Some(saved_attachments)
             );
             assert_eq!(
-                game.saved_moving_piston(at, &piston).unwrap(),
+                game.saved_moving_piston(at, &piston),
                 vanilla,
                 "nothing carried, nothing added"
             );
 
             // Attachments that can't be read: the block entity lands without them.
             assert!(game.world.block_entities.carry(to, to));
-            let mut saved = game.saved_moving_piston(at, &piston).unwrap();
+            let mut saved = game.saved_moving_piston(at, &piston);
             let Some(Tag::Compound(carried)) = saved.get_mut(CARRIED_KEY) else {
                 panic!("the carried block entity is saved")
             };
