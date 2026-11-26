@@ -6557,9 +6557,14 @@ void main() {
             PipelineBlend::Opaque,
             mod_api::WorldDepth::ThroughWalls,
         )
-        .uniform_buffer("BaseTint", 16)
-        .uniform_buffer("DrawTint", 16)
-        .texel_buffer("Lut", mod_api::TexelBufferFormat::R32Sint)
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .uniform_buffer("BaseTint", 16)
+                .uniform_buffer("DrawTint", 16)
+                .texel_buffer("Lut", mod_api::TexelBufferFormat::R32Sint)
+                .build()
+                .unwrap(),
+        )
         .push_constant_size(16);
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
@@ -7125,9 +7130,14 @@ void main() {
             PipelineBlend::Opaque,
             mod_api::WorldDepth::ThroughWalls,
         )
-        .sampler(
-            "CustomTex",
-            Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .sampler(
+                    "CustomTex",
+                    Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+                )
+                .build()
+                .unwrap(),
         );
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
@@ -7249,11 +7259,17 @@ void main() {
             PipelineBlend::Opaque,
             mod_api::WorldDepth::ThroughWalls,
         )
-        .sampler("CustomTex", {
-            let mut sampler = Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
-            sampler.max_lod = Some(3.0);
-            sampler
-        });
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .sampler("CustomTex", {
+                    let mut sampler =
+                        Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
+                    sampler.max_lod = Some(3.0);
+                    sampler
+                })
+                .build()
+                .unwrap(),
+        );
         let set = Pipelines::build(&[p], 1, |file| {
             if file.ends_with(".vsh") {
                 Ok(Some(vsh.to_owned()))
@@ -7421,12 +7437,17 @@ void main() {
             PipelineBlend::Opaque,
             mod_api::WorldDepth::ThroughWalls,
         )
-        .sampler(
-            "OffscreenTex",
-            mod_api::Sampler::new(
-                mod_api::SamplerFilter::Nearest,
-                mod_api::SamplerAddress::ClampToEdge,
-            ),
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .sampler(
+                    "OffscreenTex",
+                    mod_api::Sampler::new(
+                        mod_api::SamplerFilter::Nearest,
+                        mod_api::SamplerAddress::ClampToEdge,
+                    ),
+                )
+                .build()
+                .unwrap(),
         );
 
         let set = Pipelines::build(&[p_write, p_read], 1, |file| {

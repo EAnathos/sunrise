@@ -424,35 +424,6 @@ impl RenderPipeline {
         self
     }
 
-    /// Append a std140 uniform buffer binding to this pipeline's set-1 [`BindGroupLayout`].
-    pub fn uniform_buffer(mut self, name: impl Into<String>, min_size: u32) -> Self {
-        self.bind_group_layout.entries.push(BindEntry {
-            name: name.into(),
-            kind: BindingKind::UniformBuffer { min_size },
-        });
-        self
-    }
-
-    /// Append a combined 2D image sampler binding to this pipeline's set-1 [`BindGroupLayout`],
-    /// sampled as `sampler` describes ([`Sampler::new`] for one filter and one address mode).
-    pub fn sampler(mut self, name: impl Into<String>, sampler: Sampler) -> Self {
-        self.bind_group_layout.entries.push(BindEntry {
-            name: name.into(),
-            kind: BindingKind::CombinedImageSampler { sampler },
-        });
-        self
-    }
-
-    /// Append an integer texel buffer binding (`isamplerBuffer` / `usamplerBuffer`) to this
-    /// pipeline's set-1 [`BindGroupLayout`].
-    pub fn texel_buffer(mut self, name: impl Into<String>, format: TexelBufferFormat) -> Self {
-        self.bind_group_layout.entries.push(BindEntry {
-            name: name.into(),
-            kind: BindingKind::TexelBuffer { format },
-        });
-        self
-    }
-
     /// Declare a per-draw push-constant block size in bytes (`RenderPipeline.withPushConstantSize`,
     /// at most [`MAX_PUSH_CONSTANT_SIZE`] = 128 B, multiple of 4). Backed portably by an inline
     /// std140 uniform slot at the end of set 1.
@@ -5471,13 +5442,19 @@ mod tests {
         }
 
         // SpriteRect is reserved only when .textured(...) is set on the pipeline.
-        let untextured = pipeline("test:untextured").uniform_buffer("SpriteRect", 16);
+        let sprite_rect = || {
+            BindGroupLayout::builder()
+                .uniform_buffer("SpriteRect", 16)
+                .build()
+                .unwrap()
+        };
+        let untextured = pipeline("test:untextured").bind_group_layout(sprite_rect());
         assert!(untextured.validate_bind_group_layout().is_ok());
         let textured = pipeline("test:textured")
             .textured(PipelineTexture::Sprite(
                 Identifier::parse("minecraft:block/stone").unwrap(),
             ))
-            .uniform_buffer("SpriteRect", 16);
+            .bind_group_layout(sprite_rect());
         assert_eq!(
             textured.validate_bind_group_layout(),
             Err(BindGroupLayoutError::ReservedName("SpriteRect".to_owned()))

@@ -4453,12 +4453,17 @@ mod tests {
                     mod_api::PipelineBlend::Opaque,
                     mod_api::WorldDepth::ThroughWalls,
                 )
-                .sampler(
-                    "ColorTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
+                .bind_group_layout(
+                    mod_api::BindGroupLayout::builder()
+                        .sampler(
+                            "ColorTex",
+                            mod_api::Sampler::new(
+                                mod_api::SamplerFilter::Nearest,
+                                mod_api::SamplerAddress::ClampToEdge,
+                            ),
+                        )
+                        .build()
+                        .unwrap(),
                 ),
             );
         }

@@ -1267,9 +1267,14 @@ mod tests {
             WorldDepth::ThroughWalls,
         )
         .vertex_binding(0, sample_fmt)
-        .sampler(
-            "SrcTex",
-            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+        .bind_group_layout(
+            mod_api::BindGroupLayout::builder()
+                .sampler(
+                    "SrcTex",
+                    Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+                )
+                .build()
+                .unwrap(),
         );
 
         let set = Pipelines::build(&[p_write, p_sample], 1, |path| {
