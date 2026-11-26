@@ -151,6 +151,7 @@ impl fmt::Display for AttachmentSyncProjectionError {
 type ProjectAttachmentSync = fn(
     &(dyn Any + Send + Sync),
     AttachmentSyncInput<'_>,
+    bool,
     &AtomicBool,
 ) -> Result<Option<Compound>, AttachmentSyncProjectionError>;
 
@@ -175,6 +176,7 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
         fn project_sync<T: Send + Sync + 'static>(
             record: &(dyn Any + Send + Sync),
             input: AttachmentSyncInput<'_>,
+            initial: bool,
             poisoned: &AtomicBool,
         ) -> Result<Option<Compound>, AttachmentSyncProjectionError> {
             let registration = record
@@ -188,10 +190,11 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
             let mut decoded_owner = None;
             let result =
                 crate::runtime::invoke_registered_codec(owner, "attachment_sync", poisoned, || {
-                    Ok(registration
-                        .checked
-                        .as_type()
-                        .project_sync(input, &mut decoded_owner))
+                    Ok(registration.checked.as_type().project_sync(
+                        input,
+                        initial,
+                        &mut decoded_owner,
+                    ))
                 });
             // A saved value is owned outside the encoder's unwind. Release it even when
             // encoding already disabled the codec, without a second unwind crossing that fence.
@@ -241,6 +244,7 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
                     copy_on_death: descriptor.copy_on_death,
                     sync_codec: descriptor.sync_codec,
                 },
+                owner,
                 move |encode| {
                     crate::runtime::invoke_registered_codec(
                         owner,
@@ -412,8 +416,9 @@ impl RegisteredAttachment {
     pub(crate) fn project_sync(
         &self,
         input: AttachmentSyncInput<'_>,
+        initial: bool,
     ) -> Result<Option<Compound>, AttachmentSyncProjectionError> {
-        (self.project_sync)(self.record.as_ref(), input, &self.sync_panicked)
+        (self.project_sync)(self.record.as_ref(), input, initial, &self.sync_panicked)
     }
 }
 
@@ -782,15 +787,18 @@ impl dyn Registrar + '_ {
 }
 
 /// Capture the installed descriptors for a client sync send pass. Invoke mod
-/// codecs on the owning server thread before workers assemble pairing packets.
+/// codecs on the owning server thread before workers assemble pairing packets. `initial` is
+/// true while a client's first snapshot of a holder is built (NeoForge's `initialSync`); the
+/// sync encoder reads it from its `EncodeContext`.
 // hidden: engine-owned client attachment sync projection; not an authoring method.
 #[doc(hidden)]
-pub fn attachment_sync_projection() -> impl Fn(
+pub fn attachment_sync_projection(
+    initial: bool,
+) -> impl Fn(
     &JavaString,
     &JavaString,
     AttachmentSyncInput<'_>,
-)
-    -> Result<Option<Compound>, AttachmentSyncProjectionError>
+) -> Result<Option<Compound>, AttachmentSyncProjectionError>
 + Sync {
     let installed = installed();
     move |namespace, name, input| {
@@ -819,7 +827,7 @@ pub fn attachment_sync_projection() -> impl Fn(
         }) else {
             return Ok(None);
         };
-        record.project_sync(input)
+        record.project_sync(input, initial)
     }
 }
 
@@ -1158,7 +1166,7 @@ mod tests {
         }];
         let project =
             |namespace: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-                attachment_sync_projection()(namespace, name, input).unwrap()
+                attachment_sync_projection(false)(namespace, name, input).unwrap()
             };
         assert_eq!(reloaded.0.synced(project), expected_v1);
         key_v1.sync_data_in(&mut reloaded, Holder::Level).unwrap();
@@ -1221,7 +1229,7 @@ mod tests {
         level.0 = Attachments::from_nbt(level.0.to_nbt(&"test"));
         let mut failures = Vec::new();
         let mut project = |ns: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-            match attachment_sync_projection()(ns, name, input) {
+            match attachment_sync_projection(false)(ns, name, input) {
                 Ok(value) => value,
                 Err(error) => {
                     failures.push((ns.clone(), name.clone(), error));
@@ -1283,7 +1291,7 @@ mod tests {
         healthy_key.set_in(&mut level, Holder::Level, 2).unwrap();
         let mut failures = Vec::new();
         let mut project = |ns: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-            attachment_sync_projection()(ns, name, input).unwrap_or_else(|error| {
+            attachment_sync_projection(false)(ns, name, input).unwrap_or_else(|error| {
                 failures.push(error);
                 None
             })
@@ -1324,7 +1332,7 @@ mod tests {
             .unwrap();
         key.set_in(&mut level, Holder::Level, RetiredValue(37))
             .unwrap();
-        let project = attachment_sync_projection();
+        let project = attachment_sync_projection(false);
         let changes = level
             .0
             .take_sync_changes(|ns, name, input| project(ns, name, input).unwrap());

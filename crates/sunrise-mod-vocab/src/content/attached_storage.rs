@@ -125,6 +125,16 @@ impl<R: StackedResource> AttachedStacks<R> {
         index: usize,
         now: Option<(R, u32)>,
     ) -> Result<(), StackWriteError> {
+        // The stock codecs save `Slot` and the amount as NBT Ints and would drop an entry past
+        // that range when the holder is saved, so such a write is refused here, where the
+        // transfer can still fail, as it was when the codec ran on every write.
+        if let Some((_, amount)) = &now
+            && (i32::try_from(index).is_err() || i32::try_from(*amount).is_err())
+        {
+            return Err(StackWriteError::Write(AttachmentError::StackEncoding {
+                index,
+            }));
+        }
         let checked = self.attachment.live().map_err(StackWriteError::Write)?;
         let mut list = checked
             .get_existing(host.attachments(), self.holder, |list| list.cloned())

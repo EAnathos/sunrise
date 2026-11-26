@@ -98,7 +98,9 @@ mod tests {
         let fresh = crate::parts::install_attachment_fixture(
             "render_test",
             AttachmentDescriptor::new("render_test:glow", || 0i32).sync(AttachmentCodec {
-                decode: |tag, _| (i32_codec().decode)(tag).map(|n| n + 100),
+                decode: |tag, _| {
+                    (i32_codec().decode)(tag, &crate::DecodeContext::empty()).map(|n| n + 100)
+                },
                 ..i32_codec()
             }),
         );

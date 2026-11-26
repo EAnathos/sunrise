@@ -15,11 +15,12 @@ pub use sunrise_core::nbt::Tag;
 pub use sunrise_core::neighbour_update::NeighbourUpdate;
 pub use sunrise_core::use_animation::UseAnimation;
 pub use sunrise_mod_runtime::attachments::{
-    AttachmentCodec, AttachmentError, AttachmentPolicy, Holder,
+    AttachmentCodec, AttachmentError, AttachmentPolicy, DecodeContext, EncodeContext, Holder,
 };
 // hidden: the game's storage backends, not part of the typed mod surface.
 #[doc(hidden)]
 pub use sunrise_mod_runtime::attachments::{
-    AttachmentAccess, AttachmentBinding, AttachmentEncodeError, AttachmentHost, AttachmentLoan,
-    AttachmentStore, AttachmentStoreKey, AttachmentStoreWrite, Attachments,
+    AttachmentAccess, AttachmentBinding, AttachmentHost, AttachmentLoan, AttachmentStore,
+    AttachmentStoreKey, AttachmentStoreWrite, Attachments, RegistryTable, RegistryTables,
+    install_registry_tables_source,
 };

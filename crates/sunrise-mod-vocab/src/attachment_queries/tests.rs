@@ -380,12 +380,50 @@ fn public_store_only_writes_the_issued_descriptor_type_and_policy() {
     let map = host.maps.get_mut(&Holder::Level).unwrap();
     assert!(map.to_nbt(&"test").is_empty());
     let changes = map.take_sync_changes(|namespace, name, input| {
-        crate::__private::attachment_sync_projection()(namespace, name, input).unwrap()
+        crate::__private::attachment_sync_projection(false)(namespace, name, input).unwrap()
     });
     assert_eq!(changes.len(), 1);
     assert_eq!(
         changes[0].value,
         Some([("projection".into(), Tag::Int(109))].into())
+    );
+}
+
+#[test]
+fn a_codec_saves_a_holder_as_its_id_and_reads_it_back_through_the_contexts() {
+    use crate::{Identifier, ItemKey};
+    let key = crate::parts::install_attachment_fixture(
+        "mapping",
+        AttachmentDescriptor::new("mapping:favourite", || None::<ItemKey>).serialize(
+            AttachmentCodec {
+                encode: |value, context| {
+                    Ok(value
+                        .and_then(|item| item.to_identifier(context))
+                        .map(|id| [("item".into(), Tag::String(id.as_str().into()))].into()))
+                },
+                decode: |saved, context| match saved.get(&"item".into()) {
+                    Some(Tag::String(id)) => Identifier::parse(&id.to_string_lossy())
+                        .ok()
+                        .and_then(|id| ItemKey::from_identifier(context, &id))
+                        .map(Some)
+                        .ok_or(AttachmentError::Decode),
+                    _ => Err(AttachmentError::Decode),
+                },
+            },
+        ),
+    );
+    crate::content::registry_keys::resolve_items(["minecraft:dirt", "minecraft:stone"]).unwrap();
+    let stone = crate::content::registry_keys::item_key("minecraft:stone").unwrap();
+    let mut host = Store::default();
+    host.maps.insert(Holder::Level, Attachments::default());
+    key.set(&mut host, Holder::Level, Some(stone)).unwrap();
+    let saved = host.maps.get(&Holder::Level).unwrap().to_nbt(&"test");
+    assert!(!saved.is_empty());
+    host.maps
+        .insert(Holder::Level, Attachments::from_nbt(saved));
+    assert_eq!(
+        key.get_existing(&mut host, Holder::Level, |value| value.cloned()),
+        Ok(Some(Some(stone)))
     );
 }
 

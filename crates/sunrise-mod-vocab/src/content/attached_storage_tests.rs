@@ -109,8 +109,10 @@ fn a_fluid_tank_round_trips_through_its_codec_and_moves() {
             .get_existing(server, CHUNK, |value| value.cloned())
             .unwrap()
             .unwrap();
-        let saved = (FLUID_STACKS.encode)(&held).unwrap();
-        let reloaded = (FLUID_STACKS.decode)(&saved).unwrap();
+        let saved = (FLUID_STACKS.encode)(&held, &crate::EncodeContext::empty())
+            .unwrap()
+            .unwrap();
+        let reloaded = (FLUID_STACKS.decode)(&saved, &crate::DecodeContext::empty()).unwrap();
         assert_eq!(reloaded, StackList::from([(5999, (water.clone(), 250))]));
         // A transfer takes the same amount out again.
         let came = host.transaction(|host, tx| tanks.extract_at(host, tx, 5999, &water, 250));
@@ -283,7 +285,9 @@ fn a_large_item_handler_keeps_the_saved_slot_format() {
             })
             .unwrap()
             .unwrap();
-        let saved = (ITEM_STACKS.encode)(&held).unwrap();
+        let saved = (ITEM_STACKS.encode)(&held, &crate::EncodeContext::empty())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             saved.get(&"stacks".into()),
             Some(&Tag::List(vec![Tag::compound([
@@ -293,7 +297,7 @@ fn a_large_item_handler_keeps_the_saved_slot_format() {
             ])]))
         );
         assert_eq!(
-            (ITEM_STACKS.decode)(&saved),
+            (ITEM_STACKS.decode)(&saved, &crate::DecodeContext::empty()),
             Ok(StackList::from([(5000, (dirt, 1))]))
         );
     });
@@ -398,50 +402,6 @@ fn bulk_insert_skips_a_sparse_range_that_rejects_the_resource() {
         );
         assert_eq!(slots.amount(&mut host, 0), 4);
         assert_eq!(slots.amount(&mut host, 1), 1);
-    });
-}
-
-fn install_slot_one_only() -> AttachmentKey<StackList<Pebble>> {
-    crate::parts::install_attachment_fixture(
-        "attached_storage_test",
-        AttachmentDescriptor::new("attached_storage_test:slot_one_only", StackList::new).serialize(
-            AttachmentCodec {
-                encode: |list: &StackList<Pebble>, _| {
-                    (if list.contains_key(&0) {
-                        Err(AttachmentError::StackEncoding { index: 0 })
-                    } else {
-                        Ok(Compound::new())
-                    })
-                    .map(Some)
-                },
-                decode: |_, _| Ok(StackList::new()),
-            },
-        ),
-    )
-}
-
-#[test]
-fn a_custom_codec_refusing_the_first_slot_still_takes_the_next() {
-    in_world(|| {
-        let slot_one_only = install_slot_one_only();
-        let mut host = FakeHost::new();
-        let slots = AttachedStacks::new(&slot_one_only, CHUNK, 4, 4, |_| true);
-        assert_eq!(
-            host.transaction(|host, tx| Ok::<_, ()>(slots.insert_at(
-                host,
-                tx,
-                0,
-                &Pebble::Slate,
-                1
-            ))),
-            Ok(Ok(0))
-        );
-        assert_eq!(
-            host.transaction(|host, tx| slots.insert(host, tx, &Pebble::Slate, 3)),
-            Ok(3)
-        );
-        assert_eq!(slots.amount(&mut host, 0), 0);
-        assert_eq!(slots.amount(&mut host, 1), 3);
     });
 }
 

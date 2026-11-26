@@ -69,7 +69,17 @@ impl ChunkDiskData {
         let disk = checked.disk_only();
         let mut store = Attachments::from_nbt((*self.entries).clone());
         let value = apply(&disk, &mut store).map_err(refused)?;
-        let encoded = store.to_staged_nbt();
+        let held = checked.has(&mut store, Holder::Level).map_err(refused)?;
+        let encoded = store.to_nbt(&format_args!("a chunk-disk edit of {key_name}"));
+        // The listener hears of an encoder that refuses its value, instead of seeing the key
+        // silently dropped from the record.
+        let saved = matches!(
+            encoded.get(&checked.namespace().into()),
+            Some(Tag::Compound(names)) if names.contains_key(&checked.name().into())
+        );
+        if held && !saved {
+            return Err(refused(AttachmentError::Encode));
+        }
         // Mount the envelopes at their real depth in the saved record. The region writer's
         // write guard is not the reader's depth limit (vanilla NbtIo.write/read).
         let mut root = NamedTag {

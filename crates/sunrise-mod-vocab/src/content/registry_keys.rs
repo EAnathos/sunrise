@@ -14,7 +14,10 @@ use std::{
     ops::Deref,
     sync::Arc,
 };
-use sunrise_mod_runtime::registry_keys::Names;
+use sunrise_mod_runtime::{
+    attachments::{RegistryTable, RegistryTables},
+    registry_keys::Names,
+};
 
 /// A canonical UTF-8 registry name. Keeps the text readable after the host borrow ends or the
 /// registry publishes a new table, without copying the text or holding a registry lock.
@@ -175,6 +178,65 @@ impl ItemKey {
                     .is_some()
                 });
         known.then_some(Self(slot)).ok_or("unknown ItemKey slot")
+    }
+}
+
+/// The two attachment-codec lookups of a registry key type, over its resolved table: the
+/// namespaced id of a key (`to_identifier`, in an encoder) and the key of a namespaced id
+/// (`from_identifier`, in a decoder). NeoForge's codecs do the same through the
+/// `HolderLookup.Provider` they are handed.
+macro_rules! identifier_lookups {
+    ($($key:ident => $table:ident, $what:literal;)*) => {$(
+        impl $key {
+            #[doc = concat!("The namespaced id of this ", $what, " in the registry `context` was built from.")]
+            /// `None` when no registry is installed or the key is not in it. Encode the id, not
+            /// the key's number: the number belongs to one run, the id is what a save keeps.
+            pub fn to_identifier(
+                self,
+                context: &crate::EncodeContext,
+            ) -> Option<crate::Identifier> {
+                crate::Identifier::parse_namespaced(
+                    context.names(RegistryTable::$table)?.id(self.0)?,
+                )
+            }
+
+            #[doc = concat!("The key of the ", $what, " named `id` in the registry `context` was built from.")]
+            /// `None` when no registry is installed or it holds no such entry; the decoder says
+            /// whether that refuses the value or drops the entry.
+            pub fn from_identifier(
+                context: &crate::DecodeContext,
+                id: &crate::Identifier,
+            ) -> Option<Self> {
+                context
+                    .names(RegistryTable::$table)?
+                    .slots
+                    .get(id.as_str())
+                    .copied()
+                    .map(Self)
+            }
+        }
+    )*};
+}
+
+identifier_lookups! {
+    BlockKey => Blocks, "block";
+    ItemKey => Items, "item";
+    FluidKey => Fluids, "fluid";
+    EntityTypeKey => EntityTypes, "entity type";
+}
+
+/// The installed registry tables, for the attachment codecs' contexts: whatever this thread's
+/// installation has resolved so far, read at each encode or decode and never cached.
+pub(crate) fn registry_tables() -> RegistryTables {
+    RegistryTables {
+        blocks: resolved_block_keys()
+            .get()
+            .map(|blocks| blocks.names.clone()),
+        items: resolved_items().get().cloned(),
+        fluids: crate::parts::resolved_fluids().get().cloned(),
+        entity_types: resolved_entity_types()
+            .get()
+            .map(|types| types.names().clone()),
     }
 }
 

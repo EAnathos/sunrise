@@ -97,6 +97,9 @@ pub fn install_parts(
 
 /// Consume owned declarations and derive the lookup indexes here, never from caller bits.
 pub fn install_input(input: super::installation::InstalledInput) {
+    sunrise_mod_runtime::attachments::install_registry_tables_source(
+        crate::content::registry_keys::registry_tables,
+    );
     let mut installed: Installed = input.into();
     static EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     installed.epoch = EPOCHS.fetch_add(1, Ordering::Relaxed);
