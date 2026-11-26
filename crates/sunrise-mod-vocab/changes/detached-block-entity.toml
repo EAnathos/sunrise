@@ -1,0 +1,10 @@
+ids = [
+    "method:prelude::BlockEntitiesClientHost::new_block_entity",
+    "method:SceneBlockEntity::view",
+    "method:SceneBlockEntity::at",
+    "type:SceneBlockEntity.pos",
+    "hook:block_entity.pos",
+    "type:BlockEntityEvent.pos",
+]
+why = "A client mod can build a block entity owned by a mod rather than placed in a level (carried blocks, scenes) from a state and an update tag with ClientHost::new_block_entity, as EntityBlock.newBlockEntity(pos, state) then handleUpdateTag, and lend it as a BlockEntityDataView with SceneBlockEntity::view (#5877). SceneBlockEntity now carries a pos, set with SceneBlockEntity::at. The block_entity hook receives the position newBlockEntity gets as event.pos."
+migrate = "Destructure BlockEntityEvent with .. for the added pos field. SceneBlockEntity::new places the entity at the origin; call .at(pos) to give it another. Rebuild native mods against this SDK."

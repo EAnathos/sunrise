@@ -1,26 +1,47 @@
 //! Owned drawing data for a screen scene, separate from live world entities.
 
 use crate::{
-    BlockState, Compound, Identifier, ItemStack, ResidentBlockEntityReadOnly,
-    item::containers::ModBlockEntityFields,
+    BlockEntityDataView, BlockPos, BlockState, Compound, Identifier, ItemStack,
+    ResidentBlockEntityReadOnly, item::containers::ModBlockEntityFields,
 };
 
-/// A mod block entity's type and public fields supplied to a screen's drawing Part.
+/// A block entity owned by a mod, not placed in a level: Ponder scenes, carried blocks.
+/// It holds a mod block entity's type, position and public fields, and is drawn by a screen's
+/// drawing Part or lent as a [`BlockEntityDataView`] with [`Self::view`]. A client mod builds
+/// one from a state and an update tag with `ClientHost::new_block_entity`.
 /// This is not a live entity: internal cache and revision identities never cross the API.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
 pub struct SceneBlockEntity {
-    /// The immutable type id of the temporary drawing entity.
+    /// The immutable type id of the detached entity.
     pub id: Identifier,
+    /// Where it stands: the position `EntityBlock.newBlockEntity(pos, state)` was given, in
+    /// the coordinates of its owner (a scene's or a contraption's own, not a level's).
+    pub pos: BlockPos,
     /// Saved fields, item slots and menu data, in their existing public form.
     pub fields: ModBlockEntityFields,
 }
 
 impl SceneBlockEntity {
-    /// Describe an entity to draw without retaining a world entity or its cache identity.
+    /// Describe an entity to draw without retaining a world entity or its cache identity,
+    /// at the origin; [`Self::at`] places it.
     pub fn new(id: Identifier, fields: ModBlockEntityFields) -> Self {
-        Self { id, fields }
+        Self {
+            id,
+            pos: BlockPos::default(),
+            fields,
+        }
+    }
+    /// The same entity standing at `pos`.
+    pub fn at(mut self, pos: BlockPos) -> Self {
+        self.pos = pos;
+        self
+    }
+    /// The entity's data lent as the view the engine lends to block-entity callbacks, to
+    /// read its id, `nbt`, item slots and menu data like a placed one's.
+    pub fn view(&self) -> BlockEntityDataView<'_> {
+        BlockEntityDataView::new(self)
     }
 }
 

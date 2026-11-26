@@ -15,6 +15,31 @@ pub trait BlockEntitiesHost {
     /// data reads find nothing until the row is put back.
     fn block_entity_identity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef>;
 }
+/// The client host's methods of the `block_entities` area, implemented by the game and reached through [`crate::ClientHost`].
+#[sunrise_mod_api_macros::host_area]
+pub trait BlockEntitiesClientHost {
+    /// Side: client.
+    /// A block entity of `state` standing at `pos` but not in any level, built as a client
+    /// builds the one it receives: `EntityBlock.newBlockEntity(pos, state)` and then
+    /// `handleUpdateTag(update_tag)`. The block of `state` gives the type, so the caller need
+    /// not know its id. A mod's block entity starts with the data of its `block_entity` hook
+    /// (which receives `pos`, fired as for a placed block), and `update_tag` is merged in as a
+    /// client's copy merges a sent tag (`loadWithComponents`). A vanilla block entity keeps
+    /// `update_tag` as its `nbt`, under its own type id. `None` for a state whose block has no
+    /// block entity, or one the game does not know. [`SceneBlockEntity::view`] lends it as the
+    /// view block-entity callbacks get, and its `pos` reports `pos`.
+    ///
+    /// Client only: it rebuilds block entities carried by a moving structure for drawing (a
+    /// contraption's blocks). The server keeps the full saved form of what it carries, so
+    /// it needs no such call. The game's own `block_entity` hook fires for each call, so a
+    /// listener sees the same moment as at a placement.
+    fn new_block_entity(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        update_tag: &Compound,
+    ) -> Option<SceneBlockEntity>;
+}
 /// The handles' reads of the `block_entities` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
 #[doc(hidden)]

@@ -212,6 +212,9 @@ mod client_mining_predict;
 mod client_narrator;
 #[cfg(test)]
 mod client_narrator_tests;
+mod client_new_block_entity;
+#[cfg(test)]
+mod client_new_block_entity_tests;
 mod client_options;
 mod client_packet;
 mod client_packet_send;

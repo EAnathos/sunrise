@@ -15,6 +15,9 @@ declared later in `blocks`. The type defines the save ID, wire type
 and valid blocks; `block_entity` returns only initial `Compound` data (or none for an empty compound). It is fired
 inside the write that creates the entity (`LevelChunk.setBlockState`) and receives the read-only level, a `LevelSide`,
 on a server and on a client of one.
+`event.pos` is the position `newBlockEntity(pos, state)` gets. A client mod can also build a block entity that is
+not in any level, from a state and an update tag, with `ClientHost::new_block_entity`; the same hook runs, and the
+resulting `SceneBlockEntity` lends its data as a view with `view()`.
 Unknown blocks, duplicate types (including built-in keys), overlapping membership and attempts
 to reassign an existing vanilla block are refused at load. Refused native block, item or block entity declarations stop startup, as does unreadable
 known-components input; the game does not fall back to vanilla content. An explicitly declared mod

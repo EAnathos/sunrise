@@ -1,0 +1,1 @@
+sunrise-client game::native_hooks::client_new_block_entity_tests::tests::a_client_builds_a_detached_block_entity_from_a_state_and_an_update_tag lib daily resources
