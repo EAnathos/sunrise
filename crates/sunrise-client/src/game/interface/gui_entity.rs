@@ -91,6 +91,19 @@ impl Game<'_> {
         entity: &GuiEntity,
         view: GuiEntityView,
     ) -> Result<(), GuiEntityError> {
+        self.native_draw_entity_clipped(batch, entity, view, view.rect)
+    }
+
+    /// [`Self::native_draw_entity`] with its own depth pass cut at `clip` (`[x0, y0, x1, y1]`,
+    /// screen GUI pixels) in place of `view.rect`: a `GuiCanvas` poses the vertices afterwards,
+    /// so it passes the posed box's bounds.
+    pub(in crate::game) fn native_draw_entity_clipped(
+        &self,
+        batch: &mut HudBatch,
+        entity: &GuiEntity,
+        view: GuiEntityView,
+        clip: [f32; 4],
+    ) -> Result<(), GuiEntityError> {
         // A client's call: a logical server (the integrated server thread too) has no screen.
         if self.is_logical_server() {
             return Err(GuiEntityError::Unavailable);
@@ -99,7 +112,7 @@ impl Game<'_> {
             return Err(GuiEntityError::BadView);
         }
         let mut scratch = SCRATCH.with_borrow_mut(std::mem::take);
-        let result = self.draw_entity_with(batch, entity, view, &mut scratch);
+        let result = self.draw_entity_with(batch, entity, view, clip, &mut scratch);
         SCRATCH.with_borrow_mut(|kept| *kept = scratch);
         result
     }
@@ -109,6 +122,7 @@ impl Game<'_> {
         batch: &mut HudBatch,
         entity: &GuiEntity,
         view: GuiEntityView,
+        clip: [f32; 4],
         scratch: &mut Scratch,
     ) -> Result<(), GuiEntityError> {
         let rect = view.rect;
@@ -155,7 +169,7 @@ impl Game<'_> {
             batch.quad_3d(p, uv, color);
         }
         let end = batch.vertices.len();
-        batch.depth_glint_since(start, end, rect);
+        batch.depth_glint_since(start, end, clip);
         Ok(())
     }
 
