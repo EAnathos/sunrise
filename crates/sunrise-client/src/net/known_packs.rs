@@ -1,6 +1,7 @@
 //! The known packs of configuration: which of the server's packs the client names, and the
 //! registry entries it then fills from its own copy of them.
 use std::path::Path;
+use sunrise_core::identifier::valid_resource_file_path;
 use sunrise_protocol::packets::configuration as cfg;
 
 /// `KnownPacksManager.trySelectingPacks`: the packs of the server's list the
@@ -15,21 +16,6 @@ pub(super) fn select_known_packs(offered: Vec<cfg::KnownPack>) -> Vec<cfg::Known
         .collect()
 }
 
-fn valid_resource_segment(s: &str, allow_slash: bool) -> bool {
-    !s.is_empty()
-        && !s.starts_with('/')
-        && !s.ends_with('/')
-        && !s.contains("//")
-        && s.split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-        && s.bytes().all(|b| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || matches!(b, b'_' | b'-' | b'.')
-                || (allow_slash && b == b'/')
-        })
-}
-
 /// `RegistryDataCollector`: an entry of a pack both sides know comes without
 /// its data, which the client reads from its own copy of the pack
 /// (`data/<namespace>/<registry path>/<path>.json`, `Registries.elementsDirPath`).
@@ -38,7 +24,7 @@ pub(super) fn fill_known_entries(r: &mut cfg::RegistryData, resources: &Path) {
         .registry
         .split_once(':')
         .unwrap_or(("minecraft", r.registry.as_str()));
-    if !valid_resource_segment(registry_ns, false) || !valid_resource_segment(registry_path, true) {
+    if !valid_resource_file_path(registry_ns, registry_path) {
         return;
     }
     let dir = if registry_ns == "minecraft" {
@@ -51,7 +37,7 @@ pub(super) fn fill_known_entries(r: &mut cfg::RegistryData, resources: &Path) {
             .id
             .split_once(':')
             .unwrap_or(("minecraft", entry.id.as_str()));
-        if !valid_resource_segment(ns, false) || !valid_resource_segment(path, true) {
+        if !valid_resource_file_path(ns, path) {
             continue;
         }
         let file = resources
@@ -65,5 +51,51 @@ pub(super) fn fill_known_entries(r: &mut cfg::RegistryData, resources: &Path) {
         if let Some(json) = json {
             entry.data = Some(sunrise_client_core::json_nbt::json_to_nbt(&json));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sunrise_core::nbt::Tag;
+
+    #[test]
+    fn known_entries_only_fill_from_valid_resource_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data/minecraft/fixture/nested");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("entry.json"), "7").unwrap();
+
+        let mut registry = cfg::RegistryData {
+            registry: "minecraft:fixture".into(),
+            entries: [
+                "minecraft:/nested/entry",
+                "minecraft:nested//entry",
+                "minecraft:nested/../nested/entry",
+                "nested/entry",
+            ]
+            .into_iter()
+            .map(|id| cfg::RegistryEntry {
+                id: id.into(),
+                data: None,
+            })
+            .collect(),
+        };
+        fill_known_entries(&mut registry, root.path());
+        let (valid_entry, invalid_entries) = registry.entries.split_last().unwrap();
+        for entry in invalid_entries {
+            assert_eq!(entry.data, None, "{}", entry.id);
+        }
+        assert_eq!(valid_entry.data, Some(Tag::Int(7)));
+
+        let mut invalid_registry = cfg::RegistryData {
+            registry: "minecraft:fixture//nested".into(),
+            entries: vec![cfg::RegistryEntry {
+                id: "entry".into(),
+                data: None,
+            }],
+        };
+        fill_known_entries(&mut invalid_registry, root.path());
+        assert_eq!(invalid_registry.entries[0].data, None);
     }
 }

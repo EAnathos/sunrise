@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sunrise_client::world::World;
 use sunrise_core::dimension::Dimension as LevelDimension;
 use sunrise_core::geometry::{Aabb, Direction, Vec3};
-use sunrise_core::identifier::Identifier;
+use sunrise_core::identifier::{Identifier, valid_resource_file_path};
 use sunrise_core::position::BlockPos;
 use sunrise_core::random::{
     InvalidBound, LegacyRandom, PositionalRandom, RandomSource as EngineRandomSource,
@@ -638,28 +638,13 @@ impl PlacementContext for DatapackReadWorld<'_, '_> {
     }
 }
 
-fn valid_resource_segment(s: &str, allow_slash: bool) -> bool {
-    !s.is_empty()
-        && !s.starts_with('/')
-        && !s.ends_with('/')
-        && !s.contains("//")
-        && s.split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-        && s.bytes().all(|b| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || matches!(b, b'_' | b'-' | b'.')
-                || (allow_slash && b == b'/')
-        })
-}
-
 fn read_builtin_state_provider(
     resources: &std::path::Path,
     name: &str,
     bundle: &mut Option<Option<serde_json::Map<String, serde_json::Value>>>,
 ) -> Option<String> {
     let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
-    if !valid_resource_segment(ns, false) || !valid_resource_segment(path, true) {
+    if !valid_resource_file_path(ns, path) {
         return None;
     }
     let file = resources
@@ -1198,6 +1183,44 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn built_in_state_providers_only_load_from_valid_resource_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let resources = root.path();
+        write(
+            &resources.join("data/minecraft/worldgen/block_state_provider/nested/entry.json"),
+            r#"{"source":"disk"}"#,
+        );
+        write(
+            &resources.join("worldgen/state_providers.json"),
+            r#"{"entry":{"source":"bundle"}}"#,
+        );
+        let mut bundle = None;
+        for name in [
+            "minecraft:/nested/entry",
+            "minecraft:nested//entry",
+            "minecraft:nested/../nested/entry",
+        ] {
+            assert_eq!(
+                read_builtin_state_provider(resources, name, &mut bundle),
+                None,
+                "{name}"
+            );
+            assert!(
+                bundle.is_none(),
+                "invalid paths must skip the bundle lookup: {name}"
+            );
+        }
+        assert_eq!(
+            read_builtin_state_provider(resources, "nested/entry", &mut bundle).as_deref(),
+            Some(r#"{"source":"disk"}"#),
+        );
+        assert_eq!(
+            read_builtin_state_provider(resources, "minecraft:entry", &mut bundle).as_deref(),
+            Some(r#"{"source":"bundle"}"#),
+        );
     }
 
     /// A hostile mod RNG that returns an out-of-range value from `next_int_bound`: must return

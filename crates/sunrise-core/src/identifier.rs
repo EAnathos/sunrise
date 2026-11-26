@@ -45,6 +45,15 @@ fn validate_parts(namespace: &str, path: &str) -> Result<(), IdentifierError> {
     Ok(())
 }
 
+/// Check already split identifier parts for a pack file lookup, without normalizing them.
+/// The namespace must be one nonempty component, and the slash-separated path must contain
+/// only nonempty components other than `.` and `..`, as in `FileUtil.decomposePath`.
+pub fn valid_resource_file_path(namespace: &str, path: &str) -> bool {
+    !matches!(namespace, "" | ".")
+        && validate_parts(namespace, path).is_ok()
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 const DEFAULT_NAMESPACE: &str = "minecraft";
 
 fn split_identifier(text: &str) -> (Option<&str>, &str) {
@@ -157,6 +166,32 @@ impl TryFrom<String> for Identifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_file_paths_require_relative_nonempty_components() {
+        for namespace in ["", ".", "..", "example/mod", "Example"] {
+            assert!(
+                !valid_resource_file_path(namespace, "entry"),
+                "{namespace:?}"
+            );
+        }
+        for path in [
+            "",
+            "/nested/entry",
+            "nested/",
+            "nested//entry",
+            "nested/.",
+            "nested/..",
+            "nested\\entry",
+        ] {
+            assert!(!valid_resource_file_path("example", path), "{path:?}");
+        }
+        assert!(valid_resource_file_path(
+            "example.mod",
+            "nested-1/entry_2.3"
+        ));
+        assert!(valid_resource_file_path("example", "nested/entry."));
+    }
 
     /// `Identifier.isValidNamespace` rejects the namespace `..` and nothing else that has valid
     /// characters: `.`, `...` and `a.b` stay valid, and `..` stays valid as a path.
