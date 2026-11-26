@@ -730,6 +730,39 @@ pub trait WorldDrawContext {
     ) -> Result<(), DrawError> {
         unimplemented!("WorldDrawContext::name_tag")
     }
+    /// Draws `text` as [`BlockEntityDrawContext::text`] does, through the same glyph path, under
+    /// a pose of the mod's own: `pose` (row-major 3×4, as [`ModelInstance::transform`]) placed
+    /// at world position `origin`, the camera subtracted in `f64`. The line lies in the pose's
+    /// x-y plane, one unit a font pixel, y down, its left end at [`WorldTextOptions::at`],
+    /// read from +z: a sign's `scale(1/64, -1/64, 1/64)` for letters 8 pixels high, a name
+    /// tag's camera rotation ([`WorldRenderView::camera_rotation`]) and
+    /// `scale(0.025, -0.025, 0.025)` for a camera-facing line, then any roll, tilt or fixed
+    /// facing of the mod's own (`PoseStack.mulPose`, as `RenderLevelStageEvent` mods turn
+    /// their pose before `Font.drawInBatch`). Styles are drawn as name tags and text displays
+    /// draw them: each span's colour, bold, italic, underline, strikethrough, obfuscated, its
+    /// font, inline objects and `§` codes, right-to-left text in visual order. `options` are
+    /// `Font.drawInBatch`'s colour, shadow, backdrop, light and display mode, plus
+    /// [`WorldTextOptions::glowing`] and [`WorldTextOptions::outline`] as glowing sign text
+    /// (`Font.drawInBatch8xOutline`). Depth-tested text draws with the world's name tags, far to
+    /// near by `origin`, and see-through text over everything after them, whatever the stage.
+    /// Returns the width drawn, in font pixels (`Font.width`, rounded up).
+    /// Refuses a non-finite `origin`, `pose` or `options.at` ([`DrawError::NonFinite`]); on
+    /// `Err` nothing is drawn. Only visible text and styles are used, not click, hover or
+    /// opaque metadata.
+    fn text(
+        &mut self,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        text: &Text,
+        options: WorldTextOptions,
+    ) -> Result<f32, DrawError> {
+        unimplemented!("WorldDrawContext::text")
+    }
+    /// The width of `text` in font pixels as [`Self::text`] draws it, styles included
+    /// (`Font.width`), to lay a line out (centre it at minus half its width) before drawing it.
+    fn text_width(&self, text: &Text) -> f32 {
+        unimplemented!("WorldDrawContext::text_width")
+    }
     /// Draw every valid visible copy in `instances` of the resolved `model`.
     ///
     /// One batch per model. The engine uploads only the instance records on the opaque

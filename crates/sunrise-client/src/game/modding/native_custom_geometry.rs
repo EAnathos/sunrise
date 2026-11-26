@@ -5,7 +5,7 @@ use crate::game::host::draw::GameWorldDrawContext;
 use glam::{DVec3, Mat4, Vec3};
 use mod_api::{
     DrawError, InstanceError, ModelInstance, ModelRef, NameTagOptions, PipelineDrawError,
-    PipelineQuad, RenderLevelStage, RenderPipelineRef, WorldLine, WorldQuad,
+    PipelineQuad, RenderLevelStage, RenderPipelineRef, WorldLine, WorldQuad, WorldTextOptions,
 };
 use sunrise_client::mesher::Vertex;
 use sunrise_client::screen_effects::{CameraQuads, sampling};
@@ -369,6 +369,57 @@ impl Game<'_> {
         draw.label(from_camera.length_squared(), &world, &see_through);
         self.text_patches.borrow_mut().append(&mut patches);
         Ok(())
+    }
+    /// A mod's posed text, as a block entity's text is drawn (`world_text_quads`), under
+    /// `pose` (row-major 3×4) at `origin`, the camera subtracted in `f64`. Depth tested, it
+    /// draws with the labels the world's name tags draw with, far to near by `origin`, full
+    /// bright when `glowing` (`LightCoordsUtil.FULL_BRIGHT`, as glowing sign text) and otherwise
+    /// in `light`. See-through (`Font.DisplayMode.SEE_THROUGH`, `RenderPipelines.TEXT_SEE_THROUGH`:
+    /// no depth test, no lightmap), with the labels' copies over everything. Refused whole,
+    /// before layout, for an `origin`, `pose` or `at` that is not finite.
+    pub(super) fn native_world_text(
+        &self,
+        draw: &mut WorldGeometry,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        text: &mod_api::Text,
+        options: WorldTextOptions,
+    ) -> Result<f32, DrawError> {
+        draw.check_label(origin)?;
+        if !pose.iter().chain(&options.at).all(|v| v.is_finite()) {
+            return Err(DrawError::NonFinite);
+        }
+        let text = sunrise_client_lib::api_text::to_engine_inprocess(text);
+        let from_camera = DVec3::from(origin) - DVec3::from(draw.camera());
+        let pose =
+            Mat4::from_translation(from_camera.as_vec3()) * world_geometry::row_major_3x4(pose);
+        let hud = |c: u32| {
+            sunrise_client::hud::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
+        };
+        let look = super::native_block_entity_draw::TextLook {
+            color: hud(options.color),
+            shadow: options.shadow,
+            outline: options.outline.map(hud),
+            background: hud(options.background),
+        };
+        let (layer, light) = if options.see_through {
+            (2, 0)
+        } else {
+            let light = if options.glowing { 0xFF } else { options.light };
+            (0, sunrise_client::block_entity_render::vertex_light(light))
+        };
+        let mut quads = Vec::new();
+        let width = self.world_text_quads(&text, options.at, look, pose, |quad| {
+            quads.extend(quad.map(|v| Vertex { layer, light, ..v }));
+            true
+        });
+        let (world, see_through): (&[Vertex], &[Vertex]) = if options.see_through {
+            (&[], &quads)
+        } else {
+            (&quads, &[])
+        };
+        draw.label(from_camera.length_squared(), world, see_through);
+        Ok(width)
     }
     /// Submit unlit ARGB world lines atomically. Invalid coordinates or widths leave the batch
     /// unchanged.
