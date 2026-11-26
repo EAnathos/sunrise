@@ -792,6 +792,12 @@ mod tests {
     #[ignore = "daily"]
     fn archive_world_override_loads_over_real_prepared_tables_without_unpacking()
     -> crate::Result<()> {
+        if !crate::test_process::isolated(concat!(
+            "assets::tests::",
+            stringify!(archive_world_override_loads_over_real_prepared_tables_without_unpacking)
+        )) {
+            return Ok(());
+        }
         use crate::{
             packs::{self, Pack, Source},
             resource_source::{ResourceRoot, ResourceSource},
@@ -863,15 +869,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn always_edible_and_consume_effects_loaded() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/sunrise-client/26.3");
-        if !root.join("items.json").exists() {
+        if !crate::test_process::isolated(concat!(
+            "assets::tests::",
+            stringify!(always_edible_and_consume_effects_loaded)
+        )) {
             return;
         }
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SUNRISE_TEST_RESOURCES").expect("SUNRISE_TEST_RESOURCES is required"),
+        );
+        let defaults =
+            sunrise_world::item_defaults::read(&root).expect("prepared items.json is required");
         let assets = crate::assets::Assets::load(&root).unwrap();
         let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
-        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
             assets.registry,

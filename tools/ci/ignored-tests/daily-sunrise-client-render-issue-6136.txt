@@ -1,0 +1,2 @@
+# #6136: prepared consumable report fixture, run in a fresh process.
+sunrise-client-render assets::tests::always_edible_and_consume_effects_loaded lib daily resources
