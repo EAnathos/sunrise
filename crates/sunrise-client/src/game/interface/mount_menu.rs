@@ -97,8 +97,15 @@ impl Game<'_> {
             show_saddle: shows_saddle(species),
             show_armor,
         };
-        let new_instance =
-            self.screen == Screen::Inventory && self.mount_menu.opened_mob() != Some(mount.mob);
+        let new_instance = self.screen == Screen::Inventory;
+        if new_instance
+            && self.mount_menu.opened_mob() == Some(mount.mob)
+            && self.remote_menu_type().is_none()
+        {
+            // Refresh the current local receiver, not its screen instance.
+            self.mount_menu.open = Some(mount);
+            return;
+        }
         let height = self.stock_container_height(None, None, None, None);
         let view = self.staged_container_view(None, None, mount.slot_count(), (None, height), None);
         let outcome = self.transition_screen_with_view(

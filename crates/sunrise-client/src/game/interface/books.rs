@@ -350,13 +350,13 @@ impl Game<'_> {
     }
     /// Opens `screen` (through `open_screen_overlay`: a mod may keep it shut).
     pub(super) fn open_book(&mut self, screen: BookScreen) {
-        self.open_book_overlay(screen, |_| {});
+        self.open_book_overlay(screen, |_, _| {});
     }
 
     fn open_book_overlay(
         &mut self,
         screen: BookScreen,
-        before: impl FnOnce(&mut Self),
+        before: impl FnOnce(&mut Self, ScreenOpenOutcome),
     ) -> ScreenOpenOutcome {
         self.open_screen_overlay_with(screen.id(), before, |game| {
             game.book = Some(screen);
@@ -1179,7 +1179,7 @@ impl Game<'_> {
     pub(super) fn remote_open_lectern(
         &mut self,
         key: (i32, i32, i32),
-        before: impl FnOnce(&mut Self),
+        before: impl FnOnce(&mut Self, ScreenOpenOutcome),
     ) -> ScreenOpenOutcome {
         self.open_book_overlay(
             BookScreen::View {

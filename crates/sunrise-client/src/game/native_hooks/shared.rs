@@ -719,13 +719,15 @@ impl Game<'_> {
         id: &'static str,
         open: impl FnOnce(&mut Self),
     ) -> bool {
-        self.open_screen_overlay_with(id, |_| {}, open) == ScreenOpenOutcome::Opened
+        self.open_screen_overlay_with(id, |_, _| {}, open) == ScreenOpenOutcome::Opened
     }
 
+    /// `before` sees the decided outcome, before the overlay or its replacement
+    /// applies. A veto runs neither callback.
     pub(super) fn open_screen_overlay_with(
         &mut self,
         id: &'static str,
-        before: impl FnOnce(&mut Self),
+        before: impl FnOnce(&mut Self, ScreenOpenOutcome),
         open: impl FnOnce(&mut Self),
     ) -> ScreenOpenOutcome {
         let decision = if self.screen_hooks_heard() {
@@ -746,16 +748,16 @@ impl Game<'_> {
         match decision {
             ScreenDecision::Keep => return ScreenOpenOutcome::Vetoed,
             ScreenDecision::ModScreen(mod_id) => {
-                before(self);
+                before(self, ScreenOpenOutcome::Redirected);
                 self.apply_screen(Screen::Mod, Some(mod_id));
                 return ScreenOpenOutcome::Redirected;
             }
             ScreenDecision::Vanilla(target) => {
-                before(self);
+                before(self, ScreenOpenOutcome::Redirected);
                 self.open_screen_target(target);
                 return ScreenOpenOutcome::Redirected;
             }
-            ScreenDecision::Open => before(self),
+            ScreenDecision::Open => before(self, ScreenOpenOutcome::Opened),
         }
         open(self);
         self.release_mappings_on_screen_open();

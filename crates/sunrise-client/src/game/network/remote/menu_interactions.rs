@@ -803,18 +803,27 @@ impl Game<'_> {
             None
         };
 
-        let install = |game: &mut Self| {
+        let prepare = |game: &mut Self, accepted: bool| {
+            if !accepted {
+                // Dismiss the server's candidate without showing it or
+                // transitioning through Playing before the replacement.
+                reject(game, true);
+                return false;
+            }
             if replaces {
                 game.pad_clear_focus();
                 game.discard_remote_menu();
             }
             game.recipe_ui.reset_screen();
             game.set_prepared_remote_menu(Some((container, menu.clone())), title, snapshot.clone());
+            true
         };
         let is_native = native.is_some();
         let merchant = matches!(&staged, StagedMenu::Station(s) if s.kind == Kind::Merchant);
         let outcome = if let StagedMenu::Lectern(key) = staged {
-            self.remote_open_lectern(key, install)
+            self.remote_open_lectern(key, |game, outcome| {
+                prepare(game, outcome == ScreenOpenOutcome::Opened);
+            })
         } else {
             let (slots, native_size, station) = match &staged {
                 StagedMenu::Crafting => (36 + 9 + 1, None, None),
@@ -866,14 +875,9 @@ impl Game<'_> {
                 self.screen == Screen::Inventory,
                 Some((view, is_native)),
                 |game, accepted| {
-                    if accepted != Some(Screen::Inventory) {
-                        // Explicitly dismiss the server's candidate, as in
-                        // AbstractContainerScreen.onClose, without showing it or
-                        // transitioning through Playing before the replacement.
-                        reject(game, true);
+                    if !prepare(game, accepted == Some(Screen::Inventory)) {
                         return;
                     }
-                    install(game);
                     game.craft_size = 2;
                     game.container = None;
                     match staged {
