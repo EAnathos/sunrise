@@ -33,9 +33,10 @@ accepted event state, not the original request. [Staged registration](load-phase
 discards the failed callback's declarations. On a journaled action its failed writes do not join
 the action; this is not a rollback of arbitrary external or mod-owned side effects. A failed
 [chunk-disk job](../how-to/world/chunk-data.md) cannot publish that job's edits, while the other
-listeners' accepted edits still can. An attachment codec refusal rejects only that operation and
-does not disable the listener; an error encoding or writing the disk record itself is separate,
-and can keep that record from being saved.
+listeners' accepted edits still can. A decode refusal rejects only that operation and does not
+disable the listener. An attachment's encoder runs when its holder is saved, not at `set`, so its
+error loses that key from the save instead of failing an operation; an error writing the disk
+record itself is separate, and can keep that record from being saved.
 
 ## Listener priority and cancellation
 

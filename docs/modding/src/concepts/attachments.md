@@ -28,8 +28,9 @@ Reads and `set` need `T: Send + Sync + 'static`; `remove` also needs `Clone` to 
 previous value. `get` inserts the default when no value is stored and lends `&T` to a read
 closure, which returns only what it projects; copy what you need beyond the call. To inspect
 without creating a default, use `has` or `get_existing`; neither allocates a holder map, and
-`has` can report a saved entry even before it's decoded. `set` runs the persistence codec, if supplied, before changing the stored
-value. The same ID cannot be decoded as two different Rust types.
+`has` can report a saved entry even before it's decoded. `set` stores the value and marks its
+holder for saving; it does not run the persistence codec, which runs when the holder is saved.
+The same ID cannot be decoded as two different Rust types.
 
 ```rust,ignore
 use mod_api::{AttachmentKey, Holder};
@@ -51,9 +52,30 @@ relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder
 the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
 loaded chunks and block entities. Read-only level hosts cannot access attachments.
 
-Call `.serialize(codec)` on the descriptor to persist the value as a compound: saving encodes the
-value as it is then, including changes made through its interior mutability. Without a codec the
-value is lost on unload or restart. Unknown mods' encoded entries survive load and save without
+Call `.serialize(codec)` on the descriptor to persist the value as a compound. The codec's
+`encode(&T, &EncodeContext) -> Result<Option<Compound>, AttachmentError>` runs when the holder is
+saved (NeoForge's `serializeAttachments`), on the server thread and never on a region writer, so
+it writes the value as it is then, including changes made through its interior mutability. It
+also runs when a copy is made for a respawn or conversion. `Ok(None)` writes nothing for the key.
+`decode(&Compound, &DecodeContext)` runs when a saved value is first read. Without a codec the
+value is lost on unload or restart.
+
+**An encode that fails loses its key at save.** A refusal is not seen when you call `set`: the
+value is accepted, and if its encoder then returns an error or `Ok(None)` at the next save, the
+save goes through without that key, any older saved copy of it is gone, and the error is logged
+naming the mod, the attachment and the holder. Other keys and the rest of the record are
+unaffected. Check a value before `set`, not in the encoder.
+
+The contexts give a codec the registry lookups NeoForge hands its serializers through a
+`HolderLookup.Provider`: `ItemKey::to_identifier(&EncodeContext)` and
+`ItemKey::from_identifier(&DecodeContext, &Identifier)`, and the same on `BlockKey`, `FluidKey`
+and `EntityTypeKey`. Registries are fixed for a server's lifetime, so a value may hold holders
+or ids between saves; it must not hold a name-to-number map built from these lookups and kept
+across a restart, because the numbers behind a key belong to one run. A context offers no world
+reads and no host. In a sync codec's encoder, `EncodeContext::initial_sync()` is true while a
+client's first snapshot of the holder is built and false for later changes.
+
+Unknown mods' encoded entries survive load and save without being decoded. Unknown mods' encoded entries survive load and save without
 being decoded. Holder data is stored under `sunrise:attachments`, by namespace and name; each level
 uses the dimension's `data/sunrise/attachments.dat` file rather than `level.dat`. See
 `Holder::Entity` in the [generated API reference](../reference/api.md) for entity persistence

@@ -1,0 +1,23 @@
+ids = [
+    "type:AttachmentCodec",
+    "type:EncodeContext",
+    "type:DecodeContext",
+    "handle:EncodeContext::empty",
+    "handle:EncodeContext::initial_sync",
+    "handle:DecodeContext::empty",
+    "handle:BlockKey::to_identifier",
+    "handle:BlockKey::from_identifier",
+    "handle:ItemKey::to_identifier",
+    "handle:ItemKey::from_identifier",
+    "handle:FluidKey::to_identifier",
+    "handle:FluidKey::from_identifier",
+    "handle:EntityTypeKey::to_identifier",
+    "handle:EntityTypeKey::from_identifier",
+]
+why = "Attachment codecs take NeoForge's shape (IAttachmentSerializer.read/write with a HolderLookup.Provider): encode is fn(&T, &EncodeContext) -> Result<Option<Compound>, AttachmentError> and decode is fn(&Compound, &DecodeContext) -> Result<T, AttachmentError>. The contexts carry the resolved registry lookups (ItemKey, BlockKey, FluidKey and EntityTypeKey to and from their ids), and a sync encoder reads EncodeContext::initial_sync() as NeoForge's initialSync. The encoder now runs when the holder is saved (NeoForge's AttachmentHolder.serializeAttachments), on the server thread when the save snapshot is taken, and no longer at AttachmentKey::set. Saved files keep their envelope and still load."
+migrate = '''
+- Give each codec closure the context parameter: `encode: |value, ctx| Ok(Some(compound))` and `decode: |saved, ctx| ...`; named fns take `&EncodeContext` / `&DecodeContext` as a second argument. `encode` returns `Result<Option<Compound>, AttachmentError>`: wrap the compound in `Some`, or return `Ok(None)` to write nothing for that key.
+- Turn holders into ids in `encode` with `key.to_identifier(ctx)` and back in `decode` with `ItemKey::from_identifier(ctx, &id)` (likewise `BlockKey`, `FluidKey`, `EntityTypeKey`). Do not keep a name-to-number map built from them across a restart.
+- **A failing encode now loses that key at save instead of erroring at `set`.** `AttachmentKey::set` no longer runs the persistence encoder, so it cannot return `AttachmentError::Encode` for a value the codec would refuse; the encoder runs when the holder is saved, and one that returns an error or `Ok(None)` is left out of the save, any earlier saved copy of that key is dropped, and the error is logged with the mod, attachment and holder. Validate in your own code before `set` if you relied on the refusal; `AttachedStacks` still refuses an index or amount past `i32::MAX` before it writes.
+- A sync encoder that cared whether it was building the first snapshot of a holder reads `ctx.initial_sync()`.
+'''
