@@ -219,7 +219,7 @@ pub struct ProgramSources<'a> {
     pub fragment: &'a str,
 }
 
-/// Default vertex inputs (`PipelineVertexFormat::PositionTexColor`) in deterministic
+/// Default vertex inputs (`VertexFormat::position_tex_color` of a `RenderPipeline`) in deterministic
 /// sequential location order (`0..3`).
 pub const DEFAULT_VERTEX_INPUTS: [(&str, &str); 3] =
     [("Position", "vec3"), ("UV0", "vec2"), ("Color", "vec4")];
@@ -480,7 +480,7 @@ pub struct BuiltProgram {
     pub fragment_expanded: String,
 }
 
-/// Vertex & fragment `Glue` for `PipelineVertexFormat::PositionTexColor`.
+/// Vertex & fragment `Glue` for a `RenderPipeline`'s default vertex inputs.
 pub fn pipeline_glue<'a>(interface: InterfaceLimits, fragment_finish: Option<&'a str>) -> Glue<'a> {
     Glue {
         inputs: &DEFAULT_VERTEX_INPUTS,
