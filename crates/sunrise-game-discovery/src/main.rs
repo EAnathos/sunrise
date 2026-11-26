@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, BufRead},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use syn::{Attribute, Expr, Item, Lit, Meta, parse::Parser};
 
@@ -84,7 +84,8 @@ fn manifest_include(
         .parse2(expression.mac.tokens)
         .map_err(|e| e.to_string())?;
     let mut path = String::new();
-    for argument in arguments {
+    let mut manifest_end = None;
+    for (index, argument) in arguments.into_iter().enumerate() {
         match argument {
             Expr::Lit(syn::ExprLit {
                 lit: Lit::Str(value),
@@ -99,8 +100,23 @@ fn manifest_include(
                     return Ok(None);
                 }
                 path.push_str(manifest.to_str().ok_or("manifest directory is not UTF-8")?);
+                manifest_end = (index == 0).then_some(path.len());
             }
             _ => return Ok(None),
+        }
+    }
+    if cfg!(windows)
+        && let Some(end) = manifest_end
+        && let Some(suffix) = path[end..].strip_prefix(['/', '\\'])
+    {
+        // Joining a relative path lets the verbatim base normalize separators and `..`.
+        let relative = Path::new(suffix.trim_start_matches(['/', '\\']));
+        if matches!(
+            relative.components().next(),
+            Some(Component::Normal(_) | Component::CurDir | Component::ParentDir)
+        ) {
+            // Both the manifest and the suffix are already UTF-8.
+            return Ok(Some(manifest.join(relative).to_string_lossy().into_owned()));
         }
     }
     Ok(Some(path))
@@ -246,5 +262,30 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_include_joins_relative_suffix_on_verbatim_base() {
+        let manifest = Path::new(r"\\?\C:\workspace\crate");
+        let includes = [
+            quote::quote!(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/fixture.rs")),
+            quote::quote!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                r"\\..\",
+                "sha",
+                r"red\fixture.rs"
+            )),
+        ];
+        for include in includes {
+            assert_eq!(
+                manifest_include(include, manifest).unwrap().as_deref(),
+                Some(r"\\?\C:\workspace\shared\fixture.rs"),
+            );
+        }
     }
 }
