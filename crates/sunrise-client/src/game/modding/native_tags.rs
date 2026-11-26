@@ -81,60 +81,103 @@ where
     })
 }
 
-/// Read ordered bound tag members for a mod-declared static custom registry from the
-/// server's `WorldTables::pack_tags` or the client's received `UpdateTags` + synced ID table.
-pub(super) fn custom_tag_entries(
-    game: &super::Game<'_>,
+pub(super) enum CustomTag<'a> {
+    Unavailable,
+    Missing,
+    Server(&'a indexmap::IndexSet<String>),
+    Client {
+        raw_ids: &'a [i32],
+        entry_ids: &'a [Identifier],
+    },
+}
+
+impl CustomTag<'_> {
+    pub(super) fn entries(self) -> TagMembers<Identifier> {
+        let entries: Option<Vec<_>> = match self {
+            Self::Unavailable => return TagMembers::Unavailable,
+            Self::Missing => return TagMembers::Missing,
+            Self::Server(members) => members
+                .iter()
+                .map(|id| Identifier::parse(id).ok())
+                .collect(),
+            Self::Client { raw_ids, entry_ids } => client_tag_entries(raw_ids, entry_ids)
+                .map(|id| id.cloned())
+                .collect(),
+        };
+        entries.map_or(TagMembers::Unavailable, TagMembers::Members)
+    }
+
+    pub(super) fn contains(self, entry: &Identifier) -> Option<bool> {
+        match self {
+            Self::Unavailable => None,
+            Self::Missing => Some(false),
+            Self::Server(members) => Some(members.contains(entry.as_str())),
+            Self::Client { raw_ids, entry_ids } => {
+                let mut matched = false;
+                for id in client_tag_entries(raw_ids, entry_ids) {
+                    // A later invalid slot makes the tag unavailable even after a match.
+                    let id = id?;
+                    matched = matched || id == entry;
+                }
+                Some(matched)
+            }
+        }
+    }
+}
+
+fn client_tag_entries<'a>(
+    raw_ids: &'a [i32],
+    entry_ids: &'a [Identifier],
+) -> impl Iterator<Item = Option<&'a Identifier>> {
+    raw_ids
+        .iter()
+        .map(move |&raw_id| entry_ids.get(usize::try_from(raw_id).ok()?))
+}
+
+/// Select the authoritative tag for both enumeration and membership. Resolve the tag name
+/// on each read so keys first obtained after binding also see the current snapshot.
+pub(super) fn custom_tag<'a>(
+    game: Option<&'a super::Game<'_>>,
     registry: &str,
     tag: TagKey,
-) -> TagMembers<Identifier> {
+    sync: bool,
+    local_ids: &'a [Identifier],
+) -> CustomTag<'a> {
     mod_api::__private::with_tag_name(tag, |name| {
-        let Some(name) = name else {
-            return TagMembers::Unavailable;
+        let (Some(game), Some(name)) = (game, name) else {
+            return CustomTag::Unavailable;
         };
         if game.options.execution_role.is_client() {
-            let Some(remote) = game.remote.as_ref() else {
-                return TagMembers::Unavailable;
+            let Some(remote) = game.remote.as_ref().filter(|remote| remote.tags.is_some()) else {
+                return CustomTag::Unavailable;
             };
-            if remote.tags.is_none() {
-                return TagMembers::Unavailable;
-            }
             let Some(tags) = remote.registries.tags.get(registry) else {
-                // Only `sync(true)` registries receive remote tags; if the registry was synced
-                // with no tags bound, report Missing; otherwise Unavailable.
-                return if remote.custom_registries.has_registry(registry)
-                    || mod_api::__private::custom_registry_directories()
-                        .iter()
-                        .any(|dir| dir.id() == registry && dir.sync())
-                {
-                    TagMembers::Missing
+                // A synced registry can have no bound tags. An unsynced registry has no
+                // authoritative client tag data to query.
+                return if sync || remote.custom_registries.has_registry(registry) {
+                    CustomTag::Missing
                 } else {
-                    TagMembers::Unavailable
+                    CustomTag::Unavailable
                 };
             };
             let Some(raw_ids) = tags.get(name) else {
-                return TagMembers::Missing;
+                return CustomTag::Missing;
             };
-            return raw_ids
-                .iter()
-                .map(|&raw_id| remote.custom_registries.entry_id(registry, raw_id))
-                .collect::<Option<Vec<_>>>()
-                .map_or(TagMembers::Unavailable, TagMembers::Members);
+            // In-process connections skip registry ID sync and use the local frozen order.
+            let entry_ids = remote
+                .custom_registries
+                .entries(registry)
+                .unwrap_or(local_ids);
+            return CustomTag::Client { raw_ids, entry_ids };
         }
-        let Some(tables) = game.world_tables.as_ref() else {
-            return TagMembers::Unavailable;
+        let Some(tags) = game
+            .world_tables
+            .as_ref()
+            .and_then(|tables| tables.pack_tags.get(registry))
+        else {
+            return CustomTag::Unavailable;
         };
-        let Some(tags) = tables.pack_tags.get(registry) else {
-            return TagMembers::Unavailable;
-        };
-        let Some(members) = tags.get(name) else {
-            return TagMembers::Missing;
-        };
-        members
-            .iter()
-            .map(|id| Identifier::parse(id).ok())
-            .collect::<Option<Vec<_>>>()
-            .map_or(TagMembers::Unavailable, TagMembers::Members)
+        tags.get(name).map_or(CustomTag::Missing, CustomTag::Server)
     })
 }
 
@@ -206,16 +249,26 @@ macro_rules! impl_tags {
                 &self,
                 registry: &str,
                 tag: mod_api::TagKey,
+                sync: bool,
+                local_ids: &[mod_api::Identifier],
             ) -> mod_api::TagMembers<mod_api::Identifier> {
                 let $this = self;
                 let _ = &$this;
-                let game: Option<&$crate::game::Game<'_>> = $game;
-                match game {
-                    Some(game) => {
-                        $crate::game::native_tags::custom_tag_entries(game, registry, tag)
-                    }
-                    None => mod_api::TagMembers::Unavailable,
-                }
+                $crate::game::native_tags::custom_tag($game, registry, tag, sync, local_ids)
+                    .entries()
+            }
+            fn custom_tag_contains(
+                &self,
+                registry: &str,
+                tag: mod_api::TagKey,
+                sync: bool,
+                local_ids: &[mod_api::Identifier],
+                entry: &mod_api::Identifier,
+            ) -> Option<bool> {
+                let $this = self;
+                let _ = &$this;
+                $crate::game::native_tags::custom_tag($game, registry, tag, sync, local_ids)
+                    .contains(entry)
             }
         }
     };
@@ -253,6 +306,21 @@ mod tests {
 
     struct TagView<'a>(Option<&'a Items>);
     impl_tags!(TagView<'_>, view, view.0);
+
+    #[test]
+    fn client_custom_tag_membership_refuses_invalid_slots_even_after_a_match() {
+        let entry_ids = ["boiler:steam", "chemlib:oxygen"].map(|id| Identifier::parse(id).unwrap());
+        let tag = |raw_ids| CustomTag::Client {
+            raw_ids,
+            entry_ids: &entry_ids,
+        };
+        assert_eq!(tag(&[0]).contains(&entry_ids[0]), Some(true));
+        assert_eq!(tag(&[0]).contains(&entry_ids[1]), Some(false));
+        assert_eq!(tag(&[]).contains(&entry_ids[0]), Some(false));
+        assert_eq!(tag(&[0, 2]).contains(&entry_ids[0]), None);
+        assert_eq!(tag(&[0, -1]).contains(&entry_ids[0]), None);
+        assert_eq!(tag(&[0, 2]).entries(), TagMembers::Unavailable);
+    }
 
     #[test]
     fn registration_resolves_the_same_tag_key_without_loaded_membership() {

@@ -313,6 +313,10 @@ impl<T: Send + Sync + 'static> CustomRegistry<T> {
         self.entry_ids.get(entry_slot as usize)
     }
 
+    pub(crate) fn entry_ids(&self) -> &[Identifier] {
+        &self.entry_ids
+    }
+
     /// Iterate `(EntryKey<T>, &Identifier, &T)` in deterministic registration order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (EntryKey<T>, &Identifier, &T)> {
         let slot = self.slot;
@@ -356,7 +360,7 @@ impl<T: Send + Sync + 'static> RegistryDirectory for FrozenCustomRegistryDir<T> 
     }
 
     fn entry_ids(&self) -> &[Identifier] {
-        &self.0.entry_ids
+        self.0.entry_ids()
     }
 
     fn contains_id(&self, id: &str) -> bool {
