@@ -90,7 +90,7 @@ registry's current shared workflow reference and refreshes the caller without re
 removes old copied Sunrise release files, but leaves the manifest, commit history and tags alone; it needs a
 clean tree, so each file it replaces or removes can be restored from Git. Without `setup`, a release makes the
 same workflow changes in its own commit. Follow
-the [releasing guide](../../how-to/publish.md#releasing) to register and publish.
+the [publishing guide](../../how-to/publish.md) to register the repository and release.
 
 ## `check --build`
 

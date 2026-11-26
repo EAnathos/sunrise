@@ -140,7 +140,7 @@ cargo sunrise-mod check
 
 Before tagging a release, `cargo sunrise-mod check` in the project folder also reports any missing page
 information. The content template includes the shared release workflow caller. Follow
-[Releasing](../how-to/publish.md#releasing) to register and publish your mod.
+[Publishing your mod](../how-to/publish.md) to register your repository and release.
 
 `check` validates the project. To check a downloaded `.smod` after release, pass its path and keep its
 [release attestation](../reference/sdk/05-commands.md#check-a-released-package) beside it.

@@ -101,7 +101,7 @@ When a build stops on a package the lock doesn't pin, its error ends with that c
 [build log](../how-to/native-mods/04-what-the-launcher-does.md#build-log) shows the compiler's output when a build fails.
 
 The template also writes `.github/workflows/sunrise-release.yml`. To publish your mod, see
-[Releasing](../how-to/publish.md#releasing).
+[Publishing your mod](../how-to/publish.md): register the repository once, then release.
 
 ## 6. Run it
 
