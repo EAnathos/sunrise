@@ -24,7 +24,7 @@ use crate::check::{Problem, problem, translate_backends};
 use naga::ShaderStage;
 use naga::front::glsl::InterfaceLimits;
 use std::sync::LazyLock;
-use sunrise_glsl::{Expanded, Glue, Includes, Inputs, ResourceKind, Stages, Translated};
+use sunrise_glsl::{Expanded, Glue, Includes, Inputs, ResourceKind, Translated};
 
 /// The folder under `assets/<namespace>/` holding core shader programs (`.vsh` and `.fsh`).
 pub const CORE_FOLDER: &str = "shaders/core";
@@ -410,29 +410,14 @@ impl Default for Options<'_> {
     }
 }
 
-/// Result of [`translate`]: the validated naga program plus both stages' expanded GLSL text
+/// Result of [`translate`]: the validated naga program plus both stages' located GLSL expansions
 /// (allowing a linear-light renderer to re-translate the fragment stage with
 /// [`translate_linear_fragment`] without re-reading disk resources).
 #[derive(Debug)]
 pub struct BuiltProgram {
     pub translated: Translated,
-    pub vertex_expanded: String,
-    pub fragment_expanded: String,
-}
-
-/// Vertex & fragment `Glue` for [`VertexFormat::position_tex_color`](mod_vocab::VertexFormat::position_tex_color).
-pub fn pipeline_glue<'a>(interface: InterfaceLimits, fragment_finish: Option<&'a str>) -> Glue<'a> {
-    Glue {
-        inputs: DEFAULT_VERTEX_INPUTS.as_slice(),
-        prelude: "layout(location = 0) in vec3 hz_pos;\n\
-                  layout(location = 1) in vec2 hz_uv;\n\
-                  layout(location = 2) in vec4 hz_color;",
-        setup: "Position = hz_pos; UV0 = hz_uv; Color = hz_color;",
-        finish: "",
-        vertex_id: "int(gl_VertexIndex)",
-        fragment_finish,
-        interface,
-    }
+    pub vertex_expanded: Expanded,
+    pub fragment_expanded: Expanded,
 }
 
 /// What [`translate_inner`] and [`translate_linear_fragment`] both hand the translator for
@@ -885,8 +870,8 @@ pub fn translate_oit(
 /// Expand both stages ([`Expanded`]), refuse what the guard and the vertex inputs refuse, and
 /// translate the program, once more with the linear-light finish when `options` ask for it.
 /// Include expansion refusals name the stage, file and line of the failing directive. The
-/// translator takes the authored sources so each stage keeps its own file, lines and include
-/// folder; the built program also carries the expanded text.
+/// translator uses the same expansions as the guard. The built program keeps them for lazy
+/// linear-light translation, including the authored positions and GLSL versions.
 fn translate_inner(
     sources: &ProgramSources<'_>,
     options: &Options<'_>,
@@ -922,15 +907,6 @@ fn translate_inner(
         return Err(vec![refusal_at(ShaderStage::Fragment, &fragment, at, msg)]);
     }
 
-    let stages = Stages {
-        vertex_dir: sources.vertex_dir,
-        fragment_dir: sources.fragment_dir,
-        vertex: sources.vertex,
-        fragment: sources.fragment,
-        vertex_file: sources.vertex_file,
-        fragment_file: sources.fragment_file,
-    };
-
     if options.push_constant_size > MAX_PUSH_CONSTANT_SIZE {
         return Err(vec![problem(
             sources.fragment_file,
@@ -949,7 +925,8 @@ fn translate_inner(
     let provided = |name: &str| extra_samplers.contains(&name);
     let to_problems = |errs| map_glsl_errors(errs, !options.textured);
     let mut translated =
-        sunrise_glsl::translate(&stages, &inputs, &glue, &provided).map_err(to_problems)?;
+        sunrise_glsl::translate_expanded(&vertex, &fragment, &inputs, &glue, &provided)
+            .map_err(to_problems)?;
     if let Some(pc_binding) = set1.push_constant_binding
         && let Some(actual_size) = translated.uniform_block_size(MOD_BIND_GROUP_SET, pc_binding)
         && actual_size > options.push_constant_size
@@ -969,8 +946,9 @@ fn translate_inner(
     {
         let finish = linear_fragment_finish(out_name);
         let linear_glue = setup.glue(options, Some(&finish));
-        translated = sunrise_glsl::translate(&stages, &inputs, &linear_glue, &provided)
-            .map_err(to_problems)?;
+        translated =
+            sunrise_glsl::translate_expanded(&vertex, &fragment, &inputs, &linear_glue, &provided)
+                .map_err(to_problems)?;
     }
 
     if options.check_backends {
@@ -996,50 +974,47 @@ fn translate_inner(
 
     Ok(BuiltProgram {
         translated,
-        vertex_expanded: vertex.text().to_owned(),
-        fragment_expanded: fragment.text().to_owned(),
+        vertex_expanded: vertex,
+        fragment_expanded: fragment,
     })
 }
 
 /// Re-translate an already-expanded program with [`linear_fragment_finish`] enabled, returning
-/// the linear-light fragment [`naga::Module`]. No include folders are needed for these expanded
-/// stages. Used by the GPU renderer only on linear-light frames so standard gamma loads avoid
-/// translating twice.
+/// the linear-light fragment [`naga::Module`]. Uses the original stage expansions and their
+/// diagnostic maps, with no include reads. The GPU renderer calls this only on linear-light
+/// frames so standard gamma loads avoid translating twice.
 pub fn translate_linear_fragment(
-    vertex_expanded: &str,
-    fragment_expanded: &str,
+    vertex_expanded: &Expanded,
+    fragment_expanded: &Expanded,
     options: &Options<'_>,
 ) -> Result<naga::Module, String> {
     guard::guarded(|| {
         let defines = effective_defines(options.defines);
-        // The text is expanded already: nothing is left to include.
-        let noop = |_: &str| Ok(None);
-        let read = |id: &str| read_include(id, options.textured, &noop);
-        let includes = program_includes(&read);
+        // The expanded entry point does not use the include reader.
+        let includes = program_includes(&|_| Ok(None));
         let setup = Setup::new(options);
         let inputs = setup.inputs(options, &defines, &includes);
         // The program is one `translate` built, which provides no extra samplers: only
         // `translate_oit` does, and the renderer never re-translates an OIT program.
         let provided = |_: &str| false;
-        let stages = Stages {
-            vertex_dir: "",
-            fragment_dir: "",
-            vertex: vertex_expanded,
-            fragment: fragment_expanded,
-            vertex_file: "",
-            fragment_file: "",
-        };
         let glue = setup.glue(options, None);
-        let base = sunrise_glsl::translate(&stages, &inputs, &glue, &provided)
-            .map_err(|errs| sunrise_glsl::describe(&errs))?;
+        let translate = |glue: &Glue<'_>| {
+            sunrise_glsl::translate_expanded(
+                vertex_expanded,
+                fragment_expanded,
+                &inputs,
+                glue,
+                &provided,
+            )
+            .map_err(|errs| sunrise_glsl::describe(&errs))
+        };
+        let base = translate(&glue)?;
         let Some(out_name) = fragment_loc0_output_name(&base.fragment) else {
             return Ok(base.fragment);
         };
         let finish = linear_fragment_finish(out_name);
         let linear_glue = setup.glue(options, Some(&finish));
-        sunrise_glsl::translate(&stages, &inputs, &linear_glue, &provided)
-            .map_err(|errs| sunrise_glsl::describe(&errs))
-            .map(|t| t.fragment)
+        translate(&linear_glue).map(|t| t.fragment)
     })
     .unwrap_or_else(Err)
 }
@@ -1152,12 +1127,21 @@ void main() {
 
     #[test]
     fn linear_light_fragment_finish_validates_on_all_backends_and_skips_alpha_only() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reads = AtomicUsize::new(0);
+        let include = |id: &str| {
+            reads.fetch_add(1, Ordering::Relaxed);
+            stub_include(id)
+        };
+        // Two directives in the vertex, three in the fragment (one file used in both).
         let opts = Options {
             linear_light: true,
             check_backends: true,
             ..Default::default()
         };
-        let built = translate(&sources(VSH, FSH), &opts, &stub_include).unwrap();
+        let built = translate(&sources(VSH, FSH), &opts, &include).unwrap();
+        assert_eq!(reads.swap(0, Ordering::Relaxed), 5);
         assert!(
             built
                 .translated
@@ -1174,7 +1158,7 @@ void main() {
                 linear_light: false,
                 ..Default::default()
             },
-            &stub_include,
+            &include,
         )
         .unwrap();
         let linear_frag = translate_linear_fragment(
@@ -1184,6 +1168,7 @@ void main() {
         )
         .unwrap();
         assert!(translate_backends(&linear_frag).is_empty());
+        assert_eq!(reads.load(Ordering::Relaxed), 5);
 
         // Under OIT_ALPHA_ONLY with no location-0 output, fragment_finish is skipped cleanly.
         let oit_fsh = "\
@@ -1214,6 +1199,44 @@ void main() {
         )
         .unwrap();
         assert!(alpha_only.translated.fragment_writes().is_empty());
+    }
+
+    #[test]
+    fn lazy_linear_translation_keeps_the_stage_version_and_include_location() {
+        let fragment = "#version 330\nout vec4 fragColor;\n#include \"color.glsl\"\n";
+        let include = |id: &str| {
+            if id == "example:shaders/core/color.glsl" {
+                // A stage flattened without its version defaults to 110, giving a negative size.
+                Ok(Some(
+                    "void main() {\n    float version_probe[__VERSION__ - 329];\n    fragColor = COLOR;\n}\n"
+                        .to_owned(),
+                ))
+            } else {
+                stub_include(id)
+            }
+        };
+        let options = Options {
+            defines: &["COLOR vec4(1.0)"],
+            ..Default::default()
+        };
+        let gamma = translate(&sources(VSH, fragment), &options, &include).unwrap();
+        translate_linear_fragment(&gamma.vertex_expanded, &gamma.fragment_expanded, &options)
+            .unwrap();
+
+        // Force a translator refusal in the retained include, at the authored macro invocation.
+        // No include selection depends on this define.
+        let invalid = Options {
+            defines: &["COLOR missing_color"],
+            ..options
+        };
+        let error =
+            translate_linear_fragment(&gamma.vertex_expanded, &gamma.fragment_expanded, &invalid)
+                .unwrap_err();
+        assert!(
+            error.starts_with("example:shaders/core/color.glsl:3:17: fragment shader: "),
+            "{error}"
+        );
+        assert!(error.contains("missing_color"), "{error}");
     }
 
     #[test]

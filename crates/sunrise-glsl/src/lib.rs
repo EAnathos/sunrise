@@ -491,17 +491,35 @@ pub fn translate(
         vertex_file,
         fragment_file,
     } = *sources;
-    let stage = |text: &str, file: &str, dir: &str, stage| -> Result<Expanded, Vec<Error>> {
-        let mut expanded = expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))
-            .map_err(|e| vec![Error::from(e).with_stage(stage)])?;
-        expanded.lines = glsl_fixups::fixups(expanded.lines);
-        texel_fetches(&mut expanded.lines);
-        Ok(expanded)
+    let expand = |text: &str, file: &str, dir: &str, stage| {
+        expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))
+            .map_err(|e| vec![Error::from(e).with_stage(stage)])
     };
-    let vertex_text = stage(vertex, vertex_file, vertex_dir, ShaderStage::Vertex)?;
-    let fragment_text = stage(fragment, fragment_file, fragment_dir, ShaderStage::Fragment)?;
-    let base =
-        other_binding_base(inputs).map_err(|message| vec![Error::new(vertex_file, 0, message)])?;
+    let vertex = expand(vertex, vertex_file, vertex_dir, ShaderStage::Vertex)?;
+    let fragment = expand(fragment, fragment_file, fragment_dir, ShaderStage::Fragment)?;
+    translate_expanded(&vertex, &fragment, inputs, glue, provided)
+}
+
+/// Translate stages already expanded with `inputs.defines`, such as stages checked by a caller
+/// before translation. Fixups and glue preserve their authored positions and GLSL versions;
+/// this entry point never reads `inputs.includes`.
+pub fn translate_expanded(
+    vertex: &Expanded,
+    fragment: &Expanded,
+    inputs: &Inputs,
+    glue: &Glue,
+    provided: &dyn Fn(&str) -> bool,
+) -> Result<Translated, Vec<Error>> {
+    let fixed = |source: &Expanded| {
+        let mut text = source.clone();
+        text.lines = glsl_fixups::fixups(text.lines);
+        texel_fetches(&mut text.lines);
+        text
+    };
+    let vertex_text = fixed(vertex);
+    let fragment_text = fixed(fragment);
+    let base = other_binding_base(inputs)
+        .map_err(|message| vec![Error::new(vertex.file(), 0, message)])?;
     let mut names = Names::new(base);
     let rewritten = |text: &Expanded, stage, names: &mut Names| {
         rewrite(text, stage, inputs, glue, names).map_err(|e| vec![e.with_stage(stage)])

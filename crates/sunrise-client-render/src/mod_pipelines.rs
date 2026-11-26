@@ -895,10 +895,10 @@ pub struct Built {
     pub id: Identifier,
     /// The validated vertex and fragment naga modules and set-0 binding usage.
     pub program: Arc<sunrise_glsl::Translated>,
-    /// Expanded vertex GLSL kept for lazy linear-light fragment re-translation.
-    pub vertex_expanded: Arc<str>,
-    /// Expanded fragment GLSL kept for lazy linear-light fragment re-translation.
-    pub fragment_expanded: Arc<str>,
+    /// Located vertex expansion kept for lazy linear-light fragment re-translation.
+    pub vertex_expanded: Arc<sunrise_glsl::Expanded>,
+    /// Located fragment expansion kept for lazy linear-light fragment re-translation.
+    pub fragment_expanded: Arc<sunrise_glsl::Expanded>,
     /// Pipeline defines (`NAME` or `NAME value`) applied during translation.
     pub defines: Arc<[String]>,
     pub state: PipelineState,
@@ -1168,8 +1168,8 @@ impl Pipelines {
                         owner: pipeline.owner().to_owned(),
                         id: pipeline.id.clone(),
                         program: Arc::new(built_program.translated),
-                        vertex_expanded: Arc::from(built_program.vertex_expanded),
-                        fragment_expanded: Arc::from(built_program.fragment_expanded),
+                        vertex_expanded: Arc::new(built_program.vertex_expanded),
+                        fragment_expanded: Arc::new(built_program.fragment_expanded),
                         defines: Arc::from(defines_owned),
                         state: pipeline.state,
                         color_targets: pipeline.effective_color_targets(),
