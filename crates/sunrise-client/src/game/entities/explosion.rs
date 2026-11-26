@@ -241,6 +241,9 @@ pub(super) struct ExplosionSource {
     /// as its producer knows them: the exploding entity for a default source
     /// (`Explosion.getDefaultDamageSource`), none for a blast without one.
     damage_direct: Option<(u32, sunrise_client::health::DirectEntity)>,
+    /// The entity type of `damage_direct`, when its producer knows it: what a death's loot reads
+    /// as `DamageSource.getDirectEntity()` when it is not the attacker.
+    damage_direct_kind: Option<&'static str>,
 }
 
 /// An explicit blast `DamageSource` (`ServerLevel.explode(source, damageSource, ...)`): its own
@@ -267,15 +270,21 @@ impl ExplosionSource {
         class: sunrise_client::health::DirectEntity,
     ) -> Self {
         self.entity = Some((id, kind));
-        self.with_damage_direct(id, class)
+        self.with_damage_direct(id, Some(kind), class)
     }
     pub(super) fn with_damage_direct(
         mut self,
         id: u32,
+        kind: Option<&'static str>,
         class: sunrise_client::health::DirectEntity,
     ) -> Self {
         self.damage_direct = Some((id, class));
+        self.damage_direct_kind = kind;
         self
+    }
+    pub(super) fn direct(&self) -> Option<(u32, Option<&'static str>)> {
+        self.damage_direct
+            .map(|(id, _)| (id, self.damage_direct_kind))
     }
 }
 
@@ -723,7 +732,7 @@ impl Game<'_> {
         BlastRules {
             resists,
             cap,
-            direct: self.combat.explosion_direct,
+            direct: self.combat.explosion_direct.map(|(id, _)| id),
             // WitherSkull.getBlockExplosionResistance: a dangerous skull's blast
             // caps a block the wither may destroy at 0.8.
             wither_immune: cap.and_then(|_| self.block_tag_blocks("minecraft:wither_immune")),
@@ -1134,7 +1143,13 @@ impl Game<'_> {
         // reaches each entry's kind in the list's order.
         let listed = self.combat.blast_hit_list.is_some();
         if hurts && !listed {
-            self.explosion_hits_special(center, radius, blocks, damage_type);
+            self.explosion_hits_special(
+                center,
+                radius,
+                blocks,
+                damage_type,
+                blast_source_spec.direct(),
+            );
         }
         let diameter = f64::from(radius * 2.0);
         let damage = |dist: f64, exposure: f32| {
@@ -1317,6 +1332,7 @@ impl Game<'_> {
                         radius,
                         blocks,
                         damage_type,
+                        blast_source_spec.direct(),
                         diameter,
                         interaction,
                     );
@@ -1365,7 +1381,7 @@ impl Game<'_> {
                         // The exploding mob is the damage source's entity, so
                         // victims it kills drop its charged-creeper loot
                         // (`Creeper.killedEntity`).
-                        let source = sunrise_client::mobs::Damage {
+                        let mut source = sunrise_client::mobs::Damage {
                             kind,
                             // A projectile's owner (`getIndirectSourceEntity`),
                             // else the exploding mob itself.
@@ -1397,8 +1413,20 @@ impl Game<'_> {
                                         .map(sunrise_client::mobs::Who::Mob)
                                 }),
                             from: Some(center),
+                            direct: None,
                             attacker_species: cause,
                         };
+                        // The blast damage source's direct entity (`getDirectEntity`): the primed
+                        // TNT, cart, fireball, skull or crystal that went off, or an explicit
+                        // source's. An exploding mob that is also the attacker deals it itself.
+                        let attacked_by_itself = blast_source_spec.damage_direct.as_ref().is_some_and(
+                            |(id, _)| {
+                                matches!(source.attacker, Some(sunrise_client::mobs::Who::Mob(m)) if m == *id)
+                            },
+                        );
+                        if !attacked_by_itself {
+                            source.direct = blast_source_spec.damage_direct_kind;
+                        }
                         // `EXPLOSION_KNOCKBACK_RESISTANCE`, not `KNOCKBACK_RESISTANCE`:
                         // its base is 0 for every mob type, so iron golems and
                         // ravagers are pushed.
@@ -1605,13 +1633,14 @@ impl Game<'_> {
         radius: f32,
         blocks: &[[i32; 3]],
         damage_type: &str,
+        blast_direct: Option<(u32, Option<&'static str>)>,
         diameter: f64,
         interaction: BlockInteraction,
     ) {
         if self.crystals.iter().any(|c| c.id == id)
             || self.dragon.as_ref().is_some_and(|d| d.id == id)
         {
-            self.explosion_hits_special(center, radius, blocks, damage_type);
+            self.explosion_hits_special(center, radius, blocks, damage_type, blast_direct);
         }
         if self.item_frames.iter().any(|f| f.id == id) {
             self.explosion_breaks_frames(center, diameter, interaction);
@@ -1877,7 +1906,7 @@ impl Game<'_> {
         explicit: Option<ExplicitBlastSource>,
     ) -> Result<()> {
         let source = match &explicit {
-            Some(e) => source.with_damage_direct(e.direct.0, e.direct.2),
+            Some(e) => source.with_damage_direct(e.direct.0, Some(e.direct.1), e.direct.2),
             None => source,
         };
         let blast = |g: &mut Self| {
@@ -2204,6 +2233,7 @@ impl Game<'_> {
             let entity = self
                 .combat
                 .explosion_direct
+                .map(|(id, _)| id)
                 .or(self.combat.explosion_source);
             let mut drops = sunrise_world::loot::with_native_loot_place(place, || {
                 let roll = sunrise_client::items::BlockLootRoll {

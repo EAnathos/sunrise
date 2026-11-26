@@ -87,7 +87,7 @@ use sunrise_protocol::{
     },
     registry::{Builtin, DimensionType, Dynamic, SyncedNames, ceil_log2},
     secure_chat::{self, Signature},
-    text::{Language, plain},
+    text::{Language, plain, plain_with},
 };
 use sunrise_server_files::profiles::ServicesKeySet;
 use {
@@ -132,6 +132,8 @@ mod skin;
 mod status;
 mod sync;
 mod tab_entries;
+#[cfg(test)]
+pub(in crate::game) use tab_entries::listed_player_skins;
 mod tables;
 mod tick;
 mod tracking;

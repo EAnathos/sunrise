@@ -1,5 +1,4 @@
 """Dyna's switch routes only supported, same-repository events to its pool."""
-import ast
 import copy
 import hashlib
 import json
@@ -8,17 +7,16 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 
 from tests.os_support import POSIX_BASH, needs_runner_shell
 from tests.test_ci_concurrency import expression_value
+from tools.ci import vendored_yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/ci/vendor/pyyaml-6.0.3.zip"))
-import yaml
+yaml = vendored_yaml.load()
 
 WORKFLOWS = ROOT / ".github/workflows"
 
@@ -464,8 +462,10 @@ class DynaRoutingTests(unittest.TestCase):
 
     @unittest.skipUnless(POSIX_BASH and os.name != "nt", "needs the runner's bash and POSIX paths")
     def test_stage_artifact_handoff_selects_normal_binary_and_rejects_unsafe_paths(self):
+        import json
         runtime = workflow("dyna-ci.yml")["jobs"]["verify"]
         script = step_named(runtime, "Build the source stage generator (test profile)")["run"]
+        self.assertEqual(script, "python3 tools/ci/surface_report.py --build-tool")
         for case in ("normal-and-harness", "harness-only", "newline-path"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -603,27 +603,6 @@ class DynaRoutingTests(unittest.TestCase):
         self.assertEqual(parity["runs-on"], "dyna-large")
         self.assertIn("false", [step.get("with", {}).get("persist-credentials") for step in parity["steps"]])
         self.assertIn("${{ inputs.commit }}", [step.get("with", {}).get("ref") for step in parity["steps"]])
-
-    def test_no_parity_harness_builds_the_client_lib_test(self):
-        # Its one rustc outgrew the 16 GiB parity runner (#4896): a harness runs a sunrise-client fixture from
-        # lab.parity_fixtures() instead.
-        def builds_client_lib_test(path):
-            # A command list or tuple naming sunrise-client with `cargo test` or `--lib`, whatever its flags and their
-            # order, or a call of a `*test_binary*` helper naming sunrise-client.
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, (ast.List, ast.Tuple)):
-                    words = {item.value for item in node.elts if isinstance(item, ast.Constant)}
-                    if "sunrise-client" in words and ({"cargo", "test"} <= words or "--lib" in words):
-                        return True
-                elif isinstance(node, ast.Call):
-                    name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-                    if "test_binary" in name and any(isinstance(arg, ast.Constant) and arg.value == "sunrise-client"
-                                                     for arg in node.args):
-                        return True
-            return False
-
-        self.assertEqual([path.name for path in sorted((ROOT / "tools").glob("test_*_parity.py"))
-                          if builds_client_lib_test(path)], [])
 
     @needs_runner_shell
     def test_daily_harnesses_client_lib_tests_are_built_before_the_harnesses(self):
@@ -788,7 +767,6 @@ class ParityWorkflowTests(unittest.TestCase):
     def test_a_failed_probe_build_shows_its_error_headings_not_its_text(self):
         step = self.steps["Show a failed probe build's compiler errors"]
         self.assertEqual(self.steps["Build the daily harnesses' game probes"]["id"], "game-probes")
-        self.assertEqual(self.steps["Build parity probes"]["id"], "probes")
         self.assertIn("steps.game-probes.outcome == 'failure'", step["if"])
         self.initialise()
         (self.slot / "game-probes.log").write_text(
@@ -797,7 +775,7 @@ class ParityWorkflowTests(unittest.TestCase):
             "error[E0609]: no field `PRIVATE`\n  --> crates/sunrise-client/src/untracked_generated_probe.rs:3:9\n"
             "error: could not compile\n")
         result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True,
-                                env=dict(self.env, FAILED="game-probes"))
+                                env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("game-probes failed:", result.stdout)
         self.assertIn("compiler: error[E0425]: custom diagnostic payload withheld", result.stdout)

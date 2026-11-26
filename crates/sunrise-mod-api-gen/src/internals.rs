@@ -1702,7 +1702,8 @@ fn collect(root: &Path, lists: &[(&str, String)], discovery: bool) -> Result<Pas
             }
         }
     }
-    for (origin, path) in crate::replace::marked(root)? {
+    // Each marked function where its item is: a method under its `impl`'s file module.
+    for (origin, path) in crate::replace::marked_items(root)? {
         pass.lower(root, &path, true)
             .map_err(|e| format!("{origin}: {path}: {e}"))?;
     }
@@ -2757,7 +2758,15 @@ fn on_unix() {}
             "crates/lower/src/child.rs",
             "#[path = \"link.rs\"] pub(super) mod linked;\n",
         );
-        std::os::unix::fs::symlink(&target, fixture.0.join("crates/lower/src/link.rs")).unwrap();
+        let link = fixture.0.join("crates/lower/src/link.rs");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Windows makes file links only with Developer Mode on (or as an administrator).
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+            eprintln!("skipping the link-out-of-the-root check: no symlink here ({error})");
+            return;
+        }
         fixture.put(
             "crates/lower/src/hidden.rs",
             "mod child { include!(\"child.rs\"); }\nfn selected() {}\n",

@@ -251,15 +251,26 @@ impl Game<'_> {
                 } else {
                     "minecraft:magic"
                 };
-                self.hit_special_full(
-                    id,
-                    amount,
-                    live_owner,
-                    p.guest,
-                    kind,
-                    Some(damage_type),
-                    Some(super::dragon::DirectHit::from_projectile(p)),
-                );
+                let hit = |game: &mut Self| {
+                    game.hit_special_full(
+                        id,
+                        amount,
+                        live_owner,
+                        p.guest,
+                        kind,
+                        Some(damage_type),
+                        Some(super::dragon::DirectHit::from_projectile(p)),
+                    );
+                };
+                if id >= super::dragon::SPECIAL
+                    && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
+                    && self.combat.attack().projectile != Some(p.id as i32)
+                {
+                    let attack = self.projectile_attack(p);
+                    self.with_attack(attack, hit);
+                } else {
+                    hit(self);
+                }
             }
             Some(Who::Mob(id)) => {
                 let owner_species = owner
@@ -269,6 +280,8 @@ impl Game<'_> {
                     kind,
                     attacker: live_owner,
                     from: skull.from,
+                    // `magic()` for an ownerless skull names no entity.
+                    direct: live_owner.is_some().then(|| p.entity_type()),
                     attacker_species: owner_species,
                 };
                 let mut survived_hit = false;
@@ -362,7 +375,7 @@ impl Game<'_> {
         ) {
             self.combat.blast_resistance_cap = Some(0.8);
         }
-        self.combat.explosion_direct = Some(p.id);
+        self.combat.explosion_direct = Some((p.id, p.entity_type()));
         let result = self.with_impacting_projectile(p, |g| {
             g.with_hive_emptying_blast(|g| {
                 g.explode(

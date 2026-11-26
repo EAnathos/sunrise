@@ -12,9 +12,9 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from tools import prebuilt_game
+import tools
+from tools import lab, prebuilt_game
 from tests.os_support import needs_runner_shell, needs_symlinks
-from tests.test_ci_concurrency import yaml
 
 COMMIT = "c" * 40
 
@@ -149,7 +149,7 @@ class StageToolTests(unittest.TestCase):
                     prebuilt_game.build(root / "other-sdk", server=False)
                 raise RuntimeError("build failed")
 
-            with patch.object(prebuilt_game, "os", ScopedOs({"CARGO_TARGET_DIR": directory})), \
+            with scoped_os({"CARGO_TARGET_DIR": directory}), \
                  patch.object(prebuilt_game, "_build_locked", side_effect=build_then_fail) as build_locked:
                 with self.assertRaisesRegex(RuntimeError, "build failed"):
                     prebuilt_game.build(root / "sdk", server=True)
@@ -566,7 +566,13 @@ class SdkAssetTests(unittest.TestCase):
                 shutil.rmtree(folder, ignore_errors=True)
                 folder.mkdir()
                 with tarfile.open(leg / archive, "r:xz") as tar:
-                    tar.extractall(folder, filter="data")
+                    for member in tar.getmembers():
+                        target = folder / member.name
+                        if member.isdir():
+                            target.mkdir(exist_ok=True)
+                        else:
+                            target.write_bytes(tar.extractfile(member).read())
+                            target.chmod(member.mode)
                 (folder / name).write_text(text)
                 prebuilt_game.tar_xz(folder, prebuilt_game.tree(folder), leg / archive)
 
@@ -586,11 +592,12 @@ class SdkAssetTests(unittest.TestCase):
             with self.subTest(launcher_min=launcher_min, unknown_kinds=unknown_kinds):
                 self.assertEqual(prebuilt_game.lists_programs(launcher_min, unknown_kinds), listed)
         for floor, unknown_kinds in (("1.0.0", ""), ("1.2.0", "1.2.0")):
+            release_file = type(sys)("tools.release_file")
             with self.subTest(floor=floor), tempfile.TemporaryDirectory() as directory, \
-                    patch.dict(sys.modules, {"release_file": type(sys)("release_file")}), \
+                    patch.object(tools, "release_file", release_file, create=True), \
                     patch.object(prebuilt_game, "programs") as programs:
-                sys.modules["release_file"].LAUNCHER_MIN = floor
-                sys.modules["release_file"].UNKNOWN_KINDS_LAUNCHER = unknown_kinds
+                release_file.LAUNCHER_MIN = floor
+                release_file.UNKNOWN_KINDS_LAUNCHER = unknown_kinds
                 root = Path(directory)
                 folder = root / "programs-x86_64-unknown-linux-gnu-server"
                 (folder / "exporters").mkdir(parents=True)
@@ -632,7 +639,7 @@ class ToolBuildTests(unittest.TestCase):
     def built_with(self, environment: dict, binary: bytes = b"tool") -> dict:
         calls = []
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(prebuilt_game, "os", ScopedOs({"CARGO_TARGET_DIR": directory, **environment})), \
+                scoped_os({"CARGO_TARGET_DIR": directory, **environment}), \
                 patch.object(prebuilt_game, "rustc_host", return_value="x86_64-unknown-linux-gnu"), \
                 patch.object(prebuilt_game, "head", return_value=COMMIT), \
                 patch.object(prebuilt_game, "run", side_effect=lambda *args, **kwargs: calls.append(kwargs)):
@@ -693,7 +700,7 @@ class AllocatorSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / "target" / "prebuilt"
-            with patch.object(prebuilt_game, "os", ScopedOs({"CARGO_TARGET_DIR": str(target.parent)})), \
+            with scoped_os({"CARGO_TARGET_DIR": str(target.parent)}), \
                     patch.object(prebuilt_game, "_build_locked") as build_locked:
                 for out in (root, target, target / "stage"):
                     with self.subTest(out=out), self.assertRaisesRegex(SystemExit, "E_SDK_OUT_OVERLAPS_TARGET"):
@@ -716,7 +723,7 @@ class AllocatorSelectionTests(unittest.TestCase):
                 target.symlink_to(work, target_is_directory=True)
             except OSError:
                 self.skipTest("directory symlinks unavailable")
-            with patch.object(prebuilt_game, "os", ScopedOs({"CARGO_TARGET_DIR": str(target.parent)})), \
+            with scoped_os({"CARGO_TARGET_DIR": str(target.parent)}), \
                     patch.object(prebuilt_game, "_build_locked") as build_locked:
                 with self.assertRaisesRegex(SystemExit, "E_SDK_OUT_OVERLAPS_TARGET"):
                     prebuilt_game.build(output, server=False)
@@ -747,14 +754,47 @@ class AllocatorSelectionTests(unittest.TestCase):
              patch.object(prebuilt_game, "head", return_value="fixture-commit"), \
              patch.object(prebuilt_game, "rustc_host", return_value="fixture-host"), \
              patch.object(prebuilt_game, "run", side_effect=capture), \
-             patch.object(prebuilt_game, "os", ScopedOs({
+             scoped_os({
                  "CARGO_ENCODED_RUSTFLAGS": "-Cprefer-dynamic=no",
                  # An inherited unit count must not reach the SDK game.
                  "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
-                 "CARGO_TARGET_DIR": target})):
+                 "CARGO_TARGET_DIR": target}):
             # Its own target folder: the build takes that folder's lock, never the checkout's.
             with self.assertRaises(Captured):
                 prebuilt_game.build(Path(target) / "unused-sdk", False)
+
+
+class ProgramsTests(unittest.TestCase):
+    identity = {"target": "x86_64-unknown-linux-gnu", "side": "client"}
+
+    def programs(self, inputs: dict) -> list[list[str]]:
+        """The commands `programs` runs for `inputs`, up to the xtask layout step, which is left unrun."""
+        commands = []
+
+        def record(command, **kwargs):
+            commands.append(command)
+            if "xtask" in command:
+                raise StopIteration
+
+        with tempfile.TemporaryDirectory() as directory:
+            listed = Path(directory) / "inputs.json"
+            listed.write_text(json.dumps(inputs))
+            with patch.object(prebuilt_game, "INPUTS", listed), \
+                 patch.object(prebuilt_game, "rustc_host", return_value=self.identity["target"]), \
+                 patch.object(prebuilt_game, "run", side_effect=record), \
+                 self.assertRaises(StopIteration):
+                prebuilt_game.programs(self.identity, Path(directory) / "folder")
+        return commands
+
+    def test_each_listed_program_is_built_with_cargo_locked_and_release(self):
+        commands = self.programs({"routes": {"package": {"program": ["sunrise-prepare"]}},
+                                  "how": {"sunrise-prepare": "cargo build PROFILE -p sunrise-prepare"}})
+        self.assertEqual(commands[0], ["cargo", "build", "--locked", "--release", "-p", "sunrise-prepare"])
+
+    def test_a_program_that_cargo_build_does_not_make_is_refused_not_run_as_cargo(self):
+        with self.assertRaisesRegex(SystemExit, "how.*sunrise-prepare.*cargo build"):
+            self.programs({"routes": {"package": {"program": ["sunrise-prepare"]}},
+                           "how": {"sunrise-prepare": "make PROFILE -p sunrise-prepare"}})
 
 
 class ScopedOs:
@@ -765,6 +805,14 @@ class ScopedOs:
 
     def __getattr__(self, name):
         return getattr(os, name)
+
+
+@contextlib.contextmanager
+def scoped_os(environ: dict[str, str]):
+    """prebuilt_game and lab (which resolves CARGO_TARGET_DIR for it) both read `environ`, not the process's."""
+    scoped = ScopedOs(environ)
+    with patch.object(prebuilt_game, "os", scoped), patch.object(lab, "os", scoped):
+        yield
 
 
 class PrebuiltContentsTests(unittest.TestCase):

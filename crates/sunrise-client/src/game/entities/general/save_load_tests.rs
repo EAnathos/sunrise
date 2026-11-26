@@ -19,6 +19,7 @@ impl mod_api::Hooks for Declare {
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         for (path, save, features) in [
             ("robot", true, &[][..]),
+            ("blaze", true, &[][..]),
             ("ghost", false, &[][..]),
             (
                 "experimental",
@@ -39,6 +40,7 @@ impl mod_api::Hooks for Declare {
                 },
                 true,
                 false,
+                path == "blaze",
                 save.then_some(mod_api::PushReaction::IgnoreEntity),
                 8,
                 3,
@@ -86,6 +88,9 @@ fn record_tag(type_key: &str, uuid: [i32; 4], payload: &[u8], riders: Vec<Tag>) 
         owner: None,
         custom_name: None,
         custom_name_visible: false,
+        base: Default::default(),
+        on_ground: false,
+        fall_distance: 0.0,
         uuid,
         envelope: GeneralTypeEnvelope {
             type_key: type_key.to_owned(),
@@ -1870,6 +1875,9 @@ fn a_general_records_custom_name_survives_save_and_load() {
         owner: None,
         custom_name: Some(Text::colored("Grumbles", 0xFF5555)),
         custom_name_visible: true,
+        base: Default::default(),
+        on_ground: false,
+        fall_distance: 0.0,
         uuid: [1, 2, 3, 4],
         envelope: GeneralTypeEnvelope {
             type_key: "mymod:robot".to_owned(),
@@ -1894,6 +1902,103 @@ fn a_general_records_custom_name_survives_save_and_load() {
     let loaded = record_from_compound(&old).unwrap();
     assert_eq!(loaded.custom_name, None);
     assert!(!loaded.custom_name_visible);
+}
+
+/// `Entity.saveWithoutId` and `Entity.load`: a general record's `NoGravity`, `OnGround` and
+/// `fall_distance` survive the save format, `NoGravity` is written only when set, and a record
+/// saved before they existed loads with false, false and no fall.
+#[test]
+fn a_general_records_no_gravity_ground_and_fall_survive_save_and_load() {
+    let mut record = GeneralEntityRecord {
+        position: [0.5, 64.0, 0.5],
+        velocity: [0.0; 3],
+        rotation: [0.0; 2],
+        owner: None,
+        custom_name: None,
+        custom_name_visible: false,
+        base: crate::game::native_entity_base::EntityBase {
+            no_gravity: true,
+            ..Default::default()
+        },
+        on_ground: true,
+        fall_distance: 2.5,
+        uuid: [1, 2, 3, 4],
+        envelope: GeneralTypeEnvelope {
+            type_key: "mymod:robot".to_owned(),
+            payload_version: 3,
+            payload_bytes: Vec::new(),
+        },
+        passengers: Vec::new(),
+    };
+    let tag = record.to_tag();
+    assert_eq!(tag.get("NoGravity"), Some(&Tag::Byte(1)));
+    assert_eq!(tag.get("OnGround"), Some(&Tag::Byte(1)));
+    assert_eq!(
+        tag.get("fall_distance"),
+        Some(&Tag::Double(2.5f64.to_bits()))
+    );
+    assert_eq!(record_from_compound(&tag).unwrap(), record);
+
+    record.base.no_gravity = false;
+    record.on_ground = false;
+    let tag = record.to_tag();
+    assert_eq!(tag.get("NoGravity"), None);
+    assert_eq!(tag.get("OnGround"), Some(&Tag::Byte(0)));
+    assert_eq!(record_from_compound(&tag).unwrap(), record);
+
+    // An old record never wrote any of the three keys.
+    record.base.no_gravity = true;
+    record.on_ground = true;
+    let Tag::Compound(mut old) = record.to_tag() else {
+        panic!("a record is a compound");
+    };
+    for key in ["NoGravity", "OnGround", "fall_distance"] {
+        assert!(
+            old.remove(&sunrise_core::nbt::JavaString::from(key))
+                .is_some()
+        );
+    }
+    let loaded = record_from_compound(&Tag::Compound(old)).unwrap();
+    assert!(!loaded.base.no_gravity);
+    assert!(!loaded.on_ground);
+    assert_eq!(loaded.fall_distance, 0.0);
+}
+
+/// `Entity.load`'s `getDoubleOr("fall_distance", 0.0)` reads any number and takes the default for
+/// another tag, where the record's own fields would refuse: a wrong-typed fall distance loads as zero.
+#[test]
+fn a_general_records_fall_distance_reads_any_number_and_defaults_otherwise() {
+    let record = GeneralEntityRecord {
+        position: [0.5, 64.0, 0.5],
+        velocity: [0.0; 3],
+        rotation: [0.0; 2],
+        owner: None,
+        custom_name: None,
+        custom_name_visible: false,
+        base: Default::default(),
+        on_ground: false,
+        fall_distance: 2.5,
+        uuid: [1, 2, 3, 4],
+        envelope: GeneralTypeEnvelope {
+            type_key: "mymod:robot".to_owned(),
+            payload_version: 3,
+            payload_bytes: Vec::new(),
+        },
+        passengers: Vec::new(),
+    };
+    let with = |value: Tag| {
+        let Tag::Compound(mut map) = record.to_tag() else {
+            panic!("a record is a compound");
+        };
+        map.insert("fall_distance".into(), value);
+        record_from_compound(&Tag::Compound(map))
+            .unwrap()
+            .fall_distance
+    };
+    assert_eq!(with(Tag::Int(3)), 3.0);
+    assert_eq!(with(Tag::Float(1.5f32.to_bits())), 1.5);
+    assert_eq!(with(Tag::String("far".into())), 0.0);
+    assert_eq!(with(Tag::List(Vec::new())), 0.0);
 }
 
 /// A live general row's name and visibility: loaded from its save, read through its handle
@@ -2003,5 +2108,85 @@ fn a_general_row_answers_distance_nearest_and_uuid_selectors() {
             game.as_console(|game| game.run_command("kill 00000009-0000-000a-0000-000b0000000c"))
         );
         assert!(game.resident_entities.general.row(last).is_none());
+    });
+}
+
+/// #5082: a general entity's base state is read and written through its handle, saved under
+/// vanilla's tag names, and a type declared `fire_immune` never reads as burning.
+#[test]
+#[ignore = "daily"]
+fn a_general_entitys_base_state_round_trips_through_its_handle_and_record() {
+    with_types(|game| {
+        let ids = general_chain(game, &[([0.0, 64.0, 0.0], [0.0, 0.0])], 11);
+        let handle = game.entity(ids[0]).unwrap();
+        assert_eq!(handle.fire_ticks(game), Some(0));
+        assert!(handle.set_remaining_fire_ticks(game, 40));
+        assert!(handle.set_silent(game, true));
+        assert!(handle.set_glowing(game, true));
+        assert!(handle.set_no_gravity(game, true));
+        assert!(handle.set_invulnerable(game, true));
+        assert_eq!(handle.is_on_fire(game), Some(true));
+        assert_eq!(handle.fire_immune(game), Some(false));
+        let Tag::Compound(saved) = game.general_row_record(ids[0], false).unwrap().to_tag() else {
+            panic!("a record saves as a compound");
+        };
+        assert_eq!(
+            saved.get(&mod_api::JavaString::from("Fire")),
+            Some(&Tag::Short(40))
+        );
+        assert_eq!(
+            saved.get(&mod_api::JavaString::from("Invulnerable")),
+            Some(&Tag::Byte(1))
+        );
+        for key in ["Silent", "Glowing", "NoGravity"] {
+            assert_eq!(
+                saved.get(&mod_api::JavaString::from(key)),
+                Some(&Tag::Byte(1)),
+                "{key}"
+            );
+        }
+        assert!(handle.clear_fire(game));
+        assert_eq!(handle.fire_ticks(game), Some(0));
+
+        let tag = record_tag("mymod:blaze", [11, 12, 13, 14], b"", Vec::new());
+        let start = game.resident_entities.general.rows.len();
+        game.load_listed("mymod:blaze", None, None, tag).unwrap();
+        let blaze = game
+            .entity(game.resident_entities.general.rows[start].id)
+            .unwrap();
+        assert!(blaze.set_remaining_fire_ticks(game, 40));
+        assert_eq!(blaze.fire_immune(game), Some(true));
+        assert_eq!(blaze.is_on_fire(game), Some(false));
+    });
+}
+
+/// A general row's silent and no-gravity flags reach the client as `Entity.DATA_SILENT` and
+/// `DATA_NO_GRAVITY`, beside the shared flags.
+#[test]
+#[ignore = "daily"]
+fn a_general_rows_silent_and_no_gravity_are_tracked_to_clients() {
+    use sunrise_protocol::entity_data::{Value, serializer};
+    with_types(|game| {
+        fixture_resident_column(&mut game.world, (0, 0));
+        let mut tag = record_tag("mymod:robot", [1, 2, 3, 4], b"", Vec::new());
+        if let Tag::Compound(map) = &mut tag {
+            map.insert("Silent".into(), Tag::Byte(1));
+            map.insert("NoGravity".into(), Tag::Byte(1));
+        }
+        game.load_listed("mymod:robot", None, None, tag).unwrap();
+        let mut states = sunrise_client::lan::entity::States::default();
+        game.lan_general_states(&mut states, 0);
+        let [state] = states.as_slice() else {
+            panic!("one row tracked");
+        };
+        for index in [4, 5] {
+            assert!(
+                state
+                    .meta
+                    .contains(&(index, serializer::BOOLEAN, Value::Bool(true))),
+                "{index}: {:?}",
+                state.meta
+            );
+        }
     });
 }

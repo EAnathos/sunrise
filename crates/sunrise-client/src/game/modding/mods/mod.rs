@@ -2476,6 +2476,9 @@ impl Game<'_> {
             renderer.retire_unloaded_mod_readbacks(&effective);
             renderer.retire_unloaded_mod_render_targets(&effective);
         }
+        if self.options.execution_role.is_client() {
+            lang::set_disabled_mod_entries(&effective);
+        }
         self.mods.apply_code_switches(&effective);
     }
 }
@@ -3614,6 +3617,7 @@ pub(in crate::game) mod tests {
                     mod_api::GeneralSavePolicy::Save,
                     true,
                     false,
+                    false,
                     None,
                     8,
                     3,
@@ -4618,6 +4622,7 @@ pub(in crate::game) mod tests {
                 save_policy: mod_api::GeneralSavePolicy::Save,
                 summonable: true,
                 pickable: false,
+                fire_immune: false,
                 piston_push_reaction: mod_api::PushReaction::PushPull,
                 tracking_chunks: 8,
                 update_interval: 3,

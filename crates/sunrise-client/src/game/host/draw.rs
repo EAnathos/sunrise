@@ -395,6 +395,14 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
         self.game.native_draw_unlit(&mut *self.surface, on)
     }
     #[inline]
+    fn crumbling_stage(&self) -> Option<u8> {
+        self.game.native_draw_crumbling_stage(&*self.surface)
+    }
+    #[inline]
+    fn crumbling(&mut self, on: bool) {
+        self.game.native_draw_crumbling(&mut *self.surface, on)
+    }
+    #[inline]
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.game
             .native_draw_quad(&mut *self.surface, sprite, corners, uv, tint)
@@ -1034,7 +1042,7 @@ impl FrameGraphContext for GameFrameGraphContext<'_, '_> {
         // renders into, up front.
         if let FrameTarget::Mod(rt) = desc.target {
             renderer
-                .resolve_mod_render_target(owner, rt, desc.mip_level)
+                .check_mod_render_target_level(owner, rt, desc.mip_level)
                 .map_err(FrameGraphError::InvalidTarget)?;
         }
         for &t in desc.reads.iter().chain(desc.writes.iter()) {
