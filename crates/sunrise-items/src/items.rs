@@ -1691,9 +1691,8 @@ impl Items {
             })?;
             self.set_tags(registry, tags);
         }
-        // Enchantment tags bind once the enchantments are installed (`bind_enchantment_tags`,
-        // which every load that installs them runs), never against the export here: it lists
-        // vanilla's alone, so a tag naming a mod's enchantment failed to bind (#6129).
+        // The enchantment loader binds tags against its selected definitions, not the
+        // export here: the export only lists vanilla enchantments (#6129).
         Ok(())
     }
 
@@ -1710,17 +1709,20 @@ impl Items {
         Ok(())
     }
 
-    /// Bind `enchantment` tags against the currently installed enchantment definitions.
-    pub fn bind_enchantment_tags(&mut self, root: &Path, overlay: &PackOverlay) -> Result<()> {
-        let known: HashSet<&str> = self
+    /// Publish the installed enchantments' ordered bindings in the item tag view.
+    pub fn publish_enchantment_tags(&mut self) {
+        let tags = self
             .enchantments
-            .list
+            .tags
             .iter()
-            .map(|entry| entry.id.as_ref())
+            .map(|(tag, members)| {
+                (
+                    tag.clone(),
+                    members.iter().map(ToString::to_string).collect(),
+                )
+            })
             .collect();
-        let tags = tag_layers::load(root, "enchantment", overlay, |id| known.contains(id))?;
         self.set_tags(TagRegistry::Enchantment, tags);
-        Ok(())
     }
 
     /// Load from resource files when there is no staged world registry snapshot.
@@ -1734,7 +1736,7 @@ impl Items {
             crate::enchant::Enchantments::load_definitions(root, overlay, defaults)?,
             load_instruments(root, overlay),
         );
-        self.bind_enchantment_tags(root, overlay)?;
+        self.publish_enchantment_tags();
         Ok(())
     }
 

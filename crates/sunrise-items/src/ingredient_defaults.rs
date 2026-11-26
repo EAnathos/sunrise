@@ -19,7 +19,7 @@ impl Items {
             crate::enchant::Enchantments::load_definitions(root, overlay, defaults)?,
             HashMap::new(),
         );
-        items.bind_enchantment_tags(root, overlay)?;
+        items.publish_enchantment_tags();
         load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
     }

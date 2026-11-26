@@ -543,19 +543,27 @@ impl Enchantments {
             crate::items::data_files(root, "enchantment", overlay)
                 .into_iter()
                 .collect();
-        if files.values().any(HolderSetBinding::needed) {
+        let mut enchantments = if files.values().any(HolderSetBinding::needed) {
             let binding =
                 HolderSetBinding::load(root, overlay, defaults, files.keys().cloned().collect())?;
             for (id, value) in &mut files {
                 binding.bind(id, value)?;
             }
-        }
-        let mut enchantments = Self::load_selected(
-            root,
-            overlay,
-            defaults,
-            files.iter().map(|(id, value)| (id.as_str(), value)),
-        )?;
+            Self::from_selected(
+                root,
+                overlay,
+                defaults,
+                files.iter().map(|(id, value)| (id.as_str(), value)),
+                binding.into_enchantment_tags(),
+            )?
+        } else {
+            Self::load_selected(
+                root,
+                overlay,
+                defaults,
+                files.iter().map(|(id, value)| (id.as_str(), value)),
+            )?
+        };
         enchantments.install_providers(providers::load_from_resources(root, overlay)?);
         Ok(enchantments)
     }
@@ -571,10 +579,21 @@ impl Enchantments {
         let admitted: HashSet<_> = files.iter().map(|&(id, _)| id).collect();
         let tags = sunrise_world::tag_layers::load(root, "enchantment", overlay, |id| {
             admitted.contains(id)
-        })?
-        .into_iter()
-        .map(|(name, ids)| (name, ids.into_iter().map(Arc::from).collect()))
-        .collect();
+        })?;
+        Self::from_selected(root, overlay, defaults, files, tags)
+    }
+
+    fn from_selected<'a>(
+        root: &Path,
+        overlay: &sunrise_world::loot::PackOverlay,
+        defaults: &sunrise_world::item_defaults::ItemDefaults,
+        files: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        tags: HashMap<String, Vec<String>>,
+    ) -> crate::Result<Self> {
+        let tags = tags
+            .into_iter()
+            .map(|(name, ids)| (name, ids.into_iter().map(Arc::from).collect()))
+            .collect();
         let damage_tags = match sunrise_world::damage_source::Catalog::load(root, overlay) {
             Ok(catalog) => catalog
                 .tags()
@@ -2643,7 +2662,26 @@ mod ignite_tests {
         }
         std::fs::write(root.join("items.json"), "{}").unwrap();
         std::fs::write(root.join("data/minecraft/tags/enchantment/conditional.json"), json!({"neoforge:conditions":[{"type":"neoforge:never"}],"values":["minecraft:sharpness"]}).to_string()).unwrap();
-        let files = vec![("tags/minecraft:enchantment/conditional".into(), vec![json!({"neoforge:conditions":[{"type":"neoforge:never"}],"values":["minecraft:smite"],"remove":["minecraft:sharpness"]}).to_string().into_bytes()])];
+        let files = vec![
+            (
+                "tags/minecraft:enchantment/conditional".into(),
+                vec![
+                    serde_json::to_vec(&json!({
+                        "neoforge:conditions": [{"type": "neoforge:never"}],
+                        "values": ["minecraft:smite"],
+                        "remove": ["minecraft:sharpness"]
+                    }))
+                    .unwrap(),
+                ],
+            ),
+            (
+                "enchantment/minecraft:sharpness".into(),
+                vec![serde_json::to_vec(&json!({
+                    "exclusive_set": {"type": "neoforge:or", "values": ["#minecraft:conditional"]}
+                }))
+                .unwrap()],
+            ),
+        ];
         let defaults = sunrise_world::item_defaults::read(&root).unwrap();
         let base = Enchantments::load(&root, &defaults).unwrap();
         assert_eq!(
@@ -2666,6 +2704,10 @@ mod ignite_tests {
                 .map(|id| id.as_ref())
                 .collect::<Vec<_>>(),
             ["minecraft:smite"]
+        );
+        assert_eq!(
+            loaded.get("minecraft:sharpness").unwrap().exclusive,
+            HashSet::from([Arc::<str>::from("minecraft:smite")])
         );
         std::fs::remove_dir_all(root).unwrap();
     }

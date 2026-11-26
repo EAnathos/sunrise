@@ -688,8 +688,8 @@ impl Game<'_> {
             return Err(errors.join("\n").into());
         }
         let providers = providers?;
-        // Bind the world-owned registries' ordered tags against the admitted entries
-        // (including datapack and mod biomes, enchantments, structures, and world clocks).
+        // Enchantment definitions already bound these tags for this world load or reload.
+        items.publish_enchantment_tags();
         bind_world_registry_tags(&mut items, root, &tag_files, &overlay, &biomes.table)?;
         if reload {
             items.retain_unbound_tags(self.items());
@@ -1393,8 +1393,8 @@ impl Game<'_> {
     }
 }
 
-/// Bind the world-owned registries' ordered tags (enchantments, biomes, structures,
-/// and world clocks) onto `items` against the admitted entries.
+/// Bind ordered biome, structure, and world clock tags onto `items` against the
+/// admitted entries.
 pub(super) fn bind_world_registry_tags(
     items: &mut Items,
     root: &std::path::Path,
@@ -1402,7 +1402,6 @@ pub(super) fn bind_world_registry_tags(
     overlay: &sunrise_world::loot::PackOverlay<'_>,
     biomes: &Biomes,
 ) -> Result<()> {
-    items.bind_enchantment_tags(root, tag_files)?;
     items.bind_registry_tags(
         root,
         tag_files,

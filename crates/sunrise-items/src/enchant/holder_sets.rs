@@ -35,6 +35,11 @@ impl HolderSetBinding {
             enchantment_tags,
         })
     }
+    /// Reuse these bindings when building gameplay from the same selected definitions.
+    pub(super) fn into_enchantment_tags(self) -> HashMap<String, Vec<String>> {
+        self.enchantment_tags
+    }
+
     /// Whether a definition needs binding; plain vanilla forms remain untouched.
     pub fn needed(value: &Value) -> bool {
         ["supported_items", "primary_items", "exclusive_set"]
