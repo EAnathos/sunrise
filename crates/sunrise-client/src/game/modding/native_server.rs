@@ -2107,7 +2107,7 @@ impl Game<'_> {
     }
 
     /// Resolves `entity` to a mutable live experience orb in the active or any parked server level.
-    fn native_orb_mut(
+    pub(super) fn native_orb_mut(
         &mut self,
         entity: EntityRef,
     ) -> Result<&mut sunrise_client::entities::ExperienceOrb, ExperienceOrbWriteError> {
