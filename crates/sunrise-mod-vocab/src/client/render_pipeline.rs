@@ -140,32 +140,28 @@ impl RenderPipeline {
 
     /// Validate GLSL define names and values declared on this pipeline. Called by the engine
     /// during pipeline registration freeze.
-    pub fn validate_defines(&self) -> Result<(), String> {
-        self.defines.validate().map_err(|e| e.message("shader"))
+    pub fn validate_defines(&self) -> Result<(), ShaderDefineError> {
+        self.defines.validate()
     }
 
     /// Validate fixed-function pipeline state declared on this pipeline: finite depth-bias
     /// slope scale, colour-target indices `< MAX_COLOR_TARGETS` (8), and identical blend
     /// functions across all active blended colour targets.
     /// Called by the engine during pipeline registration freeze.
-    pub fn validate_state(&self) -> Result<(), String> {
+    pub fn validate_state(&self) -> Result<(), PipelineStateError> {
         if let Some(ds) = self.state.depth_stencil
             && !ds.depth_bias_slope_scale.is_finite()
         {
-            return Err(format!(
-                "invalid depth_bias_slope_scale {:?}: must be finite",
-                ds.depth_bias_slope_scale
+            return Err(PipelineStateError::InvalidDepthBiasSlopeScale(
+                ds.depth_bias_slope_scale,
             ));
         }
         if let Some(index) = self.invalid_color_target_index {
-            return Err(format!(
-                "color target index {index} exceeds MAX_COLOR_TARGETS ({MAX_COLOR_TARGETS})"
-            ));
+            return Err(PipelineStateError::ColorTargetIndexOutOfRange(index));
         }
         if self.color_targets.len() > MAX_COLOR_TARGETS {
-            return Err(format!(
-                "color target count {} exceeds MAX_COLOR_TARGETS ({MAX_COLOR_TARGETS})",
-                self.color_targets.len()
+            return Err(PipelineStateError::TooManyColorTargets(
+                self.color_targets.len(),
             ));
         }
         let mut last_blend: Option<BlendFunction> = None;
@@ -177,7 +173,7 @@ impl RenderPipeline {
         );
         for blend_fn in blends.filter_map(PipelineBlend::to_blend_function) {
             if let Some(factor) = blend_fn.constant_factor() {
-                return Err(format!("blend factor {factor:?} is not supported"));
+                return Err(PipelineStateError::ConstantBlendFactor(factor));
             }
         }
         for target in self.color_targets.iter().flatten() {
@@ -185,10 +181,7 @@ impl RenderPipeline {
                 match last_blend {
                     None => last_blend = Some(blend_fn),
                     Some(prev) if prev != blend_fn => {
-                        return Err(
-                            "blend functions must be the same for all active color targets (a pipeline's blend state is one function across its active color targets)"
-                                .to_owned(),
-                        );
+                        return Err(PipelineStateError::MixedBlendFunctions);
                     }
                     Some(_) => {}
                 }
@@ -234,33 +227,31 @@ impl RenderPipeline {
     /// unique binding indices, valid per-binding [`VertexFormat`], unique GLSL attribute names
     /// across all bindings, and at most `MAX_VERTEX_ELEMENTS` (16) total attributes
     ///.
-    pub fn validate_vertex_bindings(&self) -> Result<(), String> {
+    pub fn validate_vertex_bindings(&self) -> Result<(), VertexBindingsError> {
         let mut seen_bindings = std::collections::HashSet::new();
         let mut seen_attrs = std::collections::HashSet::new();
         let mut total_attrs = 0usize;
         for (binding, format) in &self.vertex_bindings {
             if usize::from(*binding) >= MAX_VERTEX_BINDINGS {
-                return Err(format!(
-                    "vertex binding index {binding} exceeds MAX_VERTEX_BINDINGS ({MAX_VERTEX_BINDINGS})"
-                ));
+                return Err(VertexBindingsError::BindingIndexOutOfRange(*binding));
             }
             if !seen_bindings.insert(*binding) {
-                return Err(format!("duplicate vertex binding index {binding}"));
+                return Err(VertexBindingsError::DuplicateBinding(*binding));
             }
             format
                 .validate()
-                .map_err(|e| format!("vertex binding {binding}: {e}"))?;
+                .map_err(|error| VertexBindingsError::InvalidFormat {
+                    binding: *binding,
+                    error,
+                })?;
             total_attrs += format.attributes.len();
             if total_attrs > MAX_VERTEX_ELEMENTS {
-                return Err(format!(
-                    "total vertex attributes ({total_attrs}) exceeds MAX_VERTEX_ELEMENTS ({MAX_VERTEX_ELEMENTS})"
-                ));
+                return Err(VertexBindingsError::TooManyAttributes(total_attrs));
             }
             for attr in &format.attributes {
                 if !seen_attrs.insert(attr.name.as_str()) {
-                    return Err(format!(
-                        "duplicate vertex attribute name {:?} across vertex bindings",
-                        attr.name
+                    return Err(VertexBindingsError::DuplicateAttributeName(
+                        attr.name.clone(),
                     ));
                 }
             }
@@ -544,6 +535,101 @@ impl RenderPipeline {
     }
 }
 
+/// Why a [`RenderPipeline`]'s fixed-function state was refused
+/// ([`RenderPipeline::validate_state`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: refusal of a local client render-pipeline fixed state.
+pub enum PipelineStateError {
+    /// The depth-bias slope scale is not finite.
+    InvalidDepthBiasSlopeScale(f32),
+    /// A colour target index passed to [`RenderPipeline::color_target`] is `>=`
+    /// [`MAX_COLOR_TARGETS`].
+    ColorTargetIndexOutOfRange(usize),
+    /// More than [`MAX_COLOR_TARGETS`] colour target slots are declared.
+    TooManyColorTargets(usize),
+    /// A blend uses a `Constant*` factor, which Sunrise sets no constant for.
+    ConstantBlendFactor(BlendFactor),
+    /// The active colour targets blend with different functions.
+    MixedBlendFunctions,
+}
+
+impl std::fmt::Display for PipelineStateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidDepthBiasSlopeScale(scale) => {
+                write!(f, "invalid depth_bias_slope_scale {scale:?}: must be finite")
+            }
+            Self::ColorTargetIndexOutOfRange(index) => write!(
+                f,
+                "color target index {index} exceeds MAX_COLOR_TARGETS ({MAX_COLOR_TARGETS})"
+            ),
+            Self::TooManyColorTargets(count) => write!(
+                f,
+                "color target count {count} exceeds MAX_COLOR_TARGETS ({MAX_COLOR_TARGETS})"
+            ),
+            Self::ConstantBlendFactor(factor) => {
+                write!(f, "blend factor {factor:?} is not supported")
+            }
+            Self::MixedBlendFunctions => f.write_str(
+                "blend functions must be the same for all active color targets (a pipeline's blend state is one function across its active color targets)",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PipelineStateError {}
+
+/// Why a [`RenderPipeline`]'s vertex buffer bindings were refused
+/// ([`RenderPipeline::validate_vertex_bindings`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of local client render-pipeline vertex bindings.
+pub enum VertexBindingsError {
+    /// A binding index is `>=` [`MAX_VERTEX_BINDINGS`].
+    BindingIndexOutOfRange(u8),
+    /// Two bindings share an index.
+    DuplicateBinding(u8),
+    /// A binding's [`VertexFormat`] is invalid.
+    InvalidFormat {
+        /// The binding index.
+        binding: u8,
+        /// Why its format was refused.
+        error: VertexFormatError,
+    },
+    /// The bindings declare more than [`MAX_VERTEX_ELEMENTS`] attributes in total.
+    TooManyAttributes(usize),
+    /// Two bindings declare an attribute of the same name.
+    DuplicateAttributeName(String),
+}
+
+impl std::fmt::Display for VertexBindingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BindingIndexOutOfRange(binding) => write!(
+                f,
+                "vertex binding index {binding} exceeds MAX_VERTEX_BINDINGS ({MAX_VERTEX_BINDINGS})"
+            ),
+            Self::DuplicateBinding(binding) => {
+                write!(f, "duplicate vertex binding index {binding}")
+            }
+            Self::InvalidFormat { binding, error } => {
+                write!(f, "vertex binding {binding}: {error}")
+            }
+            Self::TooManyAttributes(total) => write!(
+                f,
+                "total vertex attributes ({total}) exceeds MAX_VERTEX_ELEMENTS ({MAX_VERTEX_ELEMENTS})"
+            ),
+            Self::DuplicateAttributeName(name) => write!(
+                f,
+                "duplicate vertex attribute name {name:?} across vertex bindings"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for VertexBindingsError {}
+
 /// What kind of world geometry a [`RenderPipeline`] draws, matching how Iris routes mod render
 /// types through an active shader pack's standard `gbuffers_*` fallback chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -769,15 +855,13 @@ impl PackBinding {
 
     /// Validate GLSL identifier syntax and single-line define token rules on all declared
     /// entries. Called by the engine during pipeline registration freeze.
-    pub fn validate_syntax(&self) -> Result<(), String> {
+    pub fn validate_syntax(&self) -> Result<(), PackBindingError> {
         for program in &self.programs {
             if !is_valid_pack_program_name(program) {
-                return Err(format!(
-                    "invalid pack program name {program:?}: expected ASCII [A-Za-z0-9_]+"
-                ));
+                return Err(PackBindingError::InvalidProgramName(program.clone()));
             }
         }
-        self.defines.validate().map_err(|e| e.message("pack"))?;
+        self.defines.validate().map_err(PackBindingError::Define)?;
         if let Some(PackDepthTarget::Aux {
             id,
             depth_samplers,
@@ -787,34 +871,30 @@ impl PackBinding {
             let mut seen_samplers = std::collections::HashSet::new();
             for sampler in depth_samplers {
                 if !is_valid_glsl_identifier(sampler) || sampler.starts_with("gl_") {
-                    return Err(format!(
-                        "invalid pack depth sampler name {sampler:?}: expected a valid non-gl_ GLSL identifier"
-                    ));
+                    return Err(PackBindingError::InvalidDepthSamplerName(sampler.clone()));
                 }
                 if !seen_samplers.insert(sampler.as_str()) {
-                    return Err(format!(
-                        "duplicate pack depth sampler {sampler:?} on target {}",
-                        id
-                    ));
+                    return Err(PackBindingError::DuplicateDepthSampler {
+                        sampler: sampler.clone(),
+                        target: id.clone(),
+                    });
                 }
             }
             for sampler in opaque_depth_samplers {
                 if !is_valid_glsl_identifier(sampler) || sampler.starts_with("gl_") {
-                    return Err(format!(
-                        "invalid pack depth sampler name {sampler:?}: expected a valid non-gl_ GLSL identifier"
-                    ));
+                    return Err(PackBindingError::InvalidDepthSamplerName(sampler.clone()));
                 }
                 if depth_samplers.iter().any(|s| s == sampler) {
-                    return Err(format!(
-                        "pack depth sampler {sampler:?} on target {} cannot be both a full depth sampler and an opaque depth sampler",
-                        id
-                    ));
+                    return Err(PackBindingError::DepthSamplerInBothKinds {
+                        sampler: sampler.clone(),
+                        target: id.clone(),
+                    });
                 }
                 if !seen_samplers.insert(sampler.as_str()) {
-                    return Err(format!(
-                        "duplicate pack opaque depth sampler {sampler:?} on target {}",
-                        id
-                    ));
+                    return Err(PackBindingError::DuplicateOpaqueDepthSampler {
+                        sampler: sampler.clone(),
+                        target: id.clone(),
+                    });
                 }
             }
         }
@@ -822,33 +902,24 @@ impl PackBinding {
         let mut previous_uniforms = std::collections::HashSet::new();
         for uniform in &self.frame_uniforms {
             if !is_valid_glsl_identifier(&uniform.name) || uniform.name.starts_with("gl_") {
-                return Err(format!(
-                    "invalid pack uniform name {:?}: expected a valid non-gl_ GLSL identifier",
-                    uniform.name
-                ));
+                return Err(PackBindingError::InvalidUniformName(uniform.name.clone()));
             }
             if previous_uniforms.contains(uniform.name.as_str()) {
-                return Err(format!(
-                    "pack uniform {:?} collides with another uniform's previous_name",
-                    uniform.name
+                return Err(PackBindingError::UniformCollidesWithPreviousName(
+                    uniform.name.clone(),
                 ));
             }
             current_uniforms.insert(uniform.name.as_str());
             if let Some(prev) = &uniform.previous_name {
                 if !is_valid_glsl_identifier(prev) || prev.starts_with("gl_") {
-                    return Err(format!(
-                        "invalid pack previous uniform name {prev:?}: expected a valid non-gl_ GLSL identifier"
-                    ));
+                    return Err(PackBindingError::InvalidPreviousUniformName(prev.clone()));
                 }
                 if prev == &uniform.name {
-                    return Err(format!(
-                        "pack uniform {:?} cannot reuse its own name as previous_name",
-                        uniform.name
-                    ));
+                    return Err(PackBindingError::UniformReusesOwnName(uniform.name.clone()));
                 }
                 if current_uniforms.contains(prev.as_str()) {
-                    return Err(format!(
-                        "pack previous uniform {prev:?} collides with another uniform's current name"
+                    return Err(PackBindingError::PreviousNameCollidesWithUniform(
+                        prev.clone(),
                     ));
                 }
                 previous_uniforms.insert(prev.as_str());
@@ -856,21 +927,127 @@ impl PackBinding {
         }
         for input in &self.glsl_bindings {
             if !is_valid_glsl_identifier(&input.source) {
-                return Err(format!(
-                    "invalid pack GLSL binding source {:?}: expected a valid GLSL identifier",
-                    input.source
+                return Err(PackBindingError::InvalidGlslBindingSource(
+                    input.source.clone(),
                 ));
             }
             if !is_valid_glsl_identifier(&input.glsl_name) {
-                return Err(format!(
-                    "invalid pack GLSL binding target {:?}: expected a valid GLSL identifier",
-                    input.glsl_name
+                return Err(PackBindingError::InvalidGlslBindingTarget(
+                    input.glsl_name.clone(),
                 ));
             }
         }
         Ok(())
     }
 }
+
+/// Why a [`PackBinding`] was refused ([`PackBinding::validate_syntax`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client shader-pack binding.
+pub enum PackBindingError {
+    /// A pack program stem is not ASCII `[A-Za-z0-9_]+`.
+    InvalidProgramName(String),
+    /// A preprocessor define was refused.
+    Define(ShaderDefineError),
+    /// A depth sampler name is not a valid non-`gl_` GLSL identifier.
+    InvalidDepthSamplerName(String),
+    /// A full depth sampler is declared twice on one target.
+    DuplicateDepthSampler {
+        /// The sampler name.
+        sampler: String,
+        /// The depth target.
+        target: Identifier,
+    },
+    /// A sampler is both a full depth sampler and an opaque depth sampler of one target.
+    DepthSamplerInBothKinds {
+        /// The sampler name.
+        sampler: String,
+        /// The depth target.
+        target: Identifier,
+    },
+    /// An opaque depth sampler is declared twice on one target.
+    DuplicateOpaqueDepthSampler {
+        /// The sampler name.
+        sampler: String,
+        /// The depth target.
+        target: Identifier,
+    },
+    /// A frame uniform name is not a valid non-`gl_` GLSL identifier.
+    InvalidUniformName(String),
+    /// A frame uniform's name is another uniform's `previous_name`.
+    UniformCollidesWithPreviousName(String),
+    /// A `previous_name` is not a valid non-`gl_` GLSL identifier.
+    InvalidPreviousUniformName(String),
+    /// A uniform uses its own name as its `previous_name`.
+    UniformReusesOwnName(String),
+    /// A `previous_name` is another uniform's current name.
+    PreviousNameCollidesWithUniform(String),
+    /// A GLSL binding source is not a valid GLSL identifier.
+    InvalidGlslBindingSource(String),
+    /// A GLSL binding target is not a valid GLSL identifier.
+    InvalidGlslBindingTarget(String),
+}
+
+impl std::fmt::Display for PackBindingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidProgramName(program) => write!(
+                f,
+                "invalid pack program name {program:?}: expected ASCII [A-Za-z0-9_]+"
+            ),
+            Self::Define(error) => f.write_str(&error.message("pack")),
+            Self::InvalidDepthSamplerName(sampler) => write!(
+                f,
+                "invalid pack depth sampler name {sampler:?}: expected a valid non-gl_ GLSL identifier"
+            ),
+            Self::DuplicateDepthSampler { sampler, target } => {
+                write!(
+                    f,
+                    "duplicate pack depth sampler {sampler:?} on target {target}"
+                )
+            }
+            Self::DepthSamplerInBothKinds { sampler, target } => write!(
+                f,
+                "pack depth sampler {sampler:?} on target {target} cannot be both a full depth sampler and an opaque depth sampler"
+            ),
+            Self::DuplicateOpaqueDepthSampler { sampler, target } => write!(
+                f,
+                "duplicate pack opaque depth sampler {sampler:?} on target {target}"
+            ),
+            Self::InvalidUniformName(name) => write!(
+                f,
+                "invalid pack uniform name {name:?}: expected a valid non-gl_ GLSL identifier"
+            ),
+            Self::UniformCollidesWithPreviousName(name) => write!(
+                f,
+                "pack uniform {name:?} collides with another uniform's previous_name"
+            ),
+            Self::InvalidPreviousUniformName(name) => write!(
+                f,
+                "invalid pack previous uniform name {name:?}: expected a valid non-gl_ GLSL identifier"
+            ),
+            Self::UniformReusesOwnName(name) => write!(
+                f,
+                "pack uniform {name:?} cannot reuse its own name as previous_name"
+            ),
+            Self::PreviousNameCollidesWithUniform(name) => write!(
+                f,
+                "pack previous uniform {name:?} collides with another uniform's current name"
+            ),
+            Self::InvalidGlslBindingSource(source) => write!(
+                f,
+                "invalid pack GLSL binding source {source:?}: expected a valid GLSL identifier"
+            ),
+            Self::InvalidGlslBindingTarget(target) => write!(
+                f,
+                "invalid pack GLSL binding target {target:?}: expected a valid GLSL identifier"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PackBindingError {}
 
 /// The depth target a [`PackBinding`]'s pipeline draws into under a shader pack.
 ///
@@ -4015,19 +4192,19 @@ impl PipelineModifier {
     }
 
     /// Validate modifier fields at registration freeze (e.g. finite `depth_bias` slope scale).
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), PipelineModifierError> {
         if let Some(factor) = self
             .blend
             .and_then(PipelineBlend::to_blend_function)
             .and_then(|blend| blend.constant_factor())
         {
-            return Err(format!("blend factor {factor:?} is not supported"));
+            return Err(PipelineModifierError::ConstantBlendFactor(factor));
         }
         if let Some((_, slope_scale)) = self.depth_bias
             && !slope_scale.is_finite()
         {
-            return Err(format!(
-                "invalid depth_bias slope_scale {slope_scale:?}: must be finite"
+            return Err(PipelineModifierError::InvalidDepthBiasSlopeScale(
+                slope_scale,
             ));
         }
         Ok(())
@@ -4079,6 +4256,35 @@ impl PipelineModifier {
             && self.topology.is_none()
     }
 }
+
+/// Why a [`PipelineModifier`] was refused ([`PipelineModifier::validate`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: refusal of a local client pipeline modifier.
+pub enum PipelineModifierError {
+    /// The blend override uses a `Constant*` factor, which Sunrise sets no constant for.
+    ConstantBlendFactor(BlendFactor),
+    /// The depth-bias slope scale is not finite.
+    InvalidDepthBiasSlopeScale(f32),
+}
+
+impl std::fmt::Display for PipelineModifierError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConstantBlendFactor(factor) => {
+                write!(f, "blend factor {factor:?} is not supported")
+            }
+            Self::InvalidDepthBiasSlopeScale(scale) => {
+                write!(
+                    f,
+                    "invalid depth_bias slope_scale {scale:?}: must be finite"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for PipelineModifierError {}
 
 /// A registered pipeline modifier, resolved through
 /// [`crate::RenderAssets::pipeline_modifier`]. Retain it between frames; modifiers are static
@@ -4456,29 +4662,25 @@ impl RenderSetup {
     }
 
     /// Validate local setup invariants before startup publication.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), RenderSetupError> {
         if let TextureTransform::Offset([u, v]) = self.texture_transform
             && (!u.is_finite() || !v.is_finite())
         {
-            return Err("texture_transform offset must be finite".into());
+            return Err(RenderSetupError::NonFiniteTextureOffset);
         }
         let mut seen = std::collections::HashSet::with_capacity(self.textures.len());
         for tex in &self.textures {
             if tex.name.is_empty() {
-                return Err("texture binding sampler name must not be empty".into());
+                return Err(RenderSetupError::EmptyTextureName);
             }
             if !seen.insert(tex.name.as_str()) {
-                return Err(format!("duplicate texture binding sampler {:?}", tex.name));
+                return Err(RenderSetupError::DuplicateTextureName(tex.name.clone()));
             }
             if self.use_overlay && tex.name == "Sampler1" {
-                return Err(
-                    "texture binding \"Sampler1\" collides with use_overlay (Sampler1)".into(),
-                );
+                return Err(RenderSetupError::OverlaySamplerCollision);
             }
             if self.use_lightmap && tex.name == "Sampler2" {
-                return Err(
-                    "texture binding \"Sampler2\" collides with use_lightmap (Sampler2)".into(),
-                );
+                return Err(RenderSetupError::LightmapSamplerCollision);
             }
         }
         if let OutlineProperty::AffectsOutline {
@@ -4486,11 +4688,53 @@ impl RenderSetup {
         } = &self.outline
             && name.is_empty()
         {
-            return Err("outline texture sampler name must not be empty".into());
+            return Err(RenderSetupError::EmptyOutlineTextureName);
         }
         Ok(())
     }
 }
+
+/// Why a [`RenderSetup`] was refused ([`RenderSetup::validate`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client render-type setup.
+pub enum RenderSetupError {
+    /// A [`TextureTransform::Offset`] component is not finite.
+    NonFiniteTextureOffset,
+    /// A texture binding's sampler name is empty.
+    EmptyTextureName,
+    /// Two texture bindings share a sampler name.
+    DuplicateTextureName(String),
+    /// A texture binding is named `Sampler1` while `use_overlay` binds it.
+    OverlaySamplerCollision,
+    /// A texture binding is named `Sampler2` while `use_lightmap` binds it.
+    LightmapSamplerCollision,
+    /// The outline texture sampler name is empty.
+    EmptyOutlineTextureName,
+}
+
+impl std::fmt::Display for RenderSetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonFiniteTextureOffset => f.write_str("texture_transform offset must be finite"),
+            Self::EmptyTextureName => f.write_str("texture binding sampler name must not be empty"),
+            Self::DuplicateTextureName(name) => {
+                write!(f, "duplicate texture binding sampler {name:?}")
+            }
+            Self::OverlaySamplerCollision => {
+                f.write_str("texture binding \"Sampler1\" collides with use_overlay (Sampler1)")
+            }
+            Self::LightmapSamplerCollision => {
+                f.write_str("texture binding \"Sampler2\" collides with use_lightmap (Sampler2)")
+            }
+            Self::EmptyOutlineTextureName => {
+                f.write_str("outline texture sampler name must not be empty")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RenderSetupError {}
 
 /// Handle to a built-in or custom render type resolved for the current resource load via
 /// [`RenderAssets::render_type`](crate::RenderAssets::render_type).
@@ -4987,7 +5231,13 @@ mod tests {
             BlendFunction::symmetric(BlendFactor::OneMinusConstantAlpha, BlendFactor::One);
         let state = pipeline("example:constant").blend(PipelineBlend::Custom(constant));
         assert_eq!(
-            state.validate_state().unwrap_err(),
+            state.validate_state(),
+            Err(PipelineStateError::ConstantBlendFactor(
+                BlendFactor::OneMinusConstantAlpha
+            ))
+        );
+        assert_eq!(
+            state.validate_state().unwrap_err().to_string(),
             "blend factor OneMinusConstantAlpha is not supported"
         );
         let target = pipeline("example:constant_target").color_target(
@@ -4997,13 +5247,19 @@ mod tests {
             ))),
         );
         assert_eq!(
-            target.validate_state().unwrap_err(),
+            target.validate_state().unwrap_err().to_string(),
             "blend factor ConstantColor is not supported"
         );
         let modifier = PipelineModifier::new(Identifier::parse("example:constant_mod").unwrap())
             .blend(PipelineBlend::Custom(constant));
         assert_eq!(
-            modifier.validate().unwrap_err(),
+            modifier.validate(),
+            Err(PipelineModifierError::ConstantBlendFactor(
+                BlendFactor::OneMinusConstantAlpha
+            ))
+        );
+        assert_eq!(
+            modifier.validate().unwrap_err().to_string(),
             "blend factor OneMinusConstantAlpha is not supported"
         );
         let fine = BlendFunction::symmetric(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
@@ -5022,19 +5278,26 @@ mod tests {
             let err = pipeline("example:bad_bias")
                 .depth_bias(0, bad)
                 .validate_state()
-                .unwrap_err();
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("depth_bias_slope_scale"), "{err}");
             let mod_err = PipelineModifier::new(Identifier::parse("example:bad_mod").unwrap())
                 .depth_bias(0, bad)
                 .validate()
-                .unwrap_err();
+                .unwrap_err()
+                .to_string();
             assert!(mod_err.contains("depth_bias"), "{mod_err}");
         }
 
         // Color target index >= MAX_COLOR_TARGETS (8) refused.
         let out_of_range = pipeline("example:bad_slot")
             .color_target(MAX_COLOR_TARGETS, Some(ColorTargetState::DEFAULT));
-        assert!(out_of_range.validate_state().is_err());
+        assert_eq!(
+            out_of_range.validate_state(),
+            Err(PipelineStateError::ColorTargetIndexOutOfRange(
+                MAX_COLOR_TARGETS
+            ))
+        );
 
         // Differing blend functions across active MRT targets refused (a pipeline's blend state is one function across its active color targets).
         let mixed = pipeline("example:mixed_mrt")
@@ -5048,7 +5311,10 @@ mod tests {
                     BlendFunction::INVERT,
                 ))),
             );
-        assert!(mixed.validate_state().is_err());
+        assert_eq!(
+            mixed.validate_state(),
+            Err(PipelineStateError::MixedBlendFunctions)
+        );
 
         // Same blend function (including Opaque + unused slots) accepted across 8 targets.
         let valid_mrt = pipeline("example:valid_mrt")
@@ -5066,6 +5332,138 @@ mod tests {
             );
         assert_eq!(valid_mrt.validate_state(), Ok(()));
         assert_eq!(valid_mrt.effective_color_targets().len(), 8);
+    }
+
+    #[test]
+    fn validation_errors_are_typed_and_keep_their_messages() {
+        // Shader defines: one rule, worded for the list that holds them.
+        assert_eq!(
+            pipeline("example:d").define("GL_X").validate_defines(),
+            Err(ShaderDefineError::InvalidName("GL_X".to_owned()))
+        );
+        assert_eq!(
+            pipeline("example:d")
+                .define_value("OK", "1 // c")
+                .validate_defines()
+                .unwrap_err()
+                .to_string(),
+            "invalid shader define value for OK: \"1 // c\" must be a non-empty single-line token without comments, backslashes, or '#'"
+        );
+        assert_eq!(
+            PackBinding::new().define("GL_X").validate_syntax(),
+            Err(PackBindingError::Define(ShaderDefineError::InvalidName(
+                "GL_X".to_owned()
+            )))
+        );
+        assert_eq!(
+            PackBinding::new()
+                .define("GL_X")
+                .validate_syntax()
+                .unwrap_err()
+                .to_string(),
+            "invalid pack define name \"GL_X\": expected a valid non-GL_ GLSL identifier"
+        );
+
+        // The other pack binding refusals.
+        let aux = || Identifier::parse("example:aux").unwrap();
+        assert_eq!(
+            PackBinding::new().program("../x").validate_syntax(),
+            Err(PackBindingError::InvalidProgramName("../x".to_owned()))
+        );
+        assert_eq!(
+            PackBinding::new()
+                .depth_target(
+                    PackDepthTarget::new(aux())
+                        .depth_sampler("s")
+                        .opaque_depth_sampler("s")
+                )
+                .validate_syntax()
+                .unwrap_err()
+                .to_string(),
+            "pack depth sampler \"s\" on target example:aux cannot be both a full depth sampler and an opaque depth sampler"
+        );
+        assert_eq!(
+            PackBinding::new()
+                .frame_uniform(PackUniformDecl::new("u", PackUniformType::Float).with_previous("u"))
+                .validate_syntax(),
+            Err(PackBindingError::UniformReusesOwnName("u".to_owned()))
+        );
+
+        // Vertex bindings.
+        let one = VertexFormat::builder(VertexStepMode::Vertex)
+            .attribute("A", VertexAttributeFormat::Float32)
+            .build()
+            .unwrap();
+        assert_eq!(
+            pipeline("example:v")
+                .vertex_binding(0, one.clone())
+                .vertex_binding(0, one.clone())
+                .validate_vertex_bindings(),
+            Err(VertexBindingsError::DuplicateBinding(0))
+        );
+        assert_eq!(
+            pipeline("example:v")
+                .vertex_binding(0, one.clone())
+                .vertex_binding(1, one)
+                .validate_vertex_bindings()
+                .unwrap_err()
+                .to_string(),
+            "duplicate vertex attribute name \"A\" across vertex bindings"
+        );
+
+        // Fixed state and modifiers.
+        assert_eq!(
+            pipeline("example:s")
+                .depth_bias(0, f32::INFINITY)
+                .validate_state()
+                .unwrap_err()
+                .to_string(),
+            "invalid depth_bias_slope_scale inf: must be finite"
+        );
+        assert_eq!(
+            PipelineModifier::new(Identifier::parse("example:m").unwrap())
+                .depth_bias(0, f32::INFINITY)
+                .validate()
+                .unwrap_err()
+                .to_string(),
+            "invalid depth_bias slope_scale inf: must be finite"
+        );
+
+        // Render types.
+        let setup = || {
+            RenderSetup::new(
+                Identifier::parse("example:r").unwrap(),
+                Identifier::parse("example:p").unwrap(),
+            )
+        };
+        let with = |setup: RenderSetup, name: &str| {
+            setup.with_texture(
+                name,
+                RenderTypeTextureSource::Lightmap,
+                Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
+            )
+        };
+        assert_eq!(
+            with(setup(), "").validate(),
+            Err(RenderSetupError::EmptyTextureName)
+        );
+        assert_eq!(
+            with(with(setup(), "Sampler0"), "Sampler0").validate(),
+            Err(RenderSetupError::DuplicateTextureName(
+                "Sampler0".to_owned()
+            ))
+        );
+        assert_eq!(
+            with(setup().use_overlay(true), "Sampler1")
+                .validate()
+                .unwrap_err()
+                .to_string(),
+            "texture binding \"Sampler1\" collides with use_overlay (Sampler1)"
+        );
+        assert_eq!(
+            with(setup().use_lightmap(true), "Sampler2").validate(),
+            Err(RenderSetupError::LightmapSamplerCollision)
+        );
     }
 
     #[test]

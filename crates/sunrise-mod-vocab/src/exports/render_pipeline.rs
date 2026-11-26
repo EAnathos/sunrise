@@ -20,6 +20,10 @@ pub use client::render_pipeline::{
     RenderTargetRef,
 };
 pub use client::render_pipeline::{
+    PackBindingError, PipelineModifierError, PipelineStateError, RenderSetupError,
+    VertexBindingsError,
+};
+pub use client::render_pipeline::{
     PackOverrideState, PackPassSlot, PackUniformDecl, PackUniformType, PackUniformValue,
     PipelineBlend, PipelineDrawError, PipelineGeometryClass, PipelineModifier, PipelineModifierRef,
     PipelineQuad, PipelineState,
