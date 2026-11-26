@@ -996,7 +996,6 @@ mod tests {
                     extents: Default::default(),
                     display,
                     submit_options: mod_api::SpecialModelSubmitOptions::default(),
-                    render_type: None,
                 }],
                 oversized_in_gui: false,
                 animated: false,

@@ -144,7 +144,6 @@ impl SpecialModelBakeContext for SpecialBaker<'_> {
                 light: [quad.light_emission, 0],
                 color: None,
                 ambient_occlusion: None,
-                render_type: None,
                 shade: true,
             });
         }
@@ -445,29 +444,15 @@ impl SpecialModelSubmission for PoseWriter<'_, '_, '_> {
             return Err(error.into());
         };
         let mut matrix = self.matrix();
-        let render_type = match options.render_type {
-            mod_api::SpecialModelRenderType::Custom(handle) => {
-                match self.layer.env.render_type(handle) {
-                    Ok(resolved) => {
-                        // The layering is applied to the model-view the layer draws under
-                        // (`RenderSetup.layeringTransform`); the GUI projection is orthographic.
-                        matrix = sunrise_client_render::mod_pipelines::layering_transform_matrix(
-                            resolved.layering(),
-                            matrix,
-                            self.layer.ctx.display == DisplayContext::Gui,
-                        );
-                        Some(resolved)
-                    }
-                    Err(error) => {
-                        let error =
-                            format!("the special model's render type was refused: {error:?}");
-                        self.layer.failure = Some(SubmissionFailure::Fault(error.clone()));
-                        return Err(error);
-                    }
-                }
-            }
-            _ => None,
-        };
+        if let mod_api::SpecialModelRenderType::Custom(custom) = options.render_type {
+            // The layering is applied to the model-view the layer draws under
+            // (`RenderSetup.layeringTransform`); the GUI projection is orthographic.
+            matrix = sunrise_client_render::mod_pipelines::layering_transform_matrix(
+                custom.layering,
+                matrix,
+                self.layer.ctx.display == DisplayContext::Gui,
+            );
+        }
         self.layer.layers.push(LayerRender {
             geometry: LayerGeometry::Quads(geometry.model.clone()),
             tints: LayerTints::Special(tints),
@@ -478,7 +463,6 @@ impl SpecialModelSubmission for PoseWriter<'_, '_, '_> {
             extents: geometry.extents.clone(),
             display: self.layer.ctx.display,
             submit_options: options,
-            render_type,
         });
         Ok(())
     }

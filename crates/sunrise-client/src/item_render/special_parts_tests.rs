@@ -1498,3 +1498,99 @@ fn special_model_explicit_render_type_overrides_sprite_translucency() {
         "explicit ItemCutout must route to solid/cutout item batch even on a translucent sprite"
     );
 }
+
+/// A `Custom` render type is a plain value: its `translucent` flag picks the item batch and its
+/// `uv_offset` is added to every quad's UV (`TextureTransform.offset`).
+#[test]
+fn special_model_custom_render_type_applies_translucency_and_uv_offset() {
+    use mod_api::{
+        SpecialModelCustomRenderType, SpecialModelQuad, SpecialModelRenderType,
+        SpecialModelSubmitOptions,
+    };
+
+    struct Custom(SpecialModelGeometry);
+    impl SpecialModelRenderer for Custom {
+        type Argument = ();
+
+        fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+
+        fn submit(
+            &self,
+            _: &(),
+            _: &SpecialModelContext,
+            collector: &mut SpecialModelCollector<'_>,
+        ) -> Result<(), String> {
+            let mut custom = SpecialModelCustomRenderType::default();
+            custom.translucent = true;
+            custom.uv_offset = [0.25, 0.5];
+            collector.submit_model(
+                &self.0,
+                SpecialModelTints::Untinted,
+                SpecialModelSubmitOptions::default()
+                    .with_render_type(SpecialModelRenderType::Custom(custom)),
+            )
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "assets/spt/items/custom.json",
+        r#"{"model":{"type":"minecraft:special","base":"spt:item/base","model":{"type":"spt:custom"}}}"#,
+    );
+    let factory = owned_factory(
+        |_| Ok(()),
+        |(), bake| {
+            let quad = SpecialModelQuad::new(
+                [
+                    [0.0, 0.0, 0.5],
+                    [0.0, 1.0, 0.5],
+                    [1.0, 1.0, 0.5],
+                    [1.0, 0.0, 0.5],
+                ],
+                [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+                "spt:item/opaque",
+            );
+            Ok(Custom(bake.bake_geometry(&[quad])?))
+        },
+    );
+    let factories = BTreeMap::from([(mod_api::Identifier::parse("spt:custom").unwrap(), factory)]);
+    let renderer = renderer(root.path(), 2, 2, &factories);
+    let sprites = HashMap::from([(
+        "spt:item/opaque".to_owned(),
+        crate::hud::Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+            w: 16,
+            h: 16,
+        },
+    )]);
+    let env = PanEnv(FakeHost::new());
+    let state = renderer.resolve(
+        &stack("spt:custom", 1),
+        DisplayContext::Ground,
+        None,
+        None,
+        0,
+        &env,
+    );
+    let mut verts = Vec::new();
+    let mut sink = WorldSink {
+        out: &mut verts,
+        light: 0xF0 | (0xF0 << 8),
+        lights: None,
+        glint: None,
+        tier: 0,
+    };
+    state.submit(&renderer, &sprites, &NoHost, Mat4::IDENTITY, &mut sink);
+    assert_eq!(verts.len(), 4);
+    assert_eq!(
+        verts[0].layer & 0xFFFF,
+        crate::gfx::TRANSLUCENT_ITEM_OVERLAY,
+        "a translucent custom render type routes to the translucent item batch"
+    );
+    assert_eq!(verts[0].uv, [0.25, 0.5]);
+    assert_eq!(verts[2].uv, [1.25, 1.5]);
+}

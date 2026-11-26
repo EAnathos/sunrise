@@ -11,15 +11,14 @@ use mod_api::{
     LayeringTransform, PackGlslInput, PackPassSlot, PackUniformType, PackUniformValue,
     PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
     PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
-    RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef, TextureTransform,
+    RenderPipelineRef, RenderTypeError, RenderTypeRef,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use sunrise_mod_pipeline::{Options as PipelineOptions, ProgramSources};
 
 static REGISTERED: OnceLock<Vec<RenderPipeline>> = OnceLock::new();
-static REGISTERED_RENDER_TYPES: OnceLock<Vec<RenderSetup>> = OnceLock::new();
 static REGISTERED_MODIFIERS: OnceLock<Vec<PipelineModifier>> = OnceLock::new();
 static PACK_UNIFORMS: OnceLock<HashMap<&'static str, PackUniformType>> = OnceLock::new();
 
@@ -56,21 +55,6 @@ pub enum RegistrationError {
     InvalidPipelineState(String),
     InvalidVertexFormat(String),
     InvalidBindGroupLayout(String),
-    BuiltinRenderTypeCollision {
-        owner: String,
-        id: Identifier,
-    },
-    DuplicateRenderTypeId {
-        earlier: String,
-        owner: String,
-        id: Identifier,
-    },
-    InvalidRenderSetup(String),
-    UnknownRenderTypePipeline {
-        owner: String,
-        id: Identifier,
-        pipeline: Identifier,
-    },
     InvalidComputePipeline(String),
     AlreadyPublished,
 }
@@ -114,23 +98,6 @@ impl std::fmt::Display for RegistrationError {
             Self::InvalidPipelineState(reason) => f.write_str(reason),
             Self::InvalidVertexFormat(reason) => f.write_str(reason),
             Self::InvalidBindGroupLayout(reason) => f.write_str(reason),
-            Self::BuiltinRenderTypeCollision { owner, id } => write!(
-                f,
-                "mod {owner}: render type {id} collides with built-in render type"
-            ),
-            Self::DuplicateRenderTypeId { earlier, owner, id } => write!(
-                f,
-                "mod {owner}: render type {id} collides with earlier registration from mod {earlier}"
-            ),
-            Self::InvalidRenderSetup(reason) => f.write_str(reason),
-            Self::UnknownRenderTypePipeline {
-                owner,
-                id,
-                pipeline,
-            } => write!(
-                f,
-                "mod {owner}: render type {id} references unknown pipeline {pipeline}"
-            ),
             Self::InvalidComputePipeline(reason) => f.write_str(reason),
             Self::AlreadyPublished => f.write_str("pipeline registrations were already published"),
         }
@@ -821,128 +788,6 @@ pub fn builtin_render_type_slot(id: &Identifier) -> Option<u32> {
         .map(|index| index as u32)
 }
 
-fn validate_render_types(
-    render_types: &[RenderSetup],
-    mod_pipelines: &[RenderPipeline],
-    vanilla: &VanillaPipelines,
-) -> Result<(), RegistrationError> {
-    let mod_ids: BTreeSet<&Identifier> = mod_pipelines.iter().map(|p| &p.id).collect();
-    let mut seen = BTreeMap::new();
-    for setup in render_types {
-        if builtin_render_type_slot(&setup.id).is_some() {
-            return Err(RegistrationError::BuiltinRenderTypeCollision {
-                owner: setup.owner().to_owned(),
-                id: setup.id.clone(),
-            });
-        }
-        if let Some(earlier) = seen.insert(&setup.id, setup.owner()) {
-            return Err(RegistrationError::DuplicateRenderTypeId {
-                earlier: earlier.to_owned(),
-                owner: setup.owner().to_owned(),
-                id: setup.id.clone(),
-            });
-        }
-        if let Err(reason) = setup.validate() {
-            return Err(RegistrationError::InvalidRenderSetup(format!(
-                "mod {}: render type {}: {reason}",
-                setup.owner(),
-                setup.id
-            )));
-        }
-        let pipeline_str = setup.pipeline.to_string();
-        let known_pipeline = mod_ids.contains(&setup.pipeline)
-            || vanilla.required.contains(&pipeline_str)
-            || vanilla.optional.contains(&pipeline_str);
-        if !known_pipeline {
-            return Err(RegistrationError::UnknownRenderTypePipeline {
-                owner: setup.owner().to_owned(),
-                id: setup.id.clone(),
-                pipeline: setup.pipeline.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Validate and publish the mods' custom render type registrations once at startup, after
-/// [`register`] has published the mod pipelines.
-pub fn register_render_types(
-    render_types: Vec<RenderSetup>,
-    vanilla_root: &Path,
-) -> Result<(), RegistrationError> {
-    if render_types.is_empty() {
-        return Ok(());
-    }
-    let path = vanilla_root.join("render-pipelines.json");
-    let bytes = std::fs::read(&path).map_err(|error| RegistrationError::Read {
-        path: path.clone(),
-        error,
-    })?;
-    let vanilla: VanillaPipelines =
-        serde_json::from_slice(&bytes).map_err(|error| RegistrationError::Parse {
-            path: path.clone(),
-            error,
-        })?;
-    if [&vanilla.required, &vanilla.optional]
-        .into_iter()
-        .any(|ids| {
-            ids.is_empty()
-                || ids
-                    .iter()
-                    .any(|id| Identifier::parse_namespaced(id).is_none())
-        })
-    {
-        return Err(RegistrationError::InvalidIdTable(path));
-    }
-    validate_render_types(&render_types, registered(), &vanilla)?;
-    REGISTERED_RENDER_TYPES
-        .set(render_types)
-        .map_err(|_| RegistrationError::AlreadyPublished)
-}
-
-/// The registered custom render types; none until startup registration publishes them.
-pub fn registered_render_types() -> &'static [RenderSetup] {
-    REGISTERED_RENDER_TYPES.get().map_or(&[], Vec::as_slice)
-}
-
-/// Resolved target of a live [`RenderTypeRef`] handle.
-#[derive(Clone, Copy, Debug)]
-pub enum ResolvedRenderType<'a> {
-    Builtin(BuiltinRenderType),
-    Custom {
-        slot: u32,
-        setup: &'a RenderSetup,
-        mod_pipeline_slot: Option<u32>,
-    },
-}
-
-impl ResolvedRenderType<'_> {
-    /// Whether geometry drawn with this render type is translucent: a translucent built-in, or
-    /// a custom [`RenderSetup`] with `sort_on_upload` that does not force the solid model phase.
-    pub fn is_translucent(&self) -> bool {
-        match self {
-            Self::Builtin(builtin) => builtin.is_translucent(),
-            Self::Custom { setup, .. } => setup.sort_on_upload && !setup.force_solid_model_phase,
-        }
-    }
-
-    /// The model-view layering this render type applies (`LayeringTransform::None` for built-ins).
-    pub fn layering(&self) -> LayeringTransform {
-        match self {
-            Self::Builtin(_) => LayeringTransform::None,
-            Self::Custom { setup, .. } => setup.layering,
-        }
-    }
-
-    /// The texture-coordinate transform this render type applies (`Default` for built-ins).
-    pub fn texture_transform(&self) -> TextureTransform {
-        match self {
-            Self::Builtin(_) => TextureTransform::Default,
-            Self::Custom { setup, .. } => setup.texture_transform,
-        }
-    }
-}
-
 /// Apply vanilla 26.3's `LayeringTransform` (`LayeringTransform.java` + `ProjectionType.java`)
 /// to `model_view`.
 ///
@@ -969,40 +814,6 @@ pub fn layering_transform_matrix(
         scaled.y_axis *= s;
         scaled.z_axis *= s;
         scaled
-    }
-}
-
-/// Build vanilla 26.3's `TextureTransform.createMatrix()` (`TextureTransform.java`).
-pub fn texture_transform_matrix(
-    transform: TextureTransform,
-    millis: i64,
-    glint_speed: f64,
-) -> glam::Mat4 {
-    let glint = |scale: f32| {
-        let ticks = (millis as f64 * glint_speed * 8.0) as i64;
-        let u = (ticks.rem_euclid(110_000) as f32) / 110_000.0;
-        let v = (ticks.rem_euclid(30_000) as f32) / 30_000.0;
-        // `translation(-u, v, 0).rotateZ(PI / 18).scale(scale)`, with JOML's `rotateZ` trig
-        // (`Math.sin`, then `cosFromSin`) and its per-element products.
-        const ANGLE: f32 = f32::from_bits(0x3e32_b8c2);
-        let sin = crate::camera::joml::sin(ANGLE);
-        let cos = crate::camera::joml::cos_from_sin(sin, ANGLE);
-        glam::Mat4::from_cols(
-            glam::Vec4::new(cos * scale, sin * scale, 0.0, 0.0),
-            glam::Vec4::new(-sin * scale, cos * scale, 0.0, 0.0),
-            glam::Vec4::new(0.0, 0.0, scale, 0.0),
-            glam::Vec4::new(-u, v, 0.0, 1.0),
-        )
-    };
-    match transform {
-        TextureTransform::Default => glam::Mat4::IDENTITY,
-        TextureTransform::Glint => glint(8.0),
-        TextureTransform::EntityGlint => glint(0.5),
-        TextureTransform::ArmorEntityGlint => glint(0.16),
-        TextureTransform::Offset([u, v]) => {
-            glam::Mat4::from_translation(glam::Vec3::new(u, v, 0.0))
-        }
-        _ => glam::Mat4::IDENTITY,
     }
 }
 
@@ -1248,7 +1059,7 @@ pub struct Pipelines {
 
 /// The texture-taking built-in render types of one load (`RenderTypes.entitySolid(Identifier)`,
 /// `entityCutout`, `entityTranslucent`): one per built-in and texture, in the order they were
-/// first asked for, which is their slot after the built-in and custom ones.
+/// first asked for, which is their slot after the built-in ones.
 #[derive(Debug, Default)]
 struct TexturedRenderTypes {
     by_texture: BTreeMap<(u32, Identifier), u32>,
@@ -1621,45 +1432,16 @@ impl Pipelines {
         }
     }
 
-    /// Resolve a built-in ([`BUILTIN_RENDER_TYPE_IDS`]) or registered custom [`RenderSetup`]
-    /// into a generational [`RenderTypeRef`] for this resource load.
+    /// Resolve a built-in ([`BUILTIN_RENDER_TYPE_IDS`]) render type into a generational
+    /// [`RenderTypeRef`] for this resource load.
     pub fn resolve_render_type(&self, id: &Identifier) -> Result<RenderTypeRef, RenderTypeError> {
-        self.resolve_render_type_in(registered_render_types(), id)
-    }
-
-    pub(crate) fn resolve_render_type_in(
-        &self,
-        custom: &[RenderSetup],
-        id: &Identifier,
-    ) -> Result<RenderTypeRef, RenderTypeError> {
         if self.generation == 0 {
             return Err(RenderTypeError::Unknown);
         }
-        if let Some(slot) = builtin_render_type_slot(id) {
-            return Ok(mod_api::__private::built::render_type_ref(
-                self.generation,
-                slot,
-            ));
-        }
-        let index = custom
-            .iter()
-            .position(|setup| &setup.id == id)
-            .ok_or(RenderTypeError::Unknown)?;
-        let setup = &custom[index];
-        // If backed by a registered mod pipeline, reflect its build validity in this load.
-        if let Some(pipeline_slot) = self.keys.iter().position(|k| k == &setup.pipeline)
-            && (self.built[pipeline_slot].is_none()
-                || self
-                    .invalid
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains(&pipeline_slot))
-        {
-            return Err(RenderTypeError::Invalid);
-        }
+        let slot = builtin_render_type_slot(id).ok_or(RenderTypeError::Unknown)?;
         Ok(mod_api::__private::built::render_type_ref(
             self.generation,
-            (BUILTIN_RENDER_TYPE_IDS.len() + index) as u32,
+            slot,
         ))
     }
 
@@ -1674,12 +1456,11 @@ impl Pipelines {
         kind: BuiltinRenderType,
         texture: &Identifier,
     ) -> Result<RenderTypeRef, RenderTypeError> {
-        self.textured_render_type_in(registered_render_types().len(), kind, texture)
+        self.textured_render_type_in(kind, texture)
     }
 
     pub(crate) fn textured_render_type_in(
         &self,
-        custom: usize,
         kind: BuiltinRenderType,
         texture: &Identifier,
     ) -> Result<RenderTypeRef, RenderTypeError> {
@@ -1704,7 +1485,8 @@ impl Pipelines {
                 index
             }
         };
-        let slot = (BUILTIN_RENDER_TYPE_IDS.len() + custom)
+        let slot = BUILTIN_RENDER_TYPE_IDS
+            .len()
             .checked_add(index as usize)
             .and_then(|slot| u32::try_from(slot).ok())
             .ok_or(RenderTypeError::Invalid)?;
@@ -1715,18 +1497,16 @@ impl Pipelines {
     }
 
     /// The built-in entity render type and the dynamic texture a handle from
-    /// [`Self::textured_render_type`] names: `Unknown` for any other handle (a plain built-in or
-    /// a custom render type), `Stale` for one of an earlier load.
+    /// [`Self::textured_render_type`] names: `Unknown` for any other handle (a plain built-in render type), `Stale` for one of an earlier load.
     pub fn textured_render_type_of(
         &self,
         handle: RenderTypeRef,
     ) -> Result<(BuiltinRenderType, Identifier), RenderTypeError> {
-        self.textured_render_type_of_in(registered_render_types().len(), handle)
+        self.textured_render_type_of_in(handle)
     }
 
     pub(crate) fn textured_render_type_of_in(
         &self,
-        custom: usize,
         handle: RenderTypeRef,
     ) -> Result<(BuiltinRenderType, Identifier), RenderTypeError> {
         use mod_api::__private::game::Fields;
@@ -1735,7 +1515,7 @@ impl Pipelines {
             return Err(RenderTypeError::Stale);
         }
         let index = (fields.slot as usize)
-            .checked_sub(BUILTIN_RENDER_TYPE_IDS.len() + custom)
+            .checked_sub(BUILTIN_RENDER_TYPE_IDS.len())
             .ok_or(RenderTypeError::Unknown)?;
         self.textured
             .lock()
@@ -1744,53 +1524,6 @@ impl Pipelines {
             .get(index)
             .cloned()
             .ok_or(RenderTypeError::Unknown)
-    }
-
-    /// Validate a [`RenderTypeRef`] against this load and return its resolved descriptor.
-    pub fn render_type_slot(
-        &self,
-        handle: RenderTypeRef,
-    ) -> Result<ResolvedRenderType<'static>, RenderTypeError> {
-        self.render_type_slot_in(registered_render_types(), handle)
-    }
-
-    pub(crate) fn render_type_slot_in<'a>(
-        &self,
-        custom: &'a [RenderSetup],
-        handle: RenderTypeRef,
-    ) -> Result<ResolvedRenderType<'a>, RenderTypeError> {
-        use mod_api::__private::game::Fields;
-        let fields = handle.fields();
-        if fields.generation != self.generation {
-            return Err(RenderTypeError::Stale);
-        }
-        if let Some(builtin) = BuiltinRenderType::from_slot(fields.slot) {
-            return Ok(ResolvedRenderType::Builtin(builtin));
-        }
-        let Some(index) = (fields.slot as usize).checked_sub(BUILTIN_RENDER_TYPE_IDS.len()) else {
-            return Err(RenderTypeError::Unknown);
-        };
-        let setup = custom.get(index).ok_or(RenderTypeError::Unknown)?;
-        let mod_pipeline_slot =
-            if let Some(pipeline_slot) = self.keys.iter().position(|k| k == &setup.pipeline) {
-                if self.built[pipeline_slot].is_none()
-                    || self
-                        .invalid
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .contains(&pipeline_slot)
-                {
-                    return Err(RenderTypeError::Invalid);
-                }
-                Some(pipeline_slot as u32)
-            } else {
-                None
-            };
-        Ok(ResolvedRenderType::Custom {
-            slot: index as u32,
-            setup,
-            mod_pipeline_slot,
-        })
     }
 }
 
@@ -2348,33 +2081,32 @@ void main() {
     fn a_textured_render_type_is_one_handle_per_kind_and_texture() {
         let set = Pipelines::build(&[], 7, |_| Ok(None)).unwrap();
         let (a, b) = (id("example:dynamic/a"), id("example:dynamic/b"));
-        let solid =
-            |texture| set.textured_render_type_in(0, BuiltinRenderType::EntitySolid, texture);
+        let solid = |texture| set.textured_render_type_in(BuiltinRenderType::EntitySolid, texture);
         assert_eq!(solid(&a), solid(&a));
         assert_ne!(solid(&a), solid(&b));
-        let cutout = set.textured_render_type_in(0, BuiltinRenderType::EntityCutout, &a);
+        let cutout = set.textured_render_type_in(BuiltinRenderType::EntityCutout, &a);
         assert_ne!(cutout, solid(&a));
         assert_eq!(
-            set.textured_render_type_of_in(0, cutout.unwrap()),
+            set.textured_render_type_of_in(cutout.unwrap()),
             Ok((BuiltinRenderType::EntityCutout, a.clone()))
         );
         assert_eq!(
-            set.textured_render_type_of_in(0, solid(&b).unwrap()),
+            set.textured_render_type_of_in(solid(&b).unwrap()),
             Ok((BuiltinRenderType::EntitySolid, b))
         );
         assert_eq!(
-            set.textured_render_type_in(0, BuiltinRenderType::Lightning, &a),
+            set.textured_render_type_in(BuiltinRenderType::Lightning, &a),
             Err(RenderTypeError::Invalid)
         );
         // A plain built-in handle names no texture, and a handle of another load is stale.
         let plain = mod_api::__private::built::render_type_ref(7, 0);
         assert_eq!(
-            set.textured_render_type_of_in(0, plain),
+            set.textured_render_type_of_in(plain),
             Err(RenderTypeError::Unknown)
         );
         let earlier = mod_api::__private::built::render_type_ref(6, 40);
         assert_eq!(
-            set.textured_render_type_of_in(0, earlier),
+            set.textured_render_type_of_in(earlier),
             Err(RenderTypeError::Stale)
         );
     }
@@ -3191,108 +2923,28 @@ void main() {
     }
 
     #[test]
-    fn custom_render_types_validate_resolve_and_reject_stale_handles() {
-        let read = |file: &str| match file {
-            "assets/example/shaders/core/tri.vsh" => Ok(Some(VSH.to_owned())),
-            "assets/example/shaders/core/tri.fsh" => Ok(Some(GLOW_FSH.to_owned())),
-            other => Ok(stub_asset(other)),
-        };
-        let mod_pipe = RenderPipeline::new(
-            id("example:glow"),
-            id("example:core/tri"),
-            PipelineBlend::Translucent,
-            WorldDepth::Tested,
-        );
-        let vanilla = VanillaPipelines {
-            required: HashSet::from(["minecraft:pipeline/solid".to_owned()]),
-            optional: HashSet::new(),
-        };
-
-        let custom = vec![
-            RenderSetup::new(id("example:glow_rt"), id("example:glow"))
-                .use_lightmap(true)
-                .sort_on_upload(true)
-                .layering(LayeringTransform::ViewOffsetZ)
-                .texture_transform(TextureTransform::Offset([0.25, 0.5])),
-        ];
-        assert!(validate_render_types(&custom, std::slice::from_ref(&mod_pipe), &vanilla).is_ok());
-
-        // Builtin collision fails.
-        let builtin_clash = vec![RenderSetup::new(
-            id("minecraft:item_cutout"),
-            id("example:glow"),
-        )];
-        assert!(matches!(
-            validate_render_types(&builtin_clash, std::slice::from_ref(&mod_pipe), &vanilla),
-            Err(RegistrationError::BuiltinRenderTypeCollision { .. })
-        ));
-
-        // Unknown pipeline fails.
-        let unknown_pipe = vec![RenderSetup::new(
-            id("example:orphan"),
-            id("example:missing_pipeline"),
-        )];
-        assert!(matches!(
-            validate_render_types(&unknown_pipe, std::slice::from_ref(&mod_pipe), &vanilla),
-            Err(RegistrationError::UnknownRenderTypePipeline { .. })
-        ));
-
-        // Duplicate mod render type ID fails.
-        let dup = vec![
-            RenderSetup::new(id("example:dup"), id("example:glow")),
-            RenderSetup::new(id("example:dup"), id("minecraft:pipeline/solid")),
-        ];
-        assert!(matches!(
-            validate_render_types(&dup, std::slice::from_ref(&mod_pipe), &vanilla),
-            Err(RegistrationError::DuplicateRenderTypeId { .. })
-        ));
-
-        let gen1 = Pipelines::build(std::slice::from_ref(&mod_pipe), 1, read).unwrap();
-        let gen2 = Pipelines::build(&[mod_pipe], 2, read).unwrap();
-
-        // Built-in resolves and validates.
-        let item_cutout = gen1
-            .resolve_render_type_in(&custom, &id("minecraft:item_cutout"))
+    fn built_in_render_types_resolve_and_go_stale_with_their_load() {
+        let gen1 = Pipelines::build(&[], 1, |_| Ok(None)).unwrap();
+        let gen2 = Pipelines::build(&[], 2, |_| Ok(None)).unwrap();
+        let cutout = gen1
+            .resolve_render_type(&id("minecraft:item_cutout"))
             .unwrap();
-        assert!(matches!(
-            gen1.render_type_slot_in(&custom, item_cutout),
-            Ok(ResolvedRenderType::Builtin(BuiltinRenderType::ItemCutout))
-        ));
-
-        // Custom resolves in gen1 and is stale in gen2.
-        let glow_rt = gen1
-            .resolve_render_type_in(&custom, &id("example:glow_rt"))
-            .unwrap();
-        assert!(matches!(
-            gen1.render_type_slot_in(&custom, glow_rt),
-            Ok(ResolvedRenderType::Custom {
-                slot: 0,
-                mod_pipeline_slot: Some(0),
-                ..
-            })
-        ));
-        let resolved = gen1.render_type_slot_in(&custom, glow_rt).unwrap();
-        assert!(resolved.is_translucent());
-        assert_eq!(resolved.layering(), LayeringTransform::ViewOffsetZ);
         assert_eq!(
-            resolved.texture_transform(),
-            TextureTransform::Offset([0.25, 0.5])
-        );
-        let cutout = gen1.render_type_slot_in(&custom, item_cutout).unwrap();
-        assert!(!cutout.is_translucent());
-        assert_eq!(cutout.layering(), LayeringTransform::None);
-        assert_eq!(
-            gen2.render_type_slot_in(&custom, glow_rt).unwrap_err(),
-            RenderTypeError::Stale
+            gen1.textured_render_type_of_in(cutout),
+            Err(RenderTypeError::Unknown)
         );
         assert_eq!(
-            gen1.resolve_render_type_in(&custom, &id("example:nope")),
+            gen2.textured_render_type_of_in(cutout),
+            Err(RenderTypeError::Stale)
+        );
+        assert_eq!(
+            gen1.resolve_render_type(&id("example:glow_rt")),
             Err(RenderTypeError::Unknown)
         );
     }
 
     #[test]
-    fn layering_and_texture_transform_matrices_match_vanilla_formulas() {
+    fn layering_matrices_match_vanilla_formulas() {
         let id_mat = glam::Mat4::IDENTITY;
         assert_eq!(
             layering_transform_matrix(LayeringTransform::None, id_mat, false),
@@ -3310,45 +2962,5 @@ void main() {
         let ortho_fwd =
             layering_transform_matrix(LayeringTransform::ViewOffsetZForward, id_mat, true);
         assert_eq!(ortho_fwd.w_axis.z, -0.001_953_125);
-
-        assert_eq!(
-            texture_transform_matrix(TextureTransform::Default, 1000, 0.5),
-            id_mat
-        );
-        let offset = texture_transform_matrix(TextureTransform::Offset([0.25, -0.5]), 0, 0.5);
-        assert_eq!(offset.w_axis.x, 0.25);
-        assert_eq!(offset.w_axis.y, -0.5);
-        // sin and cos of the f32 `PI / 18`, times each glint scale, rounded to f32.
-        let glint = texture_transform_matrix(TextureTransform::Glint, 0, 0.5);
-        assert_eq!(
-            glint.x_axis,
-            glam::Vec4::new(
-                f32::from_bits(0x40fc1c5c),
-                f32::from_bits(0x3fb1d0d4),
-                0.0,
-                0.0
-            )
-        );
-        assert_eq!(
-            glint.y_axis,
-            glam::Vec4::new(
-                -f32::from_bits(0x3fb1d0d4),
-                f32::from_bits(0x40fc1c5c),
-                0.0,
-                0.0
-            )
-        );
-        assert_eq!(glint.z_axis.z, 8.0);
-        let entity = texture_transform_matrix(TextureTransform::EntityGlint, 0, 0.5);
-        assert_eq!(entity.x_axis.x, f32::from_bits(0x3efc1c5c));
-        assert_eq!(entity.x_axis.y, f32::from_bits(0x3db1d0d4));
-        let armor = texture_transform_matrix(TextureTransform::ArmorEntityGlint, 0, 0.5);
-        assert_eq!(armor.x_axis.x, f32::from_bits(0x3e2159d4));
-        assert_eq!(armor.y_axis.x, -f32::from_bits(0x3ce39aa9));
-        // `ticks = millis * speed * 8`: 55000 ms at 1.0 is 440000 ticks, which wraps to
-        // 440000 % 110000 = 0 and 440000 % 30000 = 20000 → u = 0, v = 2/3.
-        let scrolled = texture_transform_matrix(TextureTransform::Glint, 55_000, 1.0);
-        assert_eq!(scrolled.w_axis.x, 0.0);
-        assert_eq!(scrolled.w_axis.y, f32::from_bits(0x3f2aaaab));
     }
 }

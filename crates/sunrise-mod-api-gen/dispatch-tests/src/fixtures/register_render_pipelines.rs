@@ -2,8 +2,6 @@ mod api {
     #[derive(Debug, PartialEq, Eq)]
     pub struct RenderPipeline(pub &'static str);
     #[derive(Debug, PartialEq, Eq)]
-    pub struct RenderSetup(pub &'static str);
-    #[derive(Debug, PartialEq, Eq)]
     pub struct ComputePipeline(pub &'static str);
 }
 
@@ -20,9 +18,6 @@ fn register_render_pipelines_dispatch_attributes_and_discards_failed_listener_ta
             event
                 .pipelines
                 .push(mod_api::mod_api::RenderPipeline(event.mod_id));
-            event
-                .render_types
-                .push(mod_api::mod_api::RenderSetup(event.mod_id));
             event
                 .compute_pipelines
                 .push(mod_api::mod_api::ComputePipeline(event.mod_id));
@@ -41,11 +36,9 @@ fn register_render_pipelines_dispatch_attributes_and_discards_failed_listener_ta
         .into(),
     );
     let mut pipelines = Vec::new();
-    let mut render_types = Vec::new();
     let mut compute_pipelines = Vec::new();
     dispatch_register_render_pipelines(
         &RegistrationContext("bootstrap"),
-        &mut render_types,
         &mut compute_pipelines,
         &mut pipelines,
     );
@@ -54,13 +47,6 @@ fn register_render_pipelines_dispatch_attributes_and_discards_failed_listener_ta
         [
             mod_api::mod_api::RenderPipeline("first"),
             mod_api::mod_api::RenderPipeline("second"),
-        ]
-    );
-    assert_eq!(
-        render_types,
-        [
-            mod_api::mod_api::RenderSetup("first"),
-            mod_api::mod_api::RenderSetup("second"),
         ]
     );
     assert_eq!(

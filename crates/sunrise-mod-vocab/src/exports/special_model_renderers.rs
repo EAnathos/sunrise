@@ -1,8 +1,8 @@
 pub use client::special_model_renderers::ReplacedSpecialModelRenderer;
 pub use client::special_model_renderers::{
     SpecialModelBakeContext, SpecialModelCollector, SpecialModelConfig, SpecialModelContext,
-    SpecialModelFactory, SpecialModelGeometry, SpecialModelLighting, SpecialModelQuad,
-    SpecialModelRenderType, SpecialModelRenderer, SpecialModelRendererRegistry,
+    SpecialModelCustomRenderType, SpecialModelFactory, SpecialModelGeometry, SpecialModelLighting,
+    SpecialModelQuad, SpecialModelRenderType, SpecialModelRenderer, SpecialModelRendererRegistry,
     SpecialModelRenderers,
 };
 pub use client::special_model_renderers::{

@@ -139,8 +139,8 @@ tick. The game does not cache the renderer's draw output.
   palette, an unindexed quad or a missing entry draws white before lighting. Pass
   `SpecialModelSubmitOptions::default()` to inherit draw light, baked render type, and diffuse
   shading, or override `packed_light` (vanilla `LightCoordsUtil` bit layout), `render_type`
-  (`Baked`, `ItemCutout`, `ItemTranslucent`, or `Custom(RenderTypeRef)`), and `lighting`
-  (`Diffuse` or `LightmapOnly`) per submission.
+  (`Baked`, `ItemCutout`, `ItemTranslucent`, or `Custom(SpecialModelCustomRenderType { translucent, layering, uv_offset })`), and
+  `lighting` (`Diffuse` or `LightmapOnly`) per submission.
 - `with_pose(transform, |child| ...)` lends a collector at a child pose. The transform is a
   row-major 3×4 affine; the current pose multiplies it on the left, and the composed pose must
   be finite. Model space is in blocks from the model's corner (element coordinates divided by

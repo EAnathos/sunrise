@@ -9,7 +9,7 @@
 use crate::generated::HookId;
 use crate::runtime::discard_registration;
 use crate::{
-    ClientHost, Component, Identifier, ItemDisplayContext, ItemKey, ItemStack, RenderTypeRef,
+    ClientHost, Component, Identifier, ItemDisplayContext, ItemKey, ItemStack, LayeringTransform,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -259,7 +259,7 @@ impl SpecialModelContext {
 
 // no wire: per-submission material routing choice for `SpecialModelCollector::submit_model`.
 /// Render sheet / material choice for one [`SpecialModelCollector::submit_model`] call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum SpecialModelRenderType {
     /// Follow the baked geometry's sprite transparency and `force_translucent` flag (default).
@@ -271,9 +271,22 @@ pub enum SpecialModelRenderType {
     /// Force the translucent item sheet (`RenderPipelines.ITEM_TRANSLUCENT`, alpha cutoff `0.1`,
     /// sorted/OIT blended) regardless of sprite alpha or `force_translucent`.
     ItemTranslucent,
-    /// Route through a resolved built-in or custom [`RenderTypeRef`] from
-    /// [`RenderAssets::render_type`](crate::RenderAssets::render_type).
-    Custom(RenderTypeRef),
+    /// Draw under the given [`SpecialModelCustomRenderType`].
+    Custom(SpecialModelCustomRenderType),
+}
+
+// no wire: per-submission value of a custom render type for `SpecialModelRenderType::Custom`.
+/// What a special model layer's custom render type changes: its translucency, its model-view
+/// layering and its UV offset (the parts of vanilla's `RenderSetup` an item layer reads).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SpecialModelCustomRenderType {
+    /// Draw in the translucent phase (sorted, blended) instead of the solid one.
+    pub translucent: bool,
+    /// Model-view Z layering the layer draws under.
+    pub layering: LayeringTransform,
+    /// Added to every quad's UV (`TextureTransform.offset`).
+    pub uv_offset: [f32; 2],
 }
 
 // no wire: per-submission shading choice for `SpecialModelCollector::submit_model`.
@@ -296,7 +309,7 @@ pub enum SpecialModelLighting {
 ///
 /// All three controls are independent; [`Self::default()`] inherits draw light, follows the
 /// baked geometry's render type, and uses directional diffuse shading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct SpecialModelSubmitOptions {
     /// Explicit packed light coordinates in vanilla `LightCoordsUtil` representation: block light

@@ -1,10 +1,9 @@
 //! Client render pipeline registration.
 
 pub trait Hooks {
-    /// Register render pipelines and custom render types once at client startup (NeoForge's
+    /// Register render pipelines once at client startup (NeoForge's
     /// `RegisterRenderPipelinesEvent`; 1.21.1 mods used `RegisterShadersEvent`): call
     /// `event.register(pipeline)` with each [`RenderPipeline`] and
-    /// `event.register_render_type(setup)` with each [`RenderSetup`].
     /// `event.compute_pipeline(pipeline)` with each [`ComputePipeline`] (a GLSL compute shader
     /// `assets/<ns>/shaders/compute/<path>.csh`, its [`BindGroupLayout`] and defines). Each pipeline carries a
     /// [`PipelineState`] (blend including [`PipelineBlend::Opaque`] and
@@ -12,14 +11,11 @@ pub trait Hooks {
     /// culling, colour write mask, polygon mode, and [`PrimitiveTopology`]), optional multi-target
     /// [`ColorTargetState`] slots up to [`MAX_COLOR_TARGETS`] (8), optional `.order_independent()`
     /// opt-in for [`RenderLevelStage::OitTranslucent`], optional separate vertex shader and
-    /// defines. Each [`RenderSetup`] wraps a registered mod or vanilla pipeline ID with texture
-    /// bindings, lightmap/overlay toggles, crumbling/sorting/solid-phase flags,
-    /// [`LayeringTransform`], [`TextureTransform`], and [`OutlineProperty`]. The game builds them
+    /// defines. The game builds them
     /// with its own at startup and again on every resource reload.
     /// Any valid [`Identifier`] is accepted, and duplicate mod IDs fail startup, regardless of
     /// required or optional policy. Collisions with vanilla are checked in the corresponding
-    /// required or optional table (and custom render types are checked against
-    /// [`BUILTIN_RENDER_TYPE_IDS`]). An unavailable vanilla pipeline table fails startup
+    /// required or optional table. An unavailable vanilla pipeline table fails startup
     /// registration. Non-finite depth bias slope scales, colour target indices `>= 8`, and
     /// differing blend functions across active colour targets fail startup registration. A
     /// required pipeline whose shader (or OIT variant when `.order_independent()`) is missing or
@@ -145,11 +141,10 @@ reload like every pipeline handle: resolve it again in `client_resources_reloade
         registration_append = "attributed",
         context = "registration",
         neoforge = "RegisterRenderPipelinesEvent",
-        version = 6
+        version = 7
     )]
     fn register_render_pipelines(
         pipelines: &mut Vec<mod_api::RenderPipeline>,
-        render_types: &mut Vec<mod_api::RenderSetup>,
         compute_pipelines: &mut Vec<mod_api::ComputePipeline>,
     );
 }

@@ -229,17 +229,6 @@ pub trait ItemDrawEnv: ItemEnv {
         None
     }
 
-    /// Resolve a mod-submitted render type against the current resource load.
-    fn render_type(
-        &self,
-        _handle: mod_api::RenderTypeRef,
-    ) -> Result<
-        sunrise_client_render::mod_pipelines::ResolvedRenderType<'static>,
-        mod_api::RenderTypeError,
-    > {
-        Err(mod_api::RenderTypeError::Unknown)
-    }
-
     /// Resolve a mod-submitted stack and its display context at the engine boundary.
     fn special_model_stack(
         &self,
@@ -331,9 +320,6 @@ pub struct LayerRender {
     /// Per-submission packed light, render type, and lighting mode from
     /// `SpecialModelCollector::submit_model` (defaults for ordinary item layers).
     pub submit_options: mod_api::SpecialModelSubmitOptions,
-    /// The render type `submit_options` named through `SpecialModelRenderType::Custom`,
-    /// resolved when the layer was submitted.
-    pub render_type: Option<sunrise_client_render::mod_pipelines::ResolvedRenderType<'static>>,
 }
 /// `ItemStackRenderState`.
 #[derive(Clone, Debug)]
@@ -1068,19 +1054,14 @@ fn submit_quads_with(
             }
             mod_api::SpecialModelRenderType::ItemCutout => (false, true),
             mod_api::SpecialModelRenderType::ItemTranslucent => (true, true),
-            mod_api::SpecialModelRenderType::Custom(_) => (
-                layer
-                    .render_type
-                    .is_some_and(|resolved| resolved.is_translucent()),
-                true,
-            ),
+            mod_api::SpecialModelRenderType::Custom(custom) => (custom.translucent, true),
             _ => (translucent || q.material.force_translucent, false),
         };
-        let uv = match layer
-            .render_type
-            .map(|resolved| resolved.texture_transform())
-        {
-            Some(mod_api::TextureTransform::Offset([u, v])) => uv.map(|[x, y]| [x + u, y + v]),
+        let uv = match layer.submit_options.render_type {
+            mod_api::SpecialModelRenderType::Custom(custom) => {
+                let [u, v] = custom.uv_offset;
+                uv.map(|[x, y]| [x + u, y + v])
+            }
             _ => uv,
         };
         let lightmap_only = matches!(
@@ -1784,7 +1765,6 @@ impl ItemRenderer {
                 extents,
                 display,
                 submit_options: mod_api::SpecialModelSubmitOptions::default(),
-                render_type: None,
             });
             ControlFlow::Continue(())
         };
@@ -2552,7 +2532,6 @@ mod tests {
                     Vec3::new(0.5, 1.0, 0.25),
                 ]),
                 submit_options: mod_api::SpecialModelSubmitOptions::default(),
-                render_type: None,
             }],
             oversized_in_gui: false,
             animated: false,

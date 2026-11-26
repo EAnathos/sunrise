@@ -246,7 +246,7 @@ impl RenderAssets {
         self.mod_pipelines.resolve(id)
     }
 
-    /// The handle of the built-in or registered custom render type `id` in this published store.
+    /// The handle of the built-in render type `id` in this published store.
     pub fn render_type(
         &self,
         id: &mod_api::Identifier,

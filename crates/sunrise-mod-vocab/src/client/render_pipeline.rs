@@ -4410,9 +4410,7 @@ pub enum PipelineDrawError {
 /// Well-known built-in vanilla render type identifiers resolved through
 /// [`RenderAssets::render_type`](crate::RenderAssets::render_type).
 ///
-/// Indices into this slice are their fixed slot IDs; custom render types registered via
-/// [`RegisterRenderPipelinesEvent::register_render_type`](crate::RegisterRenderPipelinesEvent::register_render_type)
-/// follow immediately after.
+/// Indices into this slice are their fixed slot IDs.
 pub const BUILTIN_RENDER_TYPE_IDS: &[&str] = &[
     "minecraft:solid",
     "minecraft:cutout",
@@ -4427,11 +4425,12 @@ pub const BUILTIN_RENDER_TYPE_IDS: &[&str] = &[
     "minecraft:item_translucent",
 ];
 
-/// Model-view Z layering transform applied to a [`RenderSetup`] (vanilla 26.3
+/// Model-view Z layering transform a special model layer draws under
+/// ([`SpecialModelCustomRenderType::layering`](crate::SpecialModelCustomRenderType::layering); vanilla 26.3
 /// `LayeringTransform.java`). Depth bias belongs to [`DepthState`] on [`RenderPipeline`], not here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-// no wire: local client render-type setup descriptor.
+// no wire: local client render-type layering descriptor.
 pub enum LayeringTransform {
     /// `LayeringTransform.NO_LAYERING`: no model-view Z offset.
     #[default]
@@ -4442,309 +4441,7 @@ pub enum LayeringTransform {
     ViewOffsetZForward,
 }
 
-/// Texture-matrix transform applied to a [`RenderSetup`] (vanilla 26.3 `TextureTransform.java`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[non_exhaustive]
-// no wire: local client render-type setup descriptor.
-pub enum TextureTransform {
-    /// `TextureTransform.DEFAULT_TEXTURING`: identity texture matrix.
-    #[default]
-    Default,
-    /// `TextureTransform.GLINT_TEXTURING`: animated item enchantment glint matrix (scale `8.0`).
-    Glint,
-    /// `TextureTransform.ENTITY_GLINT_TEXTURING`: animated entity glint matrix (scale `0.5`).
-    EntityGlint,
-    /// `TextureTransform.ARMOR_ENTITY_GLINT_TEXTURING`: animated armor glint matrix (scale `0.16`).
-    ArmorEntityGlint,
-    /// `TextureTransform.OffsetTextureTransform`: static UV translation `[u_offset, v_offset]`.
-    Offset([f32; 2]),
-}
-
-/// How a [`RenderSetup`] participates in entity outline rendering (vanilla 26.3
-/// `RenderSetup.OutlineProperty`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-// no wire: local client render-type setup descriptor.
-pub enum OutlineProperty {
-    /// `OutlineProperty.NONE`: does not participate in outline rendering.
-    #[default]
-    None,
-    /// `OutlineProperty.IS_OUTLINE`: this render type is itself an outline pass.
-    IsOutline,
-    /// `OutlineProperty.AFFECTS_OUTLINE`: draws to the outline pass using `texture` (or
-    /// `"Sampler0"` when `None`).
-    AffectsOutline {
-        /// Optional sampler name for the outline mask texture (`None` uses `"Sampler0"`).
-        texture: Option<String>,
-    },
-}
-
-/// Owned texture source bound on a [`RenderSetup`] (the owned counterpart of [`TextureSource`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-// no wire: local client render-type texture source descriptor.
-pub enum RenderTypeTextureSource {
-    /// A sprite on the block/item atlas (`minecraft:block/stone`, `mymod:block/custom`).
-    AtlasSprite(Identifier),
-    /// A live dynamic texture registered via
-    /// [`crate::prelude::ClientRenderClientHost::create_dynamic_texture`].
-    DynamicTexture(Identifier),
-    /// A standalone PNG texture asset (`assets/<ns>/textures/<path>.png` or exact `.png` asset
-    /// path) loaded from the active resource packs.
-    StandaloneTexture(Identifier),
-    /// The active world pass's depth texture (usable only when the pipeline does not write
-    /// depth in the same pass).
-    WorldDepth,
-    /// Vanilla's active 16x16 lightmap texture.
-    Lightmap,
-}
-
-impl RenderTypeTextureSource {
-    /// Borrow as a per-draw [`TextureSource`].
-    pub fn as_borrowed(&self) -> TextureSource<'_> {
-        match self {
-            Self::AtlasSprite(id) => TextureSource::AtlasSprite(id),
-            Self::DynamicTexture(id) => TextureSource::DynamicTexture(id),
-            Self::StandaloneTexture(id) => TextureSource::StandaloneTexture(id),
-            Self::WorldDepth => TextureSource::WorldDepth,
-            Self::Lightmap => TextureSource::Lightmap,
-        }
-    }
-}
-
-/// One named texture binding on a [`RenderSetup`] (vanilla 26.3 `RenderSetup.TextureBinding`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-// no wire: local client render-type texture binding descriptor.
-pub struct RenderTypeTexture {
-    /// GLSL sampler name (for example `"Sampler0"`).
-    pub name: String,
-    /// Texture source bound to this sampler.
-    pub source: RenderTypeTextureSource,
-    /// Sampler filtering mode.
-    pub filter: SamplerFilter,
-    /// Sampler address/wrap mode.
-    pub address: SamplerAddress,
-}
-
-impl RenderTypeTexture {
-    /// Describe one named texture binding for a [`RenderSetup`].
-    pub fn new(
-        name: impl Into<String>,
-        source: RenderTypeTextureSource,
-        filter: SamplerFilter,
-        address: SamplerAddress,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            source,
-            filter,
-            address,
-        }
-    }
-}
-
-/// Declarative custom render type registered in `Hooks::register_render_pipelines` (vanilla 26.3
-/// `RenderSetup` / `RenderType.create`).
-///
-/// Wraps a [`RenderPipeline`] identifier with texture bindings, lightmap/overlay toggles,
-/// crumbling/sorting/solid-phase flags, [`LayeringTransform`], [`TextureTransform`], and
-/// [`OutlineProperty`].
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-// no wire: local client render-type registration descriptor.
-pub struct RenderSetup {
-    owner: String,
-    /// Unique namespaced identifier for this render type (for example `mymod:glowing_cutout`).
-    pub id: Identifier,
-    /// Registered mod or built-in vanilla [`RenderPipeline`] identifier.
-    pub pipeline: Identifier,
-    /// Named texture bindings (`RenderSetup.textures`), e.g. `"Sampler0"`.
-    pub textures: Vec<RenderTypeTexture>,
-    /// Bind the engine lightmap texture to `Sampler2` (`RenderSetup.useLightmap`).
-    pub use_lightmap: bool,
-    /// Bind the hurt/white-flash overlay texture to `Sampler1` (`RenderSetup.useOverlay`).
-    pub use_overlay: bool,
-    /// Whether geometry drawn with this render type participates in mining-crack crumbling
-    /// (`RenderSetup.affectsCrumbling`).
-    pub affects_crumbling: bool,
-    /// Whether translucent quads sort far-to-near on upload (`RenderSetup.sortOnUpload`).
-    pub sort_on_upload: bool,
-    /// Force the solid model phase even when the underlying pipeline blends
-    /// (`RenderSetup.forceSolidModelPhase`).
-    pub force_solid_model_phase: bool,
-    /// Model-view Z layering offset (`RenderSetup.layeringTransform`).
-    pub layering: LayeringTransform,
-    /// Texture-coordinate matrix transform (`RenderSetup.textureTransform`).
-    pub texture_transform: TextureTransform,
-    /// Entity outline pass participation (`RenderSetup.outlineProperty` + `outlineTextureName`).
-    pub outline: OutlineProperty,
-}
-
-impl RenderSetup {
-    /// Start a render type setup with `id` backed by `pipeline`, matching
-    /// `RenderSetup.builder(pipeline)` defaults (no lightmap, no overlay, no crumbling, no sort,
-    /// `LayeringTransform::None`, `TextureTransform::Default`, `OutlineProperty::None`).
-    pub fn new(id: Identifier, pipeline: Identifier) -> Self {
-        Self {
-            owner: String::new(),
-            id,
-            pipeline,
-            textures: Vec::new(),
-            use_lightmap: false,
-            use_overlay: false,
-            affects_crumbling: false,
-            sort_on_upload: false,
-            force_solid_model_phase: false,
-            layering: LayeringTransform::None,
-            texture_transform: TextureTransform::Default,
-            outline: OutlineProperty::None,
-        }
-    }
-
-    /// Bind a named texture sampler (`RenderSetupBuilder.withTexture`).
-    pub fn with_texture(
-        mut self,
-        name: impl Into<String>,
-        source: RenderTypeTextureSource,
-        filter: SamplerFilter,
-        address: SamplerAddress,
-    ) -> Self {
-        self.textures
-            .push(RenderTypeTexture::new(name, source, filter, address));
-        self
-    }
-
-    /// Enable or disable binding the engine lightmap to `Sampler2` (`RenderSetupBuilder.useLightmap`).
-    pub fn use_lightmap(mut self, enabled: bool) -> Self {
-        self.use_lightmap = enabled;
-        self
-    }
-
-    /// Enable or disable binding the overlay texture to `Sampler1` (`RenderSetupBuilder.useOverlay`).
-    pub fn use_overlay(mut self, enabled: bool) -> Self {
-        self.use_overlay = enabled;
-        self
-    }
-
-    /// Enable or disable mining-crack crumbling participation (`RenderSetupBuilder.affectsCrumbling`).
-    pub fn affects_crumbling(mut self, enabled: bool) -> Self {
-        self.affects_crumbling = enabled;
-        self
-    }
-
-    /// Enable or disable far-to-near quad sorting on upload (`RenderSetupBuilder.sortOnUpload`).
-    pub fn sort_on_upload(mut self, enabled: bool) -> Self {
-        self.sort_on_upload = enabled;
-        self
-    }
-
-    /// Force the solid model phase (`RenderSetupBuilder.withForcedSolidModelPhase`).
-    pub fn force_solid_model_phase(mut self, enabled: bool) -> Self {
-        self.force_solid_model_phase = enabled;
-        self
-    }
-
-    /// Set the model-view layering transform (`RenderSetupBuilder.setLayeringTransform`).
-    pub fn layering(mut self, layering: LayeringTransform) -> Self {
-        self.layering = layering;
-        self
-    }
-
-    /// Set the texture-coordinate transform (`RenderSetupBuilder.setTextureTransform`).
-    pub fn texture_transform(mut self, transform: TextureTransform) -> Self {
-        self.texture_transform = transform;
-        self
-    }
-
-    /// Set the outline pass participation (`RenderSetupBuilder.setOutline`).
-    pub fn outline(mut self, outline: OutlineProperty) -> Self {
-        self.outline = outline;
-        self
-    }
-
-    /// The mod that registered this render type, stamped by
-    /// [`RegisterRenderPipelinesEvent::register_render_type`](crate::RegisterRenderPipelinesEvent::register_render_type).
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-
-    /// Validate local setup invariants before startup publication.
-    pub fn validate(&self) -> Result<(), RenderSetupError> {
-        if let TextureTransform::Offset([u, v]) = self.texture_transform
-            && (!u.is_finite() || !v.is_finite())
-        {
-            return Err(RenderSetupError::NonFiniteTextureOffset);
-        }
-        let mut seen = std::collections::HashSet::with_capacity(self.textures.len());
-        for tex in &self.textures {
-            if tex.name.is_empty() {
-                return Err(RenderSetupError::EmptyTextureName);
-            }
-            if !seen.insert(tex.name.as_str()) {
-                return Err(RenderSetupError::DuplicateTextureName(tex.name.clone()));
-            }
-            if self.use_overlay && tex.name == "Sampler1" {
-                return Err(RenderSetupError::OverlaySamplerCollision);
-            }
-            if self.use_lightmap && tex.name == "Sampler2" {
-                return Err(RenderSetupError::LightmapSamplerCollision);
-            }
-        }
-        if let OutlineProperty::AffectsOutline {
-            texture: Some(name),
-        } = &self.outline
-            && name.is_empty()
-        {
-            return Err(RenderSetupError::EmptyOutlineTextureName);
-        }
-        Ok(())
-    }
-}
-
-/// Why a [`RenderSetup`] was refused ([`RenderSetup::validate`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-// no wire: refusal of a local client render-type setup.
-pub enum RenderSetupError {
-    /// A [`TextureTransform::Offset`] component is not finite.
-    NonFiniteTextureOffset,
-    /// A texture binding's sampler name is empty.
-    EmptyTextureName,
-    /// Two texture bindings share a sampler name.
-    DuplicateTextureName(String),
-    /// A texture binding is named `Sampler1` while `use_overlay` binds it.
-    OverlaySamplerCollision,
-    /// A texture binding is named `Sampler2` while `use_lightmap` binds it.
-    LightmapSamplerCollision,
-    /// The outline texture sampler name is empty.
-    EmptyOutlineTextureName,
-}
-
-impl std::fmt::Display for RenderSetupError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NonFiniteTextureOffset => f.write_str("texture_transform offset must be finite"),
-            Self::EmptyTextureName => f.write_str("texture binding sampler name must not be empty"),
-            Self::DuplicateTextureName(name) => {
-                write!(f, "duplicate texture binding sampler {name:?}")
-            }
-            Self::OverlaySamplerCollision => {
-                f.write_str("texture binding \"Sampler1\" collides with use_overlay (Sampler1)")
-            }
-            Self::LightmapSamplerCollision => {
-                f.write_str("texture binding \"Sampler2\" collides with use_lightmap (Sampler2)")
-            }
-            Self::EmptyOutlineTextureName => {
-                f.write_str("outline texture sampler name must not be empty")
-            }
-        }
-    }
-}
-
-impl std::error::Error for RenderSetupError {}
-
-/// Handle to a built-in or custom render type resolved for the current resource load via
+/// Handle to a built-in render type resolved for the current resource load via
 /// [`RenderAssets::render_type`](crate::RenderAssets::render_type).
 ///
 /// Generational like [`RenderPipelineRef`]: resolve once in `client_setup` and again in
@@ -4766,9 +4463,9 @@ impl RenderTypeRef {
 #[non_exhaustive]
 // no wire: local client render-type error.
 pub enum RenderTypeError {
-    /// No built-in or registered custom render type has that identifier.
+    /// No built-in render type has that identifier.
     Unknown,
-    /// The render type's underlying pipeline failed to build in the current resource load.
+    /// The render type takes no texture, but a draw asked for one.
     Invalid,
     /// The handle came from an earlier resource load; resolve it again in
     /// `client_resources_reloaded`.
@@ -4784,17 +4481,6 @@ impl crate::RegisterRenderPipelinesEvent<'_> {
     pub fn register(&mut self, mut entry: RenderPipeline) {
         entry.owner = self.mod_id.to_owned();
         self.pipelines.push(entry);
-    }
-
-    /// Register one custom render type ([`RenderSetup`]) without exposing earlier registrations.
-    ///
-    /// The entry is attributed to this listener immediately. Duplicate IDs, collisions with
-    /// [`BUILTIN_RENDER_TYPE_IDS`], invalid texture/outline/transform configurations, and
-    /// references to unknown pipelines are refused when the engine freezes registrations at
-    /// startup.
-    pub fn register_render_type(&mut self, mut entry: RenderSetup) {
-        entry.owner = self.mod_id.to_owned();
-        self.render_types.push(entry);
     }
 }
 
@@ -4829,12 +4515,10 @@ mod tests {
     #[test]
     fn stamps_owner_on_new_pipelines_across_namespaces_and_preserves_duplicates_for_freeze() {
         let mut pipelines = Vec::new();
-        let mut render_types = Vec::new();
         let mut compute_pipelines = Vec::new();
         let mut event = crate::RegisterRenderPipelinesEvent {
             mod_id: "first_mod",
             pipelines: &mut pipelines,
-            render_types: &mut render_types,
             compute_pipelines: &mut compute_pipelines,
         };
         event.register(pipeline("other:glow"));
@@ -4862,13 +4546,11 @@ mod tests {
     #[test]
     fn a_mod_can_register_more_than_vanillas_pipeline_count() {
         let mut pipelines = Vec::new();
-        let mut render_types = Vec::new();
         let mut compute_pipelines = Vec::new();
         {
             let mut event = crate::RegisterRenderPipelinesEvent {
                 mod_id: "mine",
                 pipelines: &mut pipelines,
-                render_types: &mut render_types,
                 compute_pipelines: &mut compute_pipelines,
             };
             for i in 0..131 {
@@ -4881,7 +4563,6 @@ mod tests {
         crate::RegisterRenderPipelinesEvent {
             mod_id: "next",
             pipelines: &mut pipelines,
-            render_types: &mut render_types,
             compute_pipelines: &mut compute_pipelines,
         }
         .register(pipeline("next:glow"));
@@ -5436,42 +5117,6 @@ mod tests {
                 .to_string(),
             "invalid depth_bias slope_scale inf: must be finite"
         );
-
-        // Render types.
-        let setup = || {
-            RenderSetup::new(
-                Identifier::parse("example:r").unwrap(),
-                Identifier::parse("example:p").unwrap(),
-            )
-        };
-        let with = |setup: RenderSetup, name: &str| {
-            setup.with_texture(
-                name,
-                RenderTypeTextureSource::Lightmap,
-                Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat),
-            )
-        };
-        assert_eq!(
-            with(setup(), "").validate(),
-            Err(RenderSetupError::EmptyTextureName)
-        );
-        assert_eq!(
-            with(with(setup(), "Sampler0"), "Sampler0").validate(),
-            Err(RenderSetupError::DuplicateTextureName(
-                "Sampler0".to_owned()
-            ))
-        );
-        assert_eq!(
-            with(setup().use_overlay(true), "Sampler1")
-                .validate()
-                .unwrap_err()
-                .to_string(),
-            "texture binding \"Sampler1\" collides with use_overlay (Sampler1)"
-        );
-        assert_eq!(
-            with(setup().use_lightmap(true), "Sampler2").validate(),
-            Err(RenderSetupError::LightmapSamplerCollision)
-        );
     }
 
     #[test]
@@ -5898,97 +5543,6 @@ mod tests {
         assert_eq!(buf.release(&host), Err(BufferError::Stale));
         assert_eq!(*host.calls.borrow(), vec!["write", "destroy"]);
         assert_eq!(*host.written.borrow(), Some((8, vec![1, 2, 3, 4])));
-    }
-
-    #[test]
-    fn render_setup_builder_validation_and_registration() {
-        let mut pipelines = Vec::new();
-        let mut render_types = Vec::new();
-        let mut compute_pipelines = Vec::new();
-        let mut event = crate::RegisterRenderPipelinesEvent {
-            mod_id: "example",
-            pipelines: &mut pipelines,
-            render_types: &mut render_types,
-            compute_pipelines: &mut compute_pipelines,
-        };
-        let setup = RenderSetup::new(
-            Identifier::parse("example:glowing").unwrap(),
-            Identifier::parse("example:core/glow").unwrap(),
-        )
-        .with_texture(
-            "Sampler0",
-            RenderTypeTextureSource::StandaloneTexture(
-                Identifier::parse("example:textures/glow.png").unwrap(),
-            ),
-            SamplerFilter::Linear,
-            SamplerAddress::ClampToEdge,
-        )
-        .use_lightmap(true)
-        .use_overlay(true)
-        .affects_crumbling(true)
-        .sort_on_upload(true)
-        .force_solid_model_phase(false)
-        .layering(LayeringTransform::ViewOffsetZForward)
-        .texture_transform(TextureTransform::ArmorEntityGlint)
-        .outline(OutlineProperty::AffectsOutline {
-            texture: Some("Sampler0".into()),
-        });
-        assert!(setup.validate().is_ok());
-        event.register_render_type(setup);
-        assert_eq!(render_types.len(), 1);
-        assert_eq!(render_types[0].owner(), "example");
-        assert_eq!(
-            render_types[0].layering,
-            LayeringTransform::ViewOffsetZForward
-        );
-        assert_eq!(
-            render_types[0].texture_transform,
-            TextureTransform::ArmorEntityGlint
-        );
-
-        let bad_offset = RenderSetup::new(
-            Identifier::parse("example:bad_offset").unwrap(),
-            Identifier::parse("example:core/glow").unwrap(),
-        )
-        .texture_transform(TextureTransform::Offset([f32::NAN, 0.0]));
-        assert!(bad_offset.validate().is_err());
-
-        let sampler2_clash = RenderSetup::new(
-            Identifier::parse("example:clash").unwrap(),
-            Identifier::parse("example:core/glow").unwrap(),
-        )
-        .use_lightmap(true)
-        .with_texture(
-            "Sampler2",
-            RenderTypeTextureSource::StandaloneTexture(
-                Identifier::parse("example:textures/a.png").unwrap(),
-            ),
-            SamplerFilter::Nearest,
-            SamplerAddress::Repeat,
-        );
-        assert!(sampler2_clash.validate().is_err());
-
-        let dup_sampler = RenderSetup::new(
-            Identifier::parse("example:dup").unwrap(),
-            Identifier::parse("example:core/glow").unwrap(),
-        )
-        .with_texture(
-            "Sampler0",
-            RenderTypeTextureSource::StandaloneTexture(
-                Identifier::parse("example:textures/a.png").unwrap(),
-            ),
-            SamplerFilter::Nearest,
-            SamplerAddress::Repeat,
-        )
-        .with_texture(
-            "Sampler0",
-            RenderTypeTextureSource::StandaloneTexture(
-                Identifier::parse("example:textures/b.png").unwrap(),
-            ),
-            SamplerFilter::Nearest,
-            SamplerAddress::Repeat,
-        );
-        assert!(dup_sampler.validate().is_err());
     }
 
     #[test]

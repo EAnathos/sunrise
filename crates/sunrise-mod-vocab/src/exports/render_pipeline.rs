@@ -12,7 +12,7 @@ pub use client::render_pipeline::{
 };
 pub use client::render_pipeline::{
     MeshBackendRef, MeshBufferInit, MeshContext, MeshDescriptor, MeshDraw, MeshError,
-    MeshIndexInit, MeshRef, OutlineProperty, PackBinding, PackDepthTarget, PackGlslInput,
+    MeshIndexInit, MeshRef, PackBinding, PackDepthTarget, PackGlslInput,
 };
 pub use client::render_pipeline::{
     OffscreenPass, RenderTargetBackendRef, RenderTargetContext, RenderTargetDepth,
@@ -20,8 +20,7 @@ pub use client::render_pipeline::{
     RenderTargetRef,
 };
 pub use client::render_pipeline::{
-    PackBindingError, PipelineModifierError, PipelineStateError, RenderSetupError,
-    VertexBindingsError,
+    PackBindingError, PipelineModifierError, PipelineStateError, VertexBindingsError,
 };
 pub use client::render_pipeline::{
     PackOverrideState, PackPassSlot, PackUniformDecl, PackUniformType, PackUniformValue,
@@ -30,15 +29,13 @@ pub use client::render_pipeline::{
 };
 pub use client::render_pipeline::{
     PipelineTexture, PipelineTextureError, PolygonMode, PrimitiveTopology, RenderPipeline,
-    RenderPipelineError, RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef,
-    RenderTypeTexture,
+    RenderPipelineError, RenderPipelineRef, RenderTypeError, RenderTypeRef,
 };
 pub use client::render_pipeline::{RenderCapabilities, StorageImageAccess, StorageImageBinding};
 pub use client::render_pipeline::{
-    RenderTypeTextureSource, SamplerAddress, SamplerFilter, ShaderDefineError, ShaderDefines,
-    TexelBufferFormat, TextureSource, TextureTransform, UniformBufferBackendRef,
-    UniformBufferContext, UniformBufferRef, UniformValue, VANILLA_BIND_GROUP_LAYOUT_NAMES,
-    VERTEX_ALIGNMENT,
+    SamplerAddress, SamplerFilter, ShaderDefineError, ShaderDefines, TexelBufferFormat,
+    TextureSource, UniformBufferBackendRef, UniformBufferContext, UniformBufferRef, UniformValue,
+    VANILLA_BIND_GROUP_LAYOUT_NAMES, VERTEX_ALIGNMENT,
 };
 pub use client::render_pipeline::{
     ShaderPackShadowView, ShaderPackState, VertexAttribute, VertexAttributeFormat, VertexFormat,

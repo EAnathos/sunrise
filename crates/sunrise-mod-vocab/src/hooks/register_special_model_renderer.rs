@@ -21,7 +21,7 @@ and returns the argument for `submit`. Submit geometry or nested stacks through
 `SpecialModelCollector::submit_model` and `submit_stack`, using `with_pose` to scope local
 transforms. `SpecialModelSubmitOptions` lets each submission choose explicit `packed_light`
 (vanilla `LightCoordsUtil` layout; `None` inherits draw light and baked `light_emission`),
-`render_type` (`Baked`, `ItemCutout`, `ItemTranslucent`, or `Custom(RenderTypeRef)`), and
+`render_type` (`Baked`, `ItemCutout`, `ItemTranslucent`, or `Custom(SpecialModelCustomRenderType)`), and
 `lighting` (`Diffuse` or `LightmapOnly`). The game applies the `base` model's display
 transforms, particle and GUI light, and handles foil, overlay and outline through the normal
 item draw path.

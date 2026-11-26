@@ -703,7 +703,6 @@ pub(super) fn emit<'a>(
                             | ("StepOnEvent", "writes")
                             | ("ExtractBlockScreenEffectEvent", "renderer")
                             | ("RegisterDebugRenderersEvent", "entries")
-                            | ("RegisterRenderPipelinesEvent", "render_types")
                             | ("RegisterRenderPipelinesEvent", "compute_pipelines")
                     ) =>
                 {
@@ -1336,7 +1335,6 @@ pub(super) fn emit<'a>(
                 continue;
             }
             if (registration_append.is_some() && Some(field.as_str()) == out)
-                || (event_type == "RegisterRenderPipelinesEvent" && field == "render_types")
                 || (event_type == "RegisterRenderPipelinesEvent" && field == "compute_pipelines")
             {
                 // Only the tail is writable; never clone or restore earlier registrations.
