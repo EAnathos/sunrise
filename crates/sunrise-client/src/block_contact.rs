@@ -647,7 +647,7 @@ pub struct Hooks {
         StepLevel<'_, '_>,
         AfterFall<'_>,
         &mut [f64; 3],
-        &mut Option<mod_api::ItemStack>,
+        &mut Option<&mut crate::items::ItemStack>,
         &mut bool,
     ),
     /// `Block.entityInside` told mid-walk: generated dispatch isolates each
@@ -885,7 +885,7 @@ pub fn after_fall(
     level: StepLevel<'_, '_>,
     fall: AfterFall<'_>,
     movement: Vec3,
-    stack: &mut Option<mod_api::ItemStack>,
+    stack: &mut Option<&mut crate::items::ItemStack>,
     discard: &mut bool,
 ) -> Vec3 {
     let Some(hooks) = HOOKS.get() else {

@@ -1784,10 +1784,8 @@ impl Game<'_> {
             );
         }
         let mut stack = item
-            .as_deref()
             .filter(|_| sunrise_client::block_contact::after_fall_listens(fall.state))
-            .map(|item| item.stack.clone());
-        let lent = stack.is_some();
+            .map(|item| &mut item.stack);
         let mut discard = false;
         // A boat a player drives is a body a client controls; items, minecarts and the
         // rest never are.
@@ -1825,12 +1823,6 @@ impl Game<'_> {
             &mut stack,
             &mut discard,
         );
-        if lent && let Some(item) = item {
-            match stack {
-                Some(stack) => item.stack = stack,
-                None => discard = true,
-            }
-        }
         (velocity, discard)
     }
 }

@@ -31,10 +31,10 @@ impl AfterFallOnView<'_> {
         &mut self,
         fall: sunrise_client::block_contact::AfterFall<'_>,
         movement: &mut [f64; 3],
-        item: &mut Option<mod_api::ItemStack>,
+        loan: Option<(&mut ItemStack, &sunrise_client::items::Items)>,
         discard: &mut bool,
     ) {
-        use crate::game::api_values::TryIntoApi;
+        use crate::game::api_values::{TryIntoApi, TryIntoEngine};
         let c = fall.contact;
         let (Ok(state), Some(epoch), Ok(id)) =
             (c.state.try_into_api(), fall.epoch, u32::try_from(c.entity))
@@ -45,6 +45,10 @@ impl AfterFallOnView<'_> {
             mod_api::LevelRandomSide::Server(level) => mod_api::LevelRandomSide::Server(*level),
             mod_api::LevelRandomSide::Client(level) => mod_api::LevelRandomSide::Client(*level),
         };
+        let mut item = loan
+            .as_ref()
+            .and_then(|(stack, _)| stack.try_into_api().ok());
+        let mut loan = loan.filter(|_| item.is_some());
         mod_api::dispatch_after_fall_on(
             side,
             mod_api::EntityRef::new(epoch, id),
@@ -53,18 +57,38 @@ impl AfterFallOnView<'_> {
             mod_api::BlockPos::new(c.position.x, c.position.y, c.position.z),
             fall.side,
             fall.velocity_before.components(),
-            item,
+            &mut item,
             discard,
             movement,
             fall.client_controlled,
             |part, level, event| {
-                let kept = *event.movement;
+                let kept_movement = *event.movement;
+                let kept_item = event.item.clone();
                 part.after_fall_on(level, event);
                 if !event.movement.iter().all(|v| v.is_finite()) {
-                    *event.movement = kept;
+                    *event.movement = kept_movement;
+                }
+                if let Some((resident, items)) = &mut loan {
+                    // Only a changed, nonempty answer is a stack write. A refused write
+                    // leaves the resident stack and the next Part's input alone.
+                    if *event.item != kept_item
+                        && let Some(reply) = event.item.as_ref()
+                    {
+                        match reply.try_into_engine(*items) {
+                            Ok(stack) => **resident = stack,
+                            Err(error) => {
+                                *event.item = kept_item;
+                                log::warn!("mod after_fall_on item write refused: {error:?}");
+                            }
+                        }
+                    }
+                } else {
+                    *event.item = None;
+                    event.discard = false;
                 }
             },
         );
+        *discard = loan.is_some() && (*discard || item.is_none());
     }
 }
 

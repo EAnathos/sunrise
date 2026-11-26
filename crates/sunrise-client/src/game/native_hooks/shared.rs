@@ -2667,14 +2667,17 @@ pub(super) const BLOCK_CONTACT_HOOKS: sunrise_client::block_contact::Hooks =
             use self::block_landing::AfterFallOnView;
             use sunrise_client::block_contact::StepLevel;
             match level {
-                StepLevel::Server(level) => AfterFallOnView(mod_api::LevelRandomSide::Server(
-                    &mut HitLevel(level.reborrow()),
-                ))
-                .native_after_fall_on(fall, movement, item, discard),
+                StepLevel::Server(level) => {
+                    let loan = item.as_deref_mut().zip(level.tags());
+                    AfterFallOnView(mod_api::LevelRandomSide::Server(&mut HitLevel(
+                        level.reborrow(),
+                    )))
+                    .native_after_fall_on(fall, movement, loan, discard);
+                }
                 StepLevel::Client(level) => AfterFallOnView(mod_api::LevelRandomSide::Client(
                     &crate::game::native_surface::FrictionView(level, None),
                 ))
-                .native_after_fall_on(fall, movement, item, discard),
+                .native_after_fall_on(fall, movement, None, discard),
             }
         },
         any_inside: || mod_api::__private::has_scoped_hook(mod_api::HookId::EntityInside),
