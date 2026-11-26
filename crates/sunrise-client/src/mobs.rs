@@ -6361,7 +6361,7 @@ pub mod sensor_scan_tests {
             width: 0.9,
             height: 1.4,
             eye_height: 1.3,
-            category: "creature".into(),
+            category: Category::Creature,
             max_health: 10.0,
             speed: 0.2,
             flying_speed: 0.4,
@@ -8074,9 +8074,9 @@ fn content_mob_tag_slot_uses_the_entity_registry_index() {
     fs::write(
         root.join("entity-types.json"),
         json!({
-            "test:walker": {"template": "minecraft:zombie"},
+            "test:walker": {"template": "minecraft:zombie", "category": "monster"},
             "minecraft:item": {},
-            "minecraft:zombie": {},
+            "minecraft:zombie": {"category": "monster"},
         })
         .to_string(),
     )
@@ -8105,6 +8105,30 @@ fn content_mob_tag_slot_uses_the_entity_registry_index() {
             .entity_type_tags
             .has_bit(Some(slot), EntityTypeTags::POWDER_SNOW_WALKABLE)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_mob_loader_refuses_an_unknown_category() {
+    let dir = tempfile::tempdir().unwrap();
+    let attributes = sunrise_world::attributes::entity::Catalog::from_json(&serde_json::json!({
+        "data_version": sunrise_core::version::DATA_VERSION,
+        "attributes": [], "entities": {},
+    }))
+    .unwrap();
+    fs::write(
+        dir.path().join("entity-types.json"),
+        r#"{"example:walker":{"template":"minecraft:zombie","category":"not_a_category"}}"#,
+    )
+    .unwrap();
+
+    let Err(error) = MobTypes::load_for_server(dir.path(), &Arc::new(attributes)) else {
+        panic!("loaded a mob type with an unknown category");
+    };
+    let error = error.to_string();
+    assert!(error.contains("entity-types.json"), "{error}");
+    assert!(error.contains("example:walker"), "{error}");
+    assert!(error.contains("unknown category not_a_category"), "{error}");
 }
 
 #[cfg(test)]

@@ -246,11 +246,12 @@ fn entity_sounds_step_only_override_and_mute_preserve_ambient() {
 fn entity_sounds_malformed_row_reports_entity_id() {
     for sounds in [serde_json::json!({"hurt":42}), serde_json::Value::Null] {
         let row = serde_json::json!({"sounds":sounds});
-        let error = Sounds::load("bird:vulture", &row).unwrap_err().to_string();
-        assert!(error.contains("bird:vulture"), "{error}");
+        let expected = Sounds::load("bird:vulture", &row).unwrap_err().to_string();
+        assert!(expected.contains("bird:vulture"), "{expected}");
         let dir = tempfile::tempdir().unwrap();
         let mut row = row;
         row["template"] = serde_json::json!("minecraft:villager");
+        row["category"] = serde_json::json!("misc");
         std::fs::write(
             dir.path().join("entity-types.json"),
             serde_json::to_vec(&serde_json::json!({"bird:vulture":row})).unwrap(),
@@ -267,7 +268,7 @@ fn entity_sounds_malformed_row_reports_entity_id() {
         else {
             panic!("malformed sounds were admitted by the entity loader");
         };
-        assert!(error.to_string().contains("bird:vulture"), "{error}");
+        assert_eq!(error.to_string(), expected);
     }
     assert!(Sounds::load("bird:vulture", &serde_json::json!({})).is_ok());
 }
@@ -409,12 +410,12 @@ fn entity_sounds_declared_interval_replaces_the_templates_at_load() {
     }
     let dir = tempfile::tempdir().unwrap();
     let rows = serde_json::json!({
-        "bird:vulture": {"template":"minecraft:villager","sounds":{
+        "bird:vulture": {"template":"minecraft:villager","category":"misc","sounds":{
             "ambient_interval":200,
             "step":{"sound":"bird:step","volume":0.625,"pitch":0.875},
         }},
-        "bird:quiet": {"template":"minecraft:villager","sounds":{"ambient_interval":i32::MIN}},
-        "bird:plain": {"template":"minecraft:villager"},
+        "bird:quiet": {"template":"minecraft:villager","category":"misc","sounds":{"ambient_interval":i32::MIN}},
+        "bird:plain": {"template":"minecraft:villager","category":"misc"},
     });
     std::fs::write(
         dir.path().join("entity-types.json"),

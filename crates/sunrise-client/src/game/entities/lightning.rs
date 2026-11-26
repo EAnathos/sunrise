@@ -1668,7 +1668,7 @@ mod tests {
                 width: 0.9,
                 height: 0.9,
                 eye_height: 0.85,
-                category: "creature".into(),
+                category: sunrise_client::mobs::spawn_selection::Category::Creature,
                 max_health: 10.0,
                 speed: 0.25,
                 flying_speed: 0.02,

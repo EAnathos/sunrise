@@ -9185,10 +9185,10 @@ mod iron_golem_push_tests {
     use crate::mobs::world::with_test_world;
     use std::sync::Arc;
 
-    fn mob(id: u32, species: Species, category: &str) -> Mob {
+    fn mob(id: u32, species: Species, category: Category) -> Mob {
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.species = species;
-        kind.category = category.into();
+        kind.category = category;
         Mob::new(id, Arc::new(kind), Vec3::ZERO, 0.0)
     }
 
@@ -9206,7 +9206,7 @@ mod iron_golem_push_tests {
             let seen = victim.seen(None, &crate::items::Items::empty());
             let mut hits = 0;
             let ran = with_test_world(&[seen], |w, _| {
-                let mut golem = mob(1, Species::IronGolem, "monster");
+                let mut golem = mob(1, Species::IronGolem, Category::Monster);
                 for _ in 0..400 {
                     let mut events = Vec::new();
                     push_entities(&mut golem, w, level, &mut events);
@@ -9218,7 +9218,7 @@ mod iron_golem_push_tests {
             });
             ran.then_some(hits)
         };
-        let Some(zombie) = hits(mob(2, Species::Zombie, "monster")) else {
+        let Some(zombie) = hits(mob(2, Species::Zombie, Category::Monster)) else {
             return;
         };
         assert!(
@@ -9226,12 +9226,12 @@ mod iron_golem_push_tests {
             "a zombie that bumps the golem is taken as its target"
         );
         assert_eq!(
-            hits(mob(3, Species::Creeper, "monster")),
+            hits(mob(3, Species::Creeper, Category::Monster)),
             Some(0),
             "IronGolem.doPush never targets a creeper"
         );
         assert_eq!(
-            hits(mob(4, Species::Cow, "creature")),
+            hits(mob(4, Species::Cow, Category::Creature)),
             Some(0),
             "a pushed animal is not an Enemy"
         );

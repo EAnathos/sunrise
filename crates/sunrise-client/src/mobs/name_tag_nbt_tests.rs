@@ -26,7 +26,7 @@ fn kind() -> Arc<MobType> {
         width: 0.9,
         height: 1.4,
         eye_height: 1.3,
-        category: "creature".into(),
+        category: crate::mobs::spawn_selection::Category::Creature,
         max_health: 10.0,
         speed: 0.2,
         flying_speed: 0.02,

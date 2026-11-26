@@ -402,6 +402,13 @@ mod tests {
     #[ignore = "daily"]
     fn an_entity_types_category_reads_without_an_entity() {
         with_game(|game| {
+            let dragon = "minecraft:ender_dragon";
+            // The ordinary type table includes the dragon; the generic mob simulation does not.
+            assert!(!game.res.mob_types().contains_key(dragon));
+            assert_eq!(
+                game.res.rest().spawner_types[dragon].category(),
+                sunrise_client::mobs::spawn_selection::Category::Monster,
+            );
             let key = |id: &str| mod_api::__private::resolved_entity_type_key(id).unwrap();
             for (id, expected) in [
                 ("minecraft:zombie", MobCategory::Monster),
@@ -414,7 +421,7 @@ mod tests {
                 ),
                 ("minecraft:dolphin", MobCategory::WaterCreature),
                 ("minecraft:cod", MobCategory::WaterAmbient),
-                ("minecraft:ender_dragon", MobCategory::Monster),
+                (dragon, MobCategory::Monster),
                 ("minecraft:item", MobCategory::Misc),
                 ("minecraft:player", MobCategory::Misc),
             ] {
@@ -639,6 +646,13 @@ mod tests {
             game.dragon.replace(dragon);
             let dragon = game.entity(28).unwrap();
             assert_eq!(dragon.classification(game), Some(MobCategory::Monster));
+            let category = dragon.kind(game).unwrap().category(game);
+            let part = game.entity(dragon.id() + 1).unwrap();
+            assert_eq!(part.classification(game), category);
+            let unknown = EntityRef::new(dragon.epoch(), u32::MAX);
+            assert_eq!(unknown.classification(game), None);
+            let stale = EntityRef::new(mod_api::WorldEpoch::new(0), dragon.id());
+            assert_eq!(stale.classification(game), None);
         });
     }
 

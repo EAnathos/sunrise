@@ -1028,7 +1028,7 @@ mod tests {
         let prey = |sp| {
             let mut m = mob(2, sp, Vec3::new(0.5, 64.0, 0.5));
             let mut kind = (*m.kind).clone();
-            kind.category = "monster".into();
+            kind.category = crate::mobs::spawn_selection::Category::Monster;
             m.kind = Arc::new(kind);
             golem_prey(&m.seen(None, &crate::items::Items::empty()))
         };
