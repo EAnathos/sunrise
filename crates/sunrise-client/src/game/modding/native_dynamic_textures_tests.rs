@@ -243,25 +243,61 @@ fn read_buffer(game: &Game<'_>, buffer: &wgpu::Buffer, len: u64) -> Vec<u8> {
 
 /// A storage buffer and a render target a mod made before a resource reload, which remakes the
 /// renderer on the same device, are the same handles after it: the buffer holds what the mod
-/// wrote, and the target takes an offscreen pass (`Renderer::new` on `RendererDevice::Reuse`
-/// hands the previous renderer's tables on, as it does the dynamic textures').
+/// wrote, a ticket still returns its pre-reload snapshot, and the target takes an offscreen pass
+/// (`Renderer::new` on `RendererDevice::Reuse` hands the previous renderer's tables on).
 #[test]
 #[ignore = "daily"]
 fn a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device() {
+    use mod_api::{
+        ClientHost, ComputePassDescriptor, FrameGraphSetupEvent, ReadbackTicket, StorageBufferRef,
+    };
+    use std::sync::{Arc, OnceLock};
+
+    #[derive(Clone, Default)]
+    struct ReadbackProbe {
+        buffer: Arc<OnceLock<StorageBufferRef>>,
+        ticket: Arc<OnceLock<ReadbackTicket>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for ReadbackProbe {
+        fn frame_graph_setup(&self, host: &dyn ClientHost, event: &mut FrameGraphSetupEvent<'_>) {
+            let Some(&buffer) = self.buffer.get() else {
+                return;
+            };
+            if self.ticket.get().is_some() {
+                return;
+            }
+            event
+                .graph
+                .add_compute_pass(
+                    ComputePassDescriptor::new("reload witness snapshot"),
+                    &mut |_| {
+                        self.ticket
+                            .set(buffer.request_readback(host, 0, 16).unwrap())
+                            .unwrap();
+                    },
+                )
+                .unwrap();
+        }
+    }
+
     let _language =
         sunrise_client::lang::isolate_publication(sunrise_client::lang::Language::of("en_us", []));
-    let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
+    let probe = ReadbackProbe::default();
+    let mods = vec![ModEntry::new("api-only", Box::new(probe.clone()))];
     with_mods(mods.into(), || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             let _event_loop = attach_renderer(game);
             game.title = None;
             game.screen = super::Screen::Playing;
             let written: Vec<u8> = (1..=16).collect();
+            let snapshot = [42; 16];
             let (buffer, target) = as_mod("api-only", || {
                 let buffer = game
                     .create_storage_buffer(&mod_api::StorageBufferDescriptor::new(16).copy_src())
                     .unwrap();
-                game.storage_buffer_write_range(buffer, 0, &written)
+                game.storage_buffer_write_range(buffer, 0, &snapshot)
                     .unwrap();
                 let target = game
                     .create_render_target(
@@ -271,6 +307,16 @@ fn a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device() {
                     .unwrap();
                 (buffer, target)
             });
+
+            // Submit a real frame to copy the initial contents and start mapping the ticket.
+            // Queue a different write afterwards so it still has to survive the reload.
+            probe.buffer.set(buffer).unwrap();
+            assert!(game.render_frame().unwrap());
+            let ticket = *probe.ticket.get().expect("pre-reload readback ticket");
+            as_mod("api-only", || {
+                game.storage_buffer_write_range(buffer, 0, &written)
+            })
+            .unwrap();
 
             super::model_baking_completed_tests::reload(game);
 
@@ -295,6 +341,12 @@ fn a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device() {
                 .resolve_mod_storage_buffer(Some("api-only"), buffer)
                 .unwrap();
             assert_eq!(read_buffer(game, &source, 16), written);
+            // The blocking device poll in read_buffer also completes the earlier map. This
+            // ticket returns the old bytes once, not the new contents of the live buffer.
+            assert_eq!(
+                as_mod("api-only", || game.readback_poll(ticket)),
+                Ok(Some(snapshot.to_vec()))
+            );
 
             // The target takes an offscreen pass, and the colour it was cleared to is in it.
             let mut renderer = game.renderer.take().unwrap();
