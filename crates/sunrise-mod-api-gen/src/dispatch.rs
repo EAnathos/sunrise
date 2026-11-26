@@ -1956,7 +1956,7 @@ pub(super) fn emit<'a>(
                     let inside_stage = fresh_name("inside_stage", &mut used);
                     let invoke_inside = call(&part_item, &listener_id, "return false;", "break");
                     format!(
-                        "for ({listener_id}, {part_item}) in super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", matches!(side, ContactSide::Predicting) || kind == \"minecraft:player\") {{
+                        "for ({listener_id}, {part_item}) in super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", {client_controlled}) {{
                              effects.stage({listener_id}, |{inside_stage}| {{
                                  let mut {event} = {event_type} {{ dimension, entity, kind, state, pos, precise, side, effects: {inside_stage} }};
                                  {invoke_inside}
