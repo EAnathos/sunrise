@@ -1081,9 +1081,9 @@ impl<'v> BlockEntityDraw<'v> {
 
     /// A quad of `corners` showing a dynamic texture: `quad`'s shading and light, UVs in the
     /// texture's own unit square, and the texture named in the vertices (`overlay` is the
-    /// render type, `handle` the texture) for the renderer to bind when it draws. False, with
-    /// nothing appended, for a first-person hand draw, a coordinate that is not finite, or a
-    /// quad the batch has no room for.
+    /// render type, `handle` the texture) for the renderer to bind when it draws. Nothing is
+    /// appended, and the reason returned, for a first-person hand draw, a coordinate that is not
+    /// finite, or a quad the batch has no room for.
     pub(super) fn textured_quad(
         &mut self,
         corners: [[f32; 3]; 4],
@@ -1091,16 +1091,22 @@ impl<'v> BlockEntityDraw<'v> {
         overlay: u32,
         handle: u64,
         tint: u32,
-    ) -> bool {
+    ) -> Result<(), mod_api::TexturedQuadError> {
+        use mod_api::TexturedQuadError;
         // The hand's vertices are drawn from the shared atlas by a pass of their own.
-        if self.normal_pose.is_some()
-            || !corners
-                .iter()
-                .flatten()
-                .chain(uv.iter().flatten())
-                .all(|c| c.is_finite())
+        if self.normal_pose.is_some() {
+            return Err(TexturedQuadError::HandDraw);
+        }
+        if !corners
+            .iter()
+            .flatten()
+            .chain(uv.iter().flatten())
+            .all(|c| c.is_finite())
         {
-            return false;
+            return Err(TexturedQuadError::NotFinite);
+        }
+        if !self.quad_scope().has_room() {
+            return Err(TexturedQuadError::BatchFull);
         }
         let start = self.vertices.len();
         let whole = Rect {
@@ -1112,8 +1118,9 @@ impl<'v> BlockEntityDraw<'v> {
             h: 1,
         };
         self.emit_quad(corners, uv, whole, tint, self.element_ambient());
+        // The scope drops a quad whose vertices came out not finite under the pose.
         if self.vertices.len() != start + 4 {
-            return false;
+            return Err(TexturedQuadError::NotFinite);
         }
         let glint_uv = sunrise_client::gfx::dynamic_texture_bits(handle);
         for v in &mut self.vertices[start..] {
@@ -1130,7 +1137,7 @@ impl<'v> BlockEntityDraw<'v> {
             },
             self.light,
         );
-        true
+        Ok(())
     }
 
     /// A quad of `corners` (blocks, under the pose) with unit UVs, shaded as
@@ -1907,9 +1914,9 @@ impl Game<'_> {
     }
 
     /// Draws a quad of `corners` under `draw`'s pose showing the dynamic texture `render_type`
-    /// names, with unit `uv`s (`BlockEntityDrawContext::textured_quad`). False for a handle that
-    /// is not one of the three texture-taking built-ins' of this resource load, a texture that
-    /// is not live, or input `draw` refuses.
+    /// names, with unit `uv`s (`BlockEntityDrawContext::textured_quad`). The reason is returned
+    /// for a handle that is not one of the three texture-taking built-ins' of this resource
+    /// load, a texture that is not live, or input `draw` refuses.
     pub(super) fn native_draw_textured_quad(
         &self,
         draw: &mut BlockEntityDraw,
@@ -1917,25 +1924,33 @@ impl Game<'_> {
         corners: [[f32; 3]; 4],
         uv: [[f32; 2]; 4],
         tint: u32,
-    ) -> bool {
+    ) -> Result<(), mod_api::TexturedQuadError> {
+        use mod_api::TexturedQuadError;
         use sunrise_client::gfx::{
             DYNAMIC_TEXTURE_CUTOUT_OVERLAY, DYNAMIC_TEXTURE_SOLID_OVERLAY,
             DYNAMIC_TEXTURE_TRANSLUCENT_OVERLAY,
         };
         use sunrise_client_render::mod_pipelines::BuiltinRenderType;
-        let Ok((kind, texture)) = self.pack.render.textured_render_type_of(render_type) else {
-            return false;
-        };
+        let (kind, texture) = self
+            .pack
+            .render
+            .textured_render_type_of(render_type)
+            .map_err(TexturedQuadError::RenderType)?;
         let overlay = match kind {
             BuiltinRenderType::EntitySolid => DYNAMIC_TEXTURE_SOLID_OVERLAY,
             BuiltinRenderType::EntityCutout => DYNAMIC_TEXTURE_CUTOUT_OVERLAY,
             BuiltinRenderType::EntityTranslucent => DYNAMIC_TEXTURE_TRANSLUCENT_OVERLAY,
-            _ => return false,
+            // `textured_render_type` makes handles only for the three kinds above.
+            _ => {
+                return Err(TexturedQuadError::RenderType(
+                    mod_api::RenderTypeError::Invalid,
+                ));
+            }
         };
         // A live texture when the quad is submitted; one released after it draws the missing
         // texture (`TextureManager.getTexture`).
         let Some((handle, _)) = self.dynamic_textures.get(&texture) else {
-            return false;
+            return Err(TexturedQuadError::TextureNotLive);
         };
         draw.textured_quad(corners, uv, overlay, handle, tint)
     }
@@ -4180,21 +4195,30 @@ mod tests {
             DYNAMIC_TEXTURE_CUTOUT_OVERLAY, DYNAMIC_TEXTURE_SOLID_OVERLAY, dynamic_texture_bits,
         };
         let mut d = draw();
-        assert!(d.textured_quad(
-            CORNERS,
-            UNIT_UV,
-            DYNAMIC_TEXTURE_CUTOUT_OVERLAY,
-            7,
-            0xFFFFFF
-        ));
-        assert!(d.textured_quad(
-            CORNERS,
-            UNIT_UV,
-            DYNAMIC_TEXTURE_CUTOUT_OVERLAY,
-            7,
-            0xFFFFFF
-        ));
-        assert!(d.textured_quad(CORNERS, UNIT_UV, DYNAMIC_TEXTURE_SOLID_OVERLAY, 9, 0xFFFFFF));
+        assert_eq!(
+            d.textured_quad(
+                CORNERS,
+                UNIT_UV,
+                DYNAMIC_TEXTURE_CUTOUT_OVERLAY,
+                7,
+                0xFFFFFF
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            d.textured_quad(
+                CORNERS,
+                UNIT_UV,
+                DYNAMIC_TEXTURE_CUTOUT_OVERLAY,
+                7,
+                0xFFFFFF
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            d.textured_quad(CORNERS, UNIT_UV, DYNAMIC_TEXTURE_SOLID_OVERLAY, 9, 0xFFFFFF),
+            Ok(())
+        );
         assert_eq!(d.vertices.len(), 12);
         let expected = [
             (DYNAMIC_TEXTURE_CUTOUT_OVERLAY, 7),
@@ -4210,22 +4234,58 @@ mod tests {
         assert_eq!(d.vertices[2].uv, [1.0, 1.0]);
     }
 
-    /// A coordinate that is not finite refuses the quad and appends nothing; so does a
-    /// first-person hand draw.
+    /// A corner or UV that is not finite refuses the quad as `NotFinite` and appends nothing.
     #[test]
-    fn a_textured_quad_refuses_non_finite_input_and_the_hand() {
+    fn a_textured_quad_with_a_coordinate_that_is_not_finite_is_refused_as_not_finite() {
+        use mod_api::TexturedQuadError;
         use sunrise_client::gfx::DYNAMIC_TEXTURE_SOLID_OVERLAY as SOLID;
         let mut d = draw();
         let mut bad = CORNERS;
         bad[1][2] = f32::NAN;
-        assert!(!d.textured_quad(bad, UNIT_UV, SOLID, 7, 0xFFFFFF));
+        assert_eq!(
+            d.textured_quad(bad, UNIT_UV, SOLID, 7, 0xFFFFFF),
+            Err(TexturedQuadError::NotFinite)
+        );
         let mut uv = UNIT_UV;
         uv[3][0] = f32::INFINITY;
-        assert!(!d.textured_quad(CORNERS, uv, SOLID, 7, 0xFFFFFF));
+        assert_eq!(
+            d.textured_quad(CORNERS, uv, SOLID, 7, 0xFFFFFF),
+            Err(TexturedQuadError::NotFinite)
+        );
         assert!(d.vertices.is_empty());
+    }
+
+    /// A first-person hand draw refuses the quad as `HandDraw` and appends nothing.
+    #[test]
+    fn a_textured_quad_in_a_hand_draw_is_refused_as_hand_draw() {
+        use mod_api::TexturedQuadError;
+        use sunrise_client::gfx::DYNAMIC_TEXTURE_SOLID_OVERLAY as SOLID;
+        let mut d = draw();
         d.normal_pose = Some(ModelNormals::from_rotation(Mat4::IDENTITY));
-        assert!(!d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF));
+        assert_eq!(
+            d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF),
+            Err(TexturedQuadError::HandDraw)
+        );
         assert!(d.vertices.is_empty());
+    }
+
+    /// A draw whose quad budget is spent refuses the quad as `BatchFull` and appends nothing.
+    #[test]
+    fn a_textured_quad_with_no_room_left_is_refused_as_batch_full() {
+        use mod_api::TexturedQuadError;
+        use sunrise_client::gfx::{DYNAMIC_TEXTURE_SOLID_OVERLAY as SOLID, EntityQuadCapacity};
+        let capacity =
+            EntityQuadCapacity::from_max_buffer_size(EntityQuadCapacity::VERTEX_QUAD_BYTES * 2);
+        let mut d = draw().with_quad_budget(capacity, 1);
+        assert_eq!(
+            d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF),
+            Ok(())
+        );
+        assert_eq!(
+            d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF),
+            Err(TexturedQuadError::BatchFull)
+        );
+        assert_eq!(d.vertices.len(), 4);
     }
 
     /// Under `unlit(true)` a textured quad has full bright light and no shading normal.
@@ -4236,30 +4296,40 @@ mod tests {
         let mut d = draw();
         d.set_light(0x3070);
         d.unlit(true);
-        assert!(d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF));
+        assert_eq!(
+            d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF),
+            Ok(())
+        );
         for v in &d.vertices {
             assert_eq!(v.light, FULL_BRIGHT);
             assert_eq!(v.normal, [0; 4]);
         }
     }
 
-    /// `textured_quad` draws nothing for a render type whose texture is not a live dynamic
-    /// texture, and for a handle that is not one of the three texture-taking constructors'
-    /// (`entity_solid`, `entity_cutout`, `entity_translucent`), here `minecraft:eyes`'.
+    /// A game whose resource load of `generation` published pipelines, for the render-type
+    /// reasons `textured_quad` refuses.
+    fn load_pipelines(game: &mut crate::game::Game<'_>, generation: u64) {
+        use sunrise_client_render::mod_pipelines::Pipelines;
+        let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+        render.mod_pipelines = Pipelines::load(
+            &sunrise_assets::resource_source::ResourceSource::directory(
+                "/nonexistent/sunrise-test-assets".into(),
+            ),
+            generation,
+        )
+        .unwrap();
+        game.pack.render = std::sync::Arc::new(render);
+    }
+
+    /// A render type made for a texture that no live dynamic texture has is refused as
+    /// `TextureNotLive`, for each of the three texture-taking constructors.
     #[test]
     #[ignore = "daily"]
-    fn a_textured_quad_of_a_texture_that_is_not_live_or_a_plain_render_type_draws_nothing() {
-        use sunrise_client_render::mod_pipelines::{BuiltinRenderType, Pipelines};
+    fn a_textured_quad_of_a_texture_that_is_not_live_is_refused_as_texture_not_live() {
+        use mod_api::TexturedQuadError;
+        use sunrise_client_render::mod_pipelines::BuiltinRenderType;
         crate::game::native_entity_refs::tests::with_client_game(|game| {
-            let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
-            render.mod_pipelines = Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    "/nonexistent/sunrise-test-assets".into(),
-                ),
-                7,
-            )
-            .unwrap();
-            game.pack.render = std::sync::Arc::new(render);
+            load_pipelines(game, 7);
             let texture = mod_api::Identifier::parse("example:dynamic/none").unwrap();
             let mut d = draw();
             for kind in [
@@ -4272,14 +4342,57 @@ mod tests {
                     .render
                     .textured_render_type(kind, &texture)
                     .unwrap();
-                assert!(!game.native_draw_textured_quad(&mut d, made, CORNERS, UNIT_UV, 0xFFFFFF));
+                assert_eq!(
+                    game.native_draw_textured_quad(&mut d, made, CORNERS, UNIT_UV, 0xFFFFFF),
+                    Err(TexturedQuadError::TextureNotLive)
+                );
             }
+            assert!(d.vertices.is_empty());
+        });
+    }
+
+    /// A render type that is not one of the three texture-taking constructors', here
+    /// `minecraft:eyes`', is refused as `RenderType(Unknown)`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_textured_quad_of_a_plain_render_type_is_refused_as_an_unknown_render_type() {
+        use mod_api::{RenderTypeError, TexturedQuadError};
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            load_pipelines(game, 7);
             let eyes = game
                 .pack
                 .render
                 .render_type(&mod_api::Identifier::parse("minecraft:eyes").unwrap())
                 .unwrap();
-            assert!(!game.native_draw_textured_quad(&mut d, eyes, CORNERS, UNIT_UV, 0xFFFFFF));
+            let mut d = draw();
+            assert_eq!(
+                game.native_draw_textured_quad(&mut d, eyes, CORNERS, UNIT_UV, 0xFFFFFF),
+                Err(TexturedQuadError::RenderType(RenderTypeError::Unknown))
+            );
+            assert!(d.vertices.is_empty());
+        });
+    }
+
+    /// A handle of an earlier resource load is refused as `RenderType(Stale)`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_textured_quad_of_an_earlier_load_is_refused_as_a_stale_render_type() {
+        use mod_api::{RenderTypeError, TexturedQuadError};
+        use sunrise_client_render::mod_pipelines::BuiltinRenderType;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            load_pipelines(game, 7);
+            let texture = mod_api::Identifier::parse("example:dynamic/none").unwrap();
+            let made = game
+                .pack
+                .render
+                .textured_render_type(BuiltinRenderType::EntitySolid, &texture)
+                .unwrap();
+            load_pipelines(game, 8);
+            let mut d = draw();
+            assert_eq!(
+                game.native_draw_textured_quad(&mut d, made, CORNERS, UNIT_UV, 0xFFFFFF),
+                Err(TexturedQuadError::RenderType(RenderTypeError::Stale))
+            );
             assert!(d.vertices.is_empty());
         });
     }

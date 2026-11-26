@@ -7,11 +7,12 @@
 //! to the renderer (`gfx::mod_pipelines`). A required pipeline the load cannot build fails the
 //! load; an optional one is logged and left out. A frame reads none of this by name.
 use mod_api::{
-    BUILTIN_RENDER_TYPE_IDS, BlendFactor, ColorTargetState, DepthCompare, Identifier,
-    LayeringTransform, PackGlslInput, PackPassSlot, PackUniformType, PackUniformValue,
-    PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
-    PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
-    RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef, TextureTransform,
+    BUILTIN_RENDER_TYPE_IDS, BlendFactor, BlendFactorPlain, ColorTargetState, DepthCompare,
+    Identifier, LayeringTransform, PackGlslInput, PackPassSlot, PackPassSlotPlain, PackUniformType,
+    PackUniformTypePlain, PackUniformValue, PackUniformValuePlain, PipelineBlend, PipelineModifier,
+    PipelineModifierRef, PipelineState, PipelineTexture, PipelineTextureError, PrimitiveTopology,
+    RenderPipeline, RenderPipelineError, RenderPipelineRef, RenderSetup, RenderTypeError,
+    RenderTypeRef, TextureTransform, TextureTransformPlain,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -708,11 +709,8 @@ pub fn layering_transform_matrix(
     model_view: glam::Mat4,
     orthographic: bool,
 ) -> glam::Mat4 {
-    let bias = match transform {
-        LayeringTransform::None => return model_view,
-        LayeringTransform::ViewOffsetZ => 1.0f32,
-        LayeringTransform::ViewOffsetZForward => -1.0f32,
-        _ => return model_view,
+    let Some(bias) = transform.view_bias() else {
+        return model_view;
     };
     if orthographic {
         model_view * glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, bias / 512.0))
@@ -749,15 +747,12 @@ pub fn texture_transform_matrix(
             glam::Vec4::new(-u, v, 0.0, 1.0),
         )
     };
-    match transform {
-        TextureTransform::Default => glam::Mat4::IDENTITY,
-        TextureTransform::Glint => glint(8.0),
-        TextureTransform::EntityGlint => glint(0.5),
-        TextureTransform::ArmorEntityGlint => glint(0.16),
-        TextureTransform::Offset([u, v]) => {
+    match transform.plain() {
+        TextureTransformPlain::Identity => glam::Mat4::IDENTITY,
+        TextureTransformPlain::Glint { scale } => glint(scale),
+        TextureTransformPlain::Offset([u, v]) => {
             glam::Mat4::from_translation(glam::Vec3::new(u, v, 0.0))
         }
-        _ => glam::Mat4::IDENTITY,
     }
 }
 
@@ -1590,15 +1585,14 @@ pub fn mod_uniform_type(
     ty: PackUniformType,
 ) -> sunrise_render_shaderpack::pack_post::ModUniformType {
     use sunrise_render_shaderpack::pack_post::ModUniformType as M;
-    match ty {
-        PackUniformType::Float => M::Float,
-        PackUniformType::Int => M::Int,
-        PackUniformType::Vec2 => M::Vec2,
-        PackUniformType::Vec3 => M::Vec3,
-        PackUniformType::Vec4 => M::Vec4,
-        PackUniformType::Mat3 => M::Mat3,
-        PackUniformType::Mat4 => M::Mat4,
-        _ => M::Float,
+    match ty.plain() {
+        PackUniformTypePlain::Float => M::Float,
+        PackUniformTypePlain::Int => M::Int,
+        PackUniformTypePlain::Vec2 => M::Vec2,
+        PackUniformTypePlain::Vec3 => M::Vec3,
+        PackUniformTypePlain::Vec4 => M::Vec4,
+        PackUniformTypePlain::Mat3 => M::Mat3,
+        PackUniformTypePlain::Mat4 => M::Mat4,
     }
 }
 
@@ -1607,40 +1601,37 @@ pub fn mod_uniform_value(
     value: PackUniformValue,
 ) -> sunrise_render_shaderpack::pack_post::ModUniformValue {
     use sunrise_render_shaderpack::pack_post::ModUniformValue as M;
-    match value {
-        PackUniformValue::Float(v) => M::Float(v),
-        PackUniformValue::Int(v) => M::Int(v),
-        PackUniformValue::Vec2(v) => M::Vec2(v),
-        PackUniformValue::Vec3(v) => M::Vec3(v),
-        PackUniformValue::Vec4(v) => M::Vec4(v),
-        PackUniformValue::Mat3(v) => M::Mat3(v),
-        PackUniformValue::Mat4(v) => M::Mat4(v),
-        _ => M::Float(0.0),
+    match value.plain() {
+        PackUniformValuePlain::Float(v) => M::Float(v),
+        PackUniformValuePlain::Int(v) => M::Int(v),
+        PackUniformValuePlain::Vec2(v) => M::Vec2(v),
+        PackUniformValuePlain::Vec3(v) => M::Vec3(v),
+        PackUniformValuePlain::Vec4(v) => M::Vec4(v),
+        PackUniformValuePlain::Mat3(v) => M::Mat3(v),
+        PackUniformValuePlain::Mat4(v) => M::Mat4(v),
     }
 }
 
 fn mod_pass_slot(slot: PackPassSlot) -> sunrise_render_shaderpack::pack_post::ModPassSlot {
     use sunrise_render_shaderpack::pack_post::ModPassSlot as S;
-    match slot {
-        PackPassSlot::Shadow => S::Shadow,
-        PackPassSlot::AfterSky => S::AfterSky,
-        PackPassSlot::AfterOpaqueGbuffers => S::AfterOpaqueGbuffers,
-        PackPassSlot::AfterTranslucentGbuffers => S::AfterTranslucentGbuffers,
-        PackPassSlot::AfterWeather => S::AfterWeather,
-        _ => S::AfterOpaqueGbuffers,
+    match slot.plain() {
+        PackPassSlotPlain::Shadow => S::Shadow,
+        PackPassSlotPlain::AfterSky => S::AfterSky,
+        PackPassSlotPlain::AfterOpaqueGbuffers => S::AfterOpaqueGbuffers,
+        PackPassSlotPlain::AfterTranslucentGbuffers => S::AfterTranslucentGbuffers,
+        PackPassSlotPlain::AfterWeather => S::AfterWeather,
     }
 }
 
 fn shader_group_for_slot(slot: PackPassSlot) -> sunrise_shaders::Group {
-    match slot {
-        PackPassSlot::Shadow => sunrise_shaders::Group::Shadow,
-        PackPassSlot::AfterSky | PackPassSlot::AfterOpaqueGbuffers => {
+    match slot.plain() {
+        PackPassSlotPlain::Shadow => sunrise_shaders::Group::Shadow,
+        PackPassSlotPlain::AfterSky | PackPassSlotPlain::AfterOpaqueGbuffers => {
             sunrise_shaders::Group::Gbuffers
         }
-        PackPassSlot::AfterTranslucentGbuffers | PackPassSlot::AfterWeather => {
+        PackPassSlotPlain::AfterTranslucentGbuffers | PackPassSlotPlain::AfterWeather => {
             sunrise_shaders::Group::Translucent
         }
-        _ => sunrise_shaders::Group::Gbuffers,
     }
 }
 
@@ -1648,19 +1639,22 @@ fn shader_group_for_slot(slot: PackPassSlot) -> sunrise_shaders::Group {
 /// (`RenderPipeline::validate_state`, `PipelineModifier::validate`).
 fn pack_blend_factor(factor: BlendFactor) -> Option<sunrise_shaders::Factor> {
     use sunrise_shaders::Factor;
-    Some(match factor {
-        BlendFactor::Zero => Factor::Zero,
-        BlendFactor::One => Factor::One,
-        BlendFactor::SrcColor => Factor::SrcColor,
-        BlendFactor::OneMinusSrcColor => Factor::OneMinusSrcColor,
-        BlendFactor::DstColor => Factor::DstColor,
-        BlendFactor::OneMinusDstColor => Factor::OneMinusDstColor,
-        BlendFactor::SrcAlpha => Factor::SrcAlpha,
-        BlendFactor::OneMinusSrcAlpha => Factor::OneMinusSrcAlpha,
-        BlendFactor::DstAlpha => Factor::DstAlpha,
-        BlendFactor::OneMinusDstAlpha => Factor::OneMinusDstAlpha,
-        BlendFactor::SrcAlphaSaturate => Factor::SrcAlphaSaturate,
-        _ => return None,
+    Some(match factor.plain() {
+        BlendFactorPlain::Zero => Factor::Zero,
+        BlendFactorPlain::One => Factor::One,
+        BlendFactorPlain::SrcColor => Factor::SrcColor,
+        BlendFactorPlain::OneMinusSrcColor => Factor::OneMinusSrcColor,
+        BlendFactorPlain::DstColor => Factor::DstColor,
+        BlendFactorPlain::OneMinusDstColor => Factor::OneMinusDstColor,
+        BlendFactorPlain::SrcAlpha => Factor::SrcAlpha,
+        BlendFactorPlain::OneMinusSrcAlpha => Factor::OneMinusSrcAlpha,
+        BlendFactorPlain::DstAlpha => Factor::DstAlpha,
+        BlendFactorPlain::OneMinusDstAlpha => Factor::OneMinusDstAlpha,
+        BlendFactorPlain::SrcAlphaSaturate => Factor::SrcAlphaSaturate,
+        BlendFactorPlain::ConstantColor
+        | BlendFactorPlain::ConstantAlpha
+        | BlendFactorPlain::OneMinusConstantColor
+        | BlendFactorPlain::OneMinusConstantAlpha => return None,
     })
 }
 
@@ -1678,23 +1672,23 @@ fn pack_blend_for(blend: PipelineBlend) -> Option<sunrise_shaders::Blend> {
 }
 
 fn glsl_input_expr(input: &PackGlslInput) -> String {
-    match (input.source.as_str(), input.ty) {
-        ("position" | "pos", PackUniformType::Vec3) => "mod_position".to_owned(),
-        ("position" | "pos", PackUniformType::Vec4) => "vec4(mod_position, 1.0)".to_owned(),
-        ("uv" | "uv0", PackUniformType::Vec2) => "mod_uv".to_owned(),
-        ("uv" | "uv0", PackUniformType::Vec4) => "vec4(mod_uv, 0.0, 1.0)".to_owned(),
-        ("color", PackUniformType::Vec4) => "mod_color".to_owned(),
-        ("color", PackUniformType::Vec3) => "mod_color.rgb".to_owned(),
-        ("normal", PackUniformType::Vec3) => "vec3(0.0, 1.0, 0.0)".to_owned(),
-        ("light" | "uv2", PackUniformType::Vec2) => "vec2(240.0, 240.0)".to_owned(),
-        (_, PackUniformType::Float) => "0.0".to_owned(),
-        (_, PackUniformType::Int) => "0".to_owned(),
-        (_, PackUniformType::Vec2) => "vec2(0.0)".to_owned(),
-        (_, PackUniformType::Vec3) => "vec3(0.0)".to_owned(),
-        (_, PackUniformType::Vec4) => "vec4(0.0)".to_owned(),
-        (_, PackUniformType::Mat3) => "mat3(1.0)".to_owned(),
-        (_, PackUniformType::Mat4) => "mat4(1.0)".to_owned(),
-        _ => "0.0".to_owned(),
+    use PackUniformTypePlain as T;
+    match (input.source.as_str(), input.ty.plain()) {
+        ("position" | "pos", T::Vec3) => "mod_position".to_owned(),
+        ("position" | "pos", T::Vec4) => "vec4(mod_position, 1.0)".to_owned(),
+        ("uv" | "uv0", T::Vec2) => "mod_uv".to_owned(),
+        ("uv" | "uv0", T::Vec4) => "vec4(mod_uv, 0.0, 1.0)".to_owned(),
+        ("color", T::Vec4) => "mod_color".to_owned(),
+        ("color", T::Vec3) => "mod_color.rgb".to_owned(),
+        ("normal", T::Vec3) => "vec3(0.0, 1.0, 0.0)".to_owned(),
+        ("light" | "uv2", T::Vec2) => "vec2(240.0, 240.0)".to_owned(),
+        (_, T::Float) => "0.0".to_owned(),
+        (_, T::Int) => "0".to_owned(),
+        (_, T::Vec2) => "vec2(0.0)".to_owned(),
+        (_, T::Vec3) => "vec3(0.0)".to_owned(),
+        (_, T::Vec4) => "vec4(0.0)".to_owned(),
+        (_, T::Mat3) => "mat3(1.0)".to_owned(),
+        (_, T::Mat4) => "mat4(1.0)".to_owned(),
     }
 }
 
@@ -1783,12 +1777,11 @@ pub(crate) fn pack_program_requests_of(
             programs,
             group: shader_group_for_slot(pass_slot),
             inputs: mod_pipeline_gbuffers_inputs(pipeline.pack_binding.as_ref()),
-            default_blend: match pass_slot {
-                PackPassSlot::AfterOpaqueGbuffers | PackPassSlot::Shadow => None,
-                PackPassSlot::AfterSky
-                | PackPassSlot::AfterTranslucentGbuffers
-                | PackPassSlot::AfterWeather => pack_blend_for(pipeline.state.blend),
-                _ => None,
+            default_blend: match pass_slot.plain() {
+                PackPassSlotPlain::AfterOpaqueGbuffers | PackPassSlotPlain::Shadow => None,
+                PackPassSlotPlain::AfterSky
+                | PackPassSlotPlain::AfterTranslucentGbuffers
+                | PackPassSlotPlain::AfterWeather => pack_blend_for(pipeline.state.blend),
             },
         });
     }
@@ -1835,28 +1828,20 @@ pub(crate) fn pack_runtime_specs_of(
             .pack_binding
             .as_ref()
             .and_then(|b| b.depth_target.as_ref())
-            .and_then(|target| match target {
-                mod_api::PackDepthTarget::Aux {
-                    id,
-                    depth_samplers,
-                    opaque_depth_samplers,
-                    ..
-                } => Some(
-                    if let Some(idx) = depth_target_ids.iter().position(|seen| seen == id) {
-                        idx
-                    } else {
-                        let idx = depth_targets.len();
-                        depth_target_ids.push(id.clone());
-                        depth_targets.push(ModDepthTargetDecl {
-                            label: id.to_string(),
-                            depth_samplers: depth_samplers.clone(),
-                            opaque_depth_samplers: opaque_depth_samplers.clone(),
-                        });
-                        idx
-                    },
-                ),
-                // The pack's main depth: no auxiliary plane.
-                _ => None,
+            .and_then(mod_api::PackDepthTarget::aux)
+            .map(|(id, depth_samplers, opaque_depth_samplers)| {
+                if let Some(idx) = depth_target_ids.iter().position(|seen| seen == id) {
+                    idx
+                } else {
+                    let idx = depth_targets.len();
+                    depth_target_ids.push(id.clone());
+                    depth_targets.push(ModDepthTargetDecl {
+                        label: id.to_string(),
+                        depth_samplers: depth_samplers.to_vec(),
+                        opaque_depth_samplers: opaque_depth_samplers.to_vec(),
+                    });
+                    idx
+                }
             });
         let depth_test = pipeline
             .state
@@ -1903,9 +1888,10 @@ fn mod_program_mode(
     mode: mod_api::PackProgramMode,
 ) -> sunrise_render_shaderpack::pack_post::ModProgramMode {
     use sunrise_render_shaderpack::pack_post::ModProgramMode as M;
-    match mode {
-        mod_api::PackProgramMode::ModVertexPackFragment => M::ModVertexPackFragment,
-        _ => M::PackVertexAndFragment,
+    if mode.uses_mod_vertex_stage() {
+        M::ModVertexPackFragment
+    } else {
+        M::PackVertexAndFragment
     }
 }
 

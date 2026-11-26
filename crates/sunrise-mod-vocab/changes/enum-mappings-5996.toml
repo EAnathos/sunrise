@@ -1,0 +1,16 @@
+ids = [
+    "method:BlockEntityDrawContext::textured_quad",
+    "type:TexturedQuadError",
+    "type:PackUniformTypePlain",
+    "type:PackUniformValuePlain",
+    "type:PackPassSlotPlain",
+    "type:TextureTransformPlain",
+    "type:DepthComparePlain",
+    "type:BlendFactorPlain",
+    "type:BlendOpPlain",
+    "type:VertexAttributeFormatPlain",
+    "type:PrimitiveTopologyPlain",
+    "type:SamplerAddressPlain",
+]
+why = """#5996: BlockEntityDrawContext::textured_quad returns Result<(), TexturedQuadError> instead of a bool, so a mod can tell why its quad was refused: RenderType(RenderTypeError) for a stale or unknown render type, TextureNotLive, NotFinite, HandDraw and BatchFull. Separately, the engine mapped several #[non_exhaustive] render-pipeline enums onto its own GPU and shader-pack types with a wildcard arm that silently picked a value for any variant added later. The mapping now lives in this crate as an exhaustive match: each of PackUniformType, PackUniformValue, PackPassSlot, TextureTransform, DepthCompare, BlendFactor, BlendOp, VertexAttributeFormat, PrimitiveTopology and SamplerAddress has a plain() method returning an exhaustive twin (the *Plain types), and LayeringTransform::view_bias, PackProgramMode::uses_mod_vertex_stage, PackDepthTarget::aux, VertexStepMode::per_instance, PolygonMode::is_line and SamplerFilter::is_linear answer the same way in plain data. A new variant of a source enum cannot compile without its mapping, and the engine matches the twins with no wildcard. The twins carry no new behaviour."""
+migrate = "Match the Result of textured_quad: Ok(()) was true, and each Err variant tells you which false you got. The *Plain types and plain() methods are for the engine's mappings; a mod has no need of them."

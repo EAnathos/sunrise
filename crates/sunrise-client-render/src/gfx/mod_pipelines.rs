@@ -18,10 +18,11 @@ use super::world_primitives::{Upload, VertexPages};
 use crate::mod_pipelines::{Built, BuiltTexture, ModifierStacks, Pipelines};
 use glam::Mat4;
 use mod_api::{
-    BindingKind, BlendFactor, BlendOp, ColorTargetState, ColorWrite, DepthCompare, DrawRange,
-    Identifier, IndexFormat, MeshDraw, PipelineBlend, PipelineState, PolygonMode,
-    PrimitiveTopology, Sampler, SamplerAddress, SamplerFilter, VertexAttributeFormat, VertexFormat,
-    VertexStepMode,
+    BindingKind, BlendFactor, BlendFactorPlain, BlendOp, BlendOpPlain, ColorTargetState,
+    ColorWrite, DepthCompare, DepthComparePlain, DrawRange, Identifier, IndexFormat, MeshDraw,
+    PipelineBlend, PipelineState, PolygonMode, PrimitiveTopology, PrimitiveTopologyPlain, Sampler,
+    SamplerAddress, SamplerAddressPlain, SamplerFilter, VertexAttributeFormat,
+    VertexAttributeFormatPlain, VertexFormat, VertexStepMode,
 };
 use std::collections::{HashMap, HashSet};
 use sunrise_mod_pipeline::{
@@ -365,48 +366,47 @@ struct TargetState<'a> {
 }
 
 fn wgpu_compare(compare: DepthCompare) -> wgpu::CompareFunction {
-    match compare {
-        DepthCompare::Always => wgpu::CompareFunction::Always,
-        DepthCompare::Less => wgpu::CompareFunction::Less,
-        DepthCompare::LessEqual => wgpu::CompareFunction::LessEqual,
-        DepthCompare::Equal => wgpu::CompareFunction::Equal,
-        DepthCompare::NotEqual => wgpu::CompareFunction::NotEqual,
-        DepthCompare::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
-        DepthCompare::Greater => wgpu::CompareFunction::Greater,
-        DepthCompare::Never => wgpu::CompareFunction::Never,
-        _ => wgpu::CompareFunction::GreaterEqual,
+    match compare.plain() {
+        DepthComparePlain::Always => wgpu::CompareFunction::Always,
+        DepthComparePlain::Less => wgpu::CompareFunction::Less,
+        DepthComparePlain::LessEqual => wgpu::CompareFunction::LessEqual,
+        DepthComparePlain::Equal => wgpu::CompareFunction::Equal,
+        DepthComparePlain::NotEqual => wgpu::CompareFunction::NotEqual,
+        DepthComparePlain::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
+        DepthComparePlain::Greater => wgpu::CompareFunction::Greater,
+        DepthComparePlain::Never => wgpu::CompareFunction::Never,
     }
 }
 
 fn wgpu_blend_factor(factor: BlendFactor) -> wgpu::BlendFactor {
-    match factor {
-        BlendFactor::Zero => wgpu::BlendFactor::Zero,
-        BlendFactor::One => wgpu::BlendFactor::One,
-        BlendFactor::SrcColor => wgpu::BlendFactor::Src,
-        BlendFactor::OneMinusSrcColor => wgpu::BlendFactor::OneMinusSrc,
-        BlendFactor::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
-        BlendFactor::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
-        BlendFactor::DstColor => wgpu::BlendFactor::Dst,
-        BlendFactor::OneMinusDstColor => wgpu::BlendFactor::OneMinusDst,
-        BlendFactor::DstAlpha => wgpu::BlendFactor::DstAlpha,
-        BlendFactor::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
-        BlendFactor::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
-        BlendFactor::ConstantColor | BlendFactor::ConstantAlpha => wgpu::BlendFactor::Constant,
-        BlendFactor::OneMinusConstantColor | BlendFactor::OneMinusConstantAlpha => {
+    match factor.plain() {
+        BlendFactorPlain::Zero => wgpu::BlendFactor::Zero,
+        BlendFactorPlain::One => wgpu::BlendFactor::One,
+        BlendFactorPlain::SrcColor => wgpu::BlendFactor::Src,
+        BlendFactorPlain::OneMinusSrcColor => wgpu::BlendFactor::OneMinusSrc,
+        BlendFactorPlain::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
+        BlendFactorPlain::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+        BlendFactorPlain::DstColor => wgpu::BlendFactor::Dst,
+        BlendFactorPlain::OneMinusDstColor => wgpu::BlendFactor::OneMinusDst,
+        BlendFactorPlain::DstAlpha => wgpu::BlendFactor::DstAlpha,
+        BlendFactorPlain::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+        BlendFactorPlain::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
+        BlendFactorPlain::ConstantColor | BlendFactorPlain::ConstantAlpha => {
+            wgpu::BlendFactor::Constant
+        }
+        BlendFactorPlain::OneMinusConstantColor | BlendFactorPlain::OneMinusConstantAlpha => {
             wgpu::BlendFactor::OneMinusConstant
         }
-        _ => wgpu::BlendFactor::One,
     }
 }
 
 fn wgpu_blend_op(op: BlendOp) -> wgpu::BlendOperation {
-    match op {
-        BlendOp::Add => wgpu::BlendOperation::Add,
-        BlendOp::Subtract => wgpu::BlendOperation::Subtract,
-        BlendOp::ReverseSubtract => wgpu::BlendOperation::ReverseSubtract,
-        BlendOp::Min => wgpu::BlendOperation::Min,
-        BlendOp::Max => wgpu::BlendOperation::Max,
-        _ => wgpu::BlendOperation::Add,
+    match op.plain() {
+        BlendOpPlain::Add => wgpu::BlendOperation::Add,
+        BlendOpPlain::Subtract => wgpu::BlendOperation::Subtract,
+        BlendOpPlain::ReverseSubtract => wgpu::BlendOperation::ReverseSubtract,
+        BlendOpPlain::Min => wgpu::BlendOperation::Min,
+        BlendOpPlain::Max => wgpu::BlendOperation::Max,
     }
 }
 
@@ -438,47 +438,46 @@ fn wgpu_color_writes(write: ColorWrite) -> wgpu::ColorWrites {
 }
 
 fn wgpu_vertex_format(fmt: VertexAttributeFormat) -> wgpu::VertexFormat {
-    match fmt {
-        VertexAttributeFormat::Float32 => wgpu::VertexFormat::Float32,
-        VertexAttributeFormat::Float32x2 => wgpu::VertexFormat::Float32x2,
-        VertexAttributeFormat::Float32x3 => wgpu::VertexFormat::Float32x3,
-        VertexAttributeFormat::Float32x4 => wgpu::VertexFormat::Float32x4,
-        VertexAttributeFormat::Float16x2 => wgpu::VertexFormat::Float16x2,
-        VertexAttributeFormat::Float16x4 => wgpu::VertexFormat::Float16x4,
-        VertexAttributeFormat::Unorm8x2 => wgpu::VertexFormat::Unorm8x2,
-        VertexAttributeFormat::Unorm8x4 => wgpu::VertexFormat::Unorm8x4,
-        VertexAttributeFormat::Snorm8x2 => wgpu::VertexFormat::Snorm8x2,
-        VertexAttributeFormat::Snorm8x4 => wgpu::VertexFormat::Snorm8x4,
-        VertexAttributeFormat::Uint8x2 => wgpu::VertexFormat::Uint8x2,
-        VertexAttributeFormat::Uint8x4 => wgpu::VertexFormat::Uint8x4,
-        VertexAttributeFormat::Sint8x2 => wgpu::VertexFormat::Sint8x2,
-        VertexAttributeFormat::Sint8x4 => wgpu::VertexFormat::Sint8x4,
-        VertexAttributeFormat::Unorm16x2 => wgpu::VertexFormat::Unorm16x2,
-        VertexAttributeFormat::Unorm16x4 => wgpu::VertexFormat::Unorm16x4,
-        VertexAttributeFormat::Snorm16x2 => wgpu::VertexFormat::Snorm16x2,
-        VertexAttributeFormat::Snorm16x4 => wgpu::VertexFormat::Snorm16x4,
-        VertexAttributeFormat::Uint16x2 => wgpu::VertexFormat::Uint16x2,
-        VertexAttributeFormat::Uint16x4 => wgpu::VertexFormat::Uint16x4,
-        VertexAttributeFormat::Sint16x2 => wgpu::VertexFormat::Sint16x2,
-        VertexAttributeFormat::Sint16x4 => wgpu::VertexFormat::Sint16x4,
-        VertexAttributeFormat::Uint32 => wgpu::VertexFormat::Uint32,
-        VertexAttributeFormat::Uint32x2 => wgpu::VertexFormat::Uint32x2,
-        VertexAttributeFormat::Uint32x3 => wgpu::VertexFormat::Uint32x3,
-        VertexAttributeFormat::Uint32x4 => wgpu::VertexFormat::Uint32x4,
-        VertexAttributeFormat::Sint32 => wgpu::VertexFormat::Sint32,
-        VertexAttributeFormat::Sint32x2 => wgpu::VertexFormat::Sint32x2,
-        VertexAttributeFormat::Sint32x3 => wgpu::VertexFormat::Sint32x3,
-        VertexAttributeFormat::Sint32x4 => wgpu::VertexFormat::Sint32x4,
-        VertexAttributeFormat::Unorm10_10_10_2 => wgpu::VertexFormat::Unorm10_10_10_2,
-        _ => wgpu::VertexFormat::Float32,
+    match fmt.plain() {
+        VertexAttributeFormatPlain::Float32 => wgpu::VertexFormat::Float32,
+        VertexAttributeFormatPlain::Float32x2 => wgpu::VertexFormat::Float32x2,
+        VertexAttributeFormatPlain::Float32x3 => wgpu::VertexFormat::Float32x3,
+        VertexAttributeFormatPlain::Float32x4 => wgpu::VertexFormat::Float32x4,
+        VertexAttributeFormatPlain::Float16x2 => wgpu::VertexFormat::Float16x2,
+        VertexAttributeFormatPlain::Float16x4 => wgpu::VertexFormat::Float16x4,
+        VertexAttributeFormatPlain::Unorm8x2 => wgpu::VertexFormat::Unorm8x2,
+        VertexAttributeFormatPlain::Unorm8x4 => wgpu::VertexFormat::Unorm8x4,
+        VertexAttributeFormatPlain::Snorm8x2 => wgpu::VertexFormat::Snorm8x2,
+        VertexAttributeFormatPlain::Snorm8x4 => wgpu::VertexFormat::Snorm8x4,
+        VertexAttributeFormatPlain::Uint8x2 => wgpu::VertexFormat::Uint8x2,
+        VertexAttributeFormatPlain::Uint8x4 => wgpu::VertexFormat::Uint8x4,
+        VertexAttributeFormatPlain::Sint8x2 => wgpu::VertexFormat::Sint8x2,
+        VertexAttributeFormatPlain::Sint8x4 => wgpu::VertexFormat::Sint8x4,
+        VertexAttributeFormatPlain::Unorm16x2 => wgpu::VertexFormat::Unorm16x2,
+        VertexAttributeFormatPlain::Unorm16x4 => wgpu::VertexFormat::Unorm16x4,
+        VertexAttributeFormatPlain::Snorm16x2 => wgpu::VertexFormat::Snorm16x2,
+        VertexAttributeFormatPlain::Snorm16x4 => wgpu::VertexFormat::Snorm16x4,
+        VertexAttributeFormatPlain::Uint16x2 => wgpu::VertexFormat::Uint16x2,
+        VertexAttributeFormatPlain::Uint16x4 => wgpu::VertexFormat::Uint16x4,
+        VertexAttributeFormatPlain::Sint16x2 => wgpu::VertexFormat::Sint16x2,
+        VertexAttributeFormatPlain::Sint16x4 => wgpu::VertexFormat::Sint16x4,
+        VertexAttributeFormatPlain::Uint32 => wgpu::VertexFormat::Uint32,
+        VertexAttributeFormatPlain::Uint32x2 => wgpu::VertexFormat::Uint32x2,
+        VertexAttributeFormatPlain::Uint32x3 => wgpu::VertexFormat::Uint32x3,
+        VertexAttributeFormatPlain::Uint32x4 => wgpu::VertexFormat::Uint32x4,
+        VertexAttributeFormatPlain::Sint32 => wgpu::VertexFormat::Sint32,
+        VertexAttributeFormatPlain::Sint32x2 => wgpu::VertexFormat::Sint32x2,
+        VertexAttributeFormatPlain::Sint32x3 => wgpu::VertexFormat::Sint32x3,
+        VertexAttributeFormatPlain::Sint32x4 => wgpu::VertexFormat::Sint32x4,
+        VertexAttributeFormatPlain::Unorm10_10_10_2 => wgpu::VertexFormat::Unorm10_10_10_2,
     }
 }
 
 fn wgpu_step_mode(mode: VertexStepMode) -> wgpu::VertexStepMode {
-    match mode {
-        VertexStepMode::Vertex => wgpu::VertexStepMode::Vertex,
-        VertexStepMode::Instance => wgpu::VertexStepMode::Instance,
-        _ => wgpu::VertexStepMode::Vertex,
+    if mode.per_instance() {
+        wgpu::VertexStepMode::Instance
+    } else {
+        wgpu::VertexStepMode::Vertex
     }
 }
 
@@ -544,16 +543,12 @@ fn wgpu_buffer_layouts(
 }
 
 fn wgpu_topology(topology: PrimitiveTopology) -> wgpu::PrimitiveTopology {
-    match topology {
-        PrimitiveTopology::Quads
-        | PrimitiveTopology::Lines
-        | PrimitiveTopology::Triangles
-        | PrimitiveTopology::TriangleFan => wgpu::PrimitiveTopology::TriangleList,
-        PrimitiveTopology::TriangleStrip => wgpu::PrimitiveTopology::TriangleStrip,
-        PrimitiveTopology::DebugLines => wgpu::PrimitiveTopology::LineList,
-        PrimitiveTopology::DebugLineStrip => wgpu::PrimitiveTopology::LineStrip,
-        PrimitiveTopology::Points => wgpu::PrimitiveTopology::PointList,
-        _ => wgpu::PrimitiveTopology::TriangleList,
+    match topology.plain() {
+        PrimitiveTopologyPlain::TriangleList => wgpu::PrimitiveTopology::TriangleList,
+        PrimitiveTopologyPlain::TriangleStrip => wgpu::PrimitiveTopology::TriangleStrip,
+        PrimitiveTopologyPlain::LineList => wgpu::PrimitiveTopology::LineList,
+        PrimitiveTopologyPlain::LineStrip => wgpu::PrimitiveTopology::LineStrip,
+        PrimitiveTopologyPlain::PointList => wgpu::PrimitiveTopology::PointList,
     }
 }
 
@@ -906,17 +901,18 @@ fn blends_mip_levels(sampler: &Sampler) -> bool {
 }
 
 fn address_mode(address: SamplerAddress) -> wgpu::AddressMode {
-    match address {
-        SamplerAddress::Repeat => wgpu::AddressMode::Repeat,
-        SamplerAddress::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
-        _ => wgpu::AddressMode::ClampToEdge,
+    match address.plain() {
+        SamplerAddressPlain::ClampToEdge => wgpu::AddressMode::ClampToEdge,
+        SamplerAddressPlain::Repeat => wgpu::AddressMode::Repeat,
+        SamplerAddressPlain::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
     }
 }
 
 fn filter_mode(filter: SamplerFilter) -> wgpu::FilterMode {
-    match filter {
-        SamplerFilter::Linear => wgpu::FilterMode::Linear,
-        _ => wgpu::FilterMode::Nearest,
+    if filter.is_linear() {
+        wgpu::FilterMode::Linear
+    } else {
+        wgpu::FilterMode::Nearest
     }
 }
 
@@ -1427,9 +1423,10 @@ impl ModPipelines {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu_topology(state.topology),
                 cull_mode: state.cull.then_some(wgpu::Face::Back),
-                polygon_mode: match state.polygon {
-                    PolygonMode::Line => wgpu::PolygonMode::Line,
-                    _ => wgpu::PolygonMode::Fill,
+                polygon_mode: if state.polygon.is_line() {
+                    wgpu::PolygonMode::Line
+                } else {
+                    wgpu::PolygonMode::Fill
                 },
                 ..Default::default()
             },
@@ -1496,9 +1493,10 @@ impl ModPipelines {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu_topology(state.topology),
                 cull_mode: state.cull.then_some(wgpu::Face::Back),
-                polygon_mode: match state.polygon {
-                    PolygonMode::Line => wgpu::PolygonMode::Line,
-                    _ => wgpu::PolygonMode::Fill,
+                polygon_mode: if state.polygon.is_line() {
+                    wgpu::PolygonMode::Line
+                } else {
+                    wgpu::PolygonMode::Fill
                 },
                 ..Default::default()
             },

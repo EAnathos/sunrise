@@ -651,9 +651,10 @@ To draw a texture of your own (a dynamic texture a mod made), get a render type 
 `RenderAssets::entity_solid`, `entity_cutout` or `entity_translucent` with the texture's id and call
 `BlockEntityDrawContext::textured_quad(render_type, corners, uv, tint)`. Unlike `quad`, the UVs are
 in the texture's own unit square (0 to 1), not texels of 16. The same texture gives the same render
-type, so keep it. Light and `unlit` apply as for `quad`. The call returns false, drawing nothing,
-for an id that is not a live dynamic texture, a first-person hand draw or a coordinate that is not
-finite. A texture released after the quad was submitted draws the missing texture. Resource-stack
+type, so keep it. Light and `unlit` apply as for `quad`. The call returns `Err(TexturedQuadError)`, drawing
+nothing, and the variant says why: `RenderType` for a stale or unknown render type, `TextureNotLive`
+for an id that is not a live dynamic texture, `HandDraw` for a first-person hand draw, `NotFinite`
+for a coordinate that is not finite and `BatchFull` when the draw has no room for another quad. A texture released after the quad was submitted draws the missing texture. Resource-stack
 textures are not accepted. Under a shader pack these quads are drawn by the
 pack's entity program (the block entity program in a block entity's draw) with the texture bound
 as the entity texture.

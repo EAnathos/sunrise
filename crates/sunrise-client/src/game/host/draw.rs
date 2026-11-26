@@ -406,7 +406,7 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
         corners: [[f32; 3]; 4],
         uv: [[f32; 2]; 4],
         tint: u32,
-    ) -> bool {
+    ) -> Result<(), TexturedQuadError> {
         self.game
             .native_draw_textured_quad(&mut *self.surface, render_type, corners, uv, tint)
     }

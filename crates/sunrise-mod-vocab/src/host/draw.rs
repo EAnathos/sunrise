@@ -369,18 +369,23 @@ pub trait BlockEntityDrawContext {
     /// texture.
     ///
     /// It takes only a dynamic texture id: a render type made for any other id, such as a
-    /// texture in the resource packs, draws nothing and returns false.
+    /// texture in the resource packs, draws nothing and is refused as
+    /// [`TexturedQuadError::TextureNotLive`].
     ///
-    /// Returns false, appending nothing, when `render_type` is not one of the three
-    /// texture-taking built-ins or is stale, when no dynamic texture named by it is live, when a
-    /// corner or UV is not finite, or in a first-person hand draw. It never panics.
+    /// Appends nothing and returns the reason when `render_type` is stale
+    /// ([`TexturedQuadError::RenderType`] with [`RenderTypeError::Stale`]) or not one of the
+    /// three texture-taking built-ins ([`RenderTypeError::Unknown`]), when no dynamic texture
+    /// named by it is live ([`TexturedQuadError::TextureNotLive`]), when a corner or UV is not
+    /// finite ([`TexturedQuadError::NotFinite`]), in a first-person hand draw
+    /// ([`TexturedQuadError::HandDraw`]), or when the draw has no room for another quad
+    /// ([`TexturedQuadError::BatchFull`]). It never panics.
     fn textured_quad(
         &mut self,
         render_type: RenderTypeRef,
         corners: [[f32; 3]; 4],
         uv: [[f32; 2]; 4],
         tint: u32,
-    ) -> bool {
+    ) -> Result<(), TexturedQuadError> {
         unimplemented!("BlockEntityDrawContext::draw_textured_quad")
     }
     /// Draws a box from `from` to `to` (texels of 16 per block, as a block
