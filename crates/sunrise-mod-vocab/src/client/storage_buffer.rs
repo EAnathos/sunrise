@@ -3,7 +3,7 @@
 //! `CommandEncoder.writeToBuffer(GpuBufferSlice, ByteBuffer)` and bound by range
 //! (`GpuBuffer.slice`, `GpuBufferSlice`).
 
-use super::render_pipeline::{BufferError, HandleError};
+use super::render_pipeline::BufferError;
 
 /// A live client context that can operate on retained GPU [`StorageBufferRef`] handles.
 pub trait StorageBufferContext {
@@ -70,7 +70,7 @@ impl StorageBufferRef {
             .storage_buffer_size(self)
     }
 
-    /// Immediately free this buffer and retire the handle ([`HandleError::Stale`] thereafter).
+    /// Immediately free this buffer and retire the handle ([`crate::HandleError::Stale`] thereafter).
     /// Writes queued for it and not yet applied are dropped.
     pub fn release(self, host: &(impl StorageBufferContext + ?Sized)) -> Result<(), BufferError> {
         host.storage_buffer_backend()
@@ -149,6 +149,7 @@ impl StorageBufferDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HandleError;
 
     #[test]
     fn a_descriptor_starts_direct_and_a_slice_names_its_range() {
