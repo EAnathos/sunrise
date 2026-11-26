@@ -1,12 +1,13 @@
 use super::*;
 use mod_api::{
-    self, BlockPart, Flow, Hooks, HostSide, ItemAfterVerticalCollisionEvent, Registrar,
+    self, AfterFallOnEvent, BlockPart, ContactSide, Hooks, LevelRandomSide, Registrar,
     RegistrationContext,
 };
 use std::sync::Mutex;
 use sunrise_client::{chunk::Chunk, join_seq::Joined as _};
 
-type Contact = (bool, u32, [i32; 3], [f64; 3], u32);
+/// (predicting, entity, block, was falling, stack count)
+type Contact = (bool, u32, [i32; 3], bool, u32);
 
 #[derive(Clone, Default)]
 struct Probe {
@@ -15,24 +16,20 @@ struct Probe {
 
 #[mod_api::sunrise_part]
 impl BlockPart for Probe {
-    fn item_after_vertical_collision(
-        &self,
-        _: HostSide,
-        event: &mut ItemAfterVerticalCollisionEvent<'_>,
-    ) -> Flow {
-        let stack = event.stack.as_ref().expect("active item stack");
+    fn after_fall_on(&self, _: LevelRandomSide<'_>, event: &mut AfterFallOnEvent<'_>) {
+        let stack = event.item.as_ref().expect("active item stack");
         self.contacts.lock().unwrap().push((
-            event.client,
-            event.entity,
-            event.block_pos,
-            event.item_pos,
+            event.side == ContactSide::Predicting,
+            event.entity.id(),
+            [event.pos.x, event.pos.y, event.pos.z],
+            event.velocity_before[1] < 0.0,
             stack.count(),
         ));
         if stack.count() == 1 {
-            return Flow::Cancel;
+            *event.discard = true;
+            return;
         }
-        *event.stack = event.stack.take().unwrap().shrink(2);
-        Flow::Continue
+        *event.item = event.item.take().unwrap().shrink(2);
     }
 }
 
@@ -121,7 +118,7 @@ fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entit
             assert_eq!(item.stack, expected);
             assert_eq!(
                 probe.contacts.lock().unwrap().as_slice(),
-                &[(false, old.id, [4, 63, 4], landing, 13)]
+                &[(false, old.id, [4, 63, 4], true, 13)]
             );
 
             for count in [1, 2] {
@@ -129,6 +126,85 @@ fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entit
                 game.tick_items();
                 assert!(game.dropped.is_empty(), "consumed stack of {count}");
             }
+        });
+    });
+}
+
+/// A part that only edits the velocity a landing leaves.
+#[derive(Clone, Default)]
+struct FallProbe {
+    /// (stack lent, movement the part was given)
+    seen: Arc<Mutex<Vec<(bool, [f64; 3])>>>,
+}
+
+#[mod_api::sunrise_part]
+impl BlockPart for FallProbe {
+    fn after_fall_on(&self, _: LevelRandomSide<'_>, event: &mut AfterFallOnEvent<'_>) {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((event.item.is_some(), *event.movement));
+        event.movement[0] = 0.25;
+    }
+}
+
+#[mod_api::__subscriptions]
+impl Hooks for FallProbe {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let key = r.block_key("minecraft:stone");
+        r.block_part(key, self.clone());
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn after_fall_on_fires_on_a_landing_that_does_not_bounce_and_its_edit_is_the_velocity_after_the_move()
+ {
+    crate::game::in_own_process(
+        "game::item_contact_tests::after_fall_on_fires_on_a_landing_that_does_not_bounce_and_its_edit_is_the_velocity_after_the_move",
+        after_fall_on_edit_isolated,
+    );
+}
+
+fn after_fall_on_edit_isolated() {
+    use crate::game::native_entity_refs::tests::with_game;
+    let part = FallProbe::default();
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new("fall", Box::new(part.clone()))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        crate::game::api_values::install_parts(&mods).unwrap();
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.native_lifecycle
+                .begin_open(Some(mod_api::Authority::IntegratedServer));
+            game.world = World::new(game.res.facts().air, 1);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.set(4, 63, 4, stone).unwrap();
+            game.dropped.clear();
+            game.spawn_item(
+                ItemStack::new("minecraft:iron_ingot", 5),
+                [4.5, 64.1, 4.5],
+                [0.0, -0.3, 0.0],
+                20,
+            );
+            game.ticked_entities_through = game.next_entity;
+            game.tick_items();
+            // Stone has no restitution: the item does not bounce, and the part still hears it with
+            // the stack lent and the vertical velocity restitution left.
+            let seen = part.seen.lock().unwrap().clone();
+            assert_eq!(seen, [(true, [0.0, 0.0, 0.0])]);
+            // The edit lands before the speed factor, `stepOn` and settle, as a `stepOn` edit does.
+            assert_eq!(
+                game.dropped[0].velocity.x,
+                0.25 * f64::from(0.98_f32 * 0.6_f32)
+            );
         });
     });
 }
@@ -563,15 +639,9 @@ impl BlockPart for StepProbe {
         });
     }
 
-    fn item_after_vertical_collision(
-        &self,
-        _: HostSide<'_>,
-        event: &mut ItemAfterVerticalCollisionEvent<'_>,
-    ) -> Flow {
-        if event.stack.as_ref().is_some_and(|stack| stack.count() == 1) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
+    fn after_fall_on(&self, _: LevelRandomSide<'_>, event: &mut AfterFallOnEvent<'_>) {
+        if event.item.as_ref().is_some_and(|stack| stack.count() == 1) {
+            *event.discard = true;
         }
     }
 }

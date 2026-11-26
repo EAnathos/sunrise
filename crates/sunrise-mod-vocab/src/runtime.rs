@@ -1049,6 +1049,21 @@ pub(crate) fn entered_parts<'a, P: ?Sized>(
     entered_part_entries(hook_id, parts, hook).map(|attached| (attached.mod_id, &*attached.part))
 }
 
+/// Like [`entered_parts`] for a contact on a body: when `client_controlled` (a player, a vehicle
+/// a player drives, or a client's own predicted body) a `side = "server"` mod's part is skipped.
+pub(crate) fn entered_parts_for<'a, P: ?Sized>(
+    hook_id: generated::HookId,
+    parts: &'a [Attached<P>],
+    hook: &'static str,
+    client_controlled: bool,
+) -> impl Iterator<Item = (&'static str, &'a P)> {
+    entered_part_entries(hook_id, parts, hook)
+        .filter(move |attached| {
+            !(client_controlled && mods()[attached.mod_index].side == crate::Side::Server)
+        })
+        .map(|attached| (attached.mod_id, &*attached.part))
+}
+
 /// Like [`entered_parts`], also yielding the owning part's type name for registration labels.
 pub(crate) fn entered_parts_with_owner<'a, P: ?Sized>(
     hook_id: generated::HookId,

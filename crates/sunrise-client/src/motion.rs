@@ -52,7 +52,9 @@ use sunrise_world::{
 mod body_restitution;
 mod exclusions;
 mod restitution;
-pub use body_restitution::{BodyCollision, BodyContact, BodyMotion, BodyMove, BodyRestitution};
+pub use body_restitution::{
+    BodyCollision, BodyContact, BodyFall, BodyMotion, BodyMove, BodyRestitution,
+};
 pub mod section_writes;
 
 /// A living entity jumped (`LivingEvent.LivingJumpEvent`); `velocity` is its motion right after
@@ -2862,6 +2864,10 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
             fall_distance,
             movement,
         ))
+    }
+    #[inline]
+    fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3) -> Result<Vec3> {
+        self.part_after_fall_on(velocity_before, movement)
     }
     #[inline]
     fn bounce_event(&mut self) -> Result<()> {

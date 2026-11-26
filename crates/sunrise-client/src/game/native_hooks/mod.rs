@@ -14,7 +14,7 @@ pub(in crate::game) use build_creative_mode_tab_contents::CreativeCache;
 pub(in crate::game) use client_pick::ClientPick;
 pub(in crate::game) use fire::{
     ConnectsToCall, EntityChangeBlockPreCall, HotbarAttackIndicatorProgressCall,
-    ItemAfterVerticalCollisionCall, PlayerPongCall, UpdateShapeCall,
+    PlayerPongCall, UpdateShapeCall,
 };
 use mod_api::{BlockEntityDataSource, BlockEntityRef, ClockAdjustment};
 
@@ -334,7 +334,6 @@ mod is_piglin_currency;
 mod is_possible_to_respawn_in;
 mod is_primary_item_for;
 mod is_shearable;
-mod item_after_vertical_collision;
 mod item_attack;
 mod item_container;
 mod item_crafted;

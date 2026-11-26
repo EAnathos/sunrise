@@ -213,6 +213,12 @@ When the collision actually bounces, the server runs `BlockPart::bounce_on` befo
 state and vanilla's movement-affecting position (which can differ from the legacy position).
 `event.fall_distance` is the distance stored after fall handling, so a body that has just landed can report zero.
 
+`BlockPart::after_fall_on` is vanilla's `Block.updateEntityMovementAfterFallOn` moment. It runs on both
+sides after every move that ends with a downward vertical collision, whether the body bounced or not,
+on the block at `getOnPos`. `event.velocity_before` is the velocity before restitution; setting
+`event.movement` replaces what restitution and `bounce_on` left. A dropped item also lends
+`event.item` and `event.discard` on the server. It replaces `item_after_vertical_collision`.
+
 `BlockPart::fall_on` runs at vanilla's landing moment on a read-only level random host.
 The event exposes writable `event.distance` and `event.damage_multiplier`, not calculated
 damage. Vanilla blocks supply their own pair: hay uses 0.2, beds 0.5, slime 0,

@@ -1,0 +1,15 @@
+ids = [
+    "hook:after_fall_on",
+    "hook:item_after_vertical_collision",
+    "type:ContactSide",
+    "type:ContactSide.Server",
+    "type:ContactSide.Predicting",
+]
+why = "Vanilla 26.3's Entity.move ends a fall with Block.updateEntityMovementAfterFallOn on the block at getOnPos, after restitution and Block.bounceOn, on every simulating side. Sunrise had only a server-and-client callback for dropped items, at the legacy cell and on any vertical collision. after_fall_on replaces it for every body: it runs after each downward vertical collision, bounce or not, on the server and on a client moving its own player or the vehicle it drives, and a part may replace the resulting velocity. A dropped item still lends its stack and a discard flag on the server."
+migrate = '''
+- Delete `item_after_vertical_collision`. Move the part's code to `BlockPart::after_fall_on`, which takes a `LevelRandomSide` and an `AfterFallOnEvent`.
+- Read the stack as `event.item` (`&mut Option<ItemStack>`) and consume it with `*event.discard = true` or by setting it to `None`, as before. The stack is `None` for every body but a dropped item on the server.
+- Check `event.side` (`ContactSide::Server` or `ContactSide::Predicting`) where you checked `client`.
+- The part is now told about the block at `getOnPos` (the cell `PlayerRef::on_block` reads), not the legacy cell, and only after a downward collision. An upward or sideways collision no longer notifies.
+- A `side = "server"` mod's part is not called for a body a client controls (a player, or a vehicle a player is driving).
+'''

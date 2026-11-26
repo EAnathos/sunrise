@@ -20,6 +20,53 @@ impl HitLevel<'_> {
     }
 }
 
+pub(super) struct AfterFallOnView<'a>(pub(super) mod_api::LevelRandomSide<'a>);
+
+impl AfterFallOnView<'_> {
+    /// `Block.updateEntityMovementAfterFallOn`: the body of `fall` ended its move with a downward
+    /// collision. `movement` is the velocity the move leaves; a part's non-finite answer is
+    /// dropped and the next part sees the last accepted one. A dropped item on the server lends
+    /// its stack and `discard`.
+    pub(super) fn native_after_fall_on(
+        &mut self,
+        fall: sunrise_client::block_contact::AfterFall<'_>,
+        movement: &mut [f64; 3],
+        item: &mut Option<mod_api::ItemStack>,
+        discard: &mut bool,
+    ) {
+        use crate::game::api_values::TryIntoApi;
+        let c = fall.contact;
+        let (Ok(state), Some(epoch), Ok(id)) =
+            (c.state.try_into_api(), fall.epoch, u32::try_from(c.entity))
+        else {
+            return;
+        };
+        let side = match &mut self.0 {
+            mod_api::LevelRandomSide::Server(level) => mod_api::LevelRandomSide::Server(*level),
+            mod_api::LevelRandomSide::Client(level) => mod_api::LevelRandomSide::Client(*level),
+        };
+        mod_api::dispatch_after_fall_on(
+            side,
+            mod_api::EntityRef::new(epoch, id),
+            c.kind,
+            state,
+            mod_api::BlockPos::new(c.position.x, c.position.y, c.position.z),
+            fall.side,
+            fall.velocity_before.components(),
+            movement,
+            item,
+            discard,
+            |part, level, event| {
+                let kept = *event.movement;
+                part.after_fall_on(level, event);
+                if !event.movement.iter().all(|v| v.is_finite()) {
+                    *event.movement = kept;
+                }
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod landing_crossing_tests {
     use super::*;

@@ -1558,55 +1558,118 @@ impl Game<'_> {
     /// Finish a body bounce before the caller changes the live entity's delta movement.
     pub(super) fn finish_body_restitution(
         &mut self,
-        (id, kind): (u32, &str),
+        entity: (u32, &str),
         feet: Vec3,
         response: sunrise_client::motion::BodyRestitution,
     ) -> Vec3 {
-        let Some(bounce) = response.bounce else {
-            return response.velocity;
-        };
+        self.finish_restitution(entity, feet, response, None).0
+    }
+
+    /// Finish a body's restitution: the bounce, then `Block.updateEntityMovementAfterFallOn`
+    /// for a downward landing. A dropped item lends its stack to the server's parts; the answer
+    /// is the velocity and whether a part consumed the item.
+    pub(super) fn finish_restitution(
+        &mut self,
+        (id, kind): (u32, &str),
+        feet: Vec3,
+        response: sunrise_client::motion::BodyRestitution,
+        item: Option<&mut ItemEntity>,
+    ) -> (Vec3, bool) {
+        use sunrise_client::block_contact::{AfterFall, Contact, StepLevel, after_fall};
+        let sunrise_client::motion::BodyRestitution {
+            mut velocity,
+            bounce,
+            fall,
+        } = response;
+        let client = self.options.execution_role.is_client() || self.remote.is_some();
         // ShelfMushroomBlock calls ClientLevel.playSound with a null player, and
         // ClientLevel.gameEvent does nothing. The authoritative level sends both.
-        if self.options.execution_role.is_client() || self.remote.is_some() {
-            return response.velocity;
+        if let (Some(bounce), false) = (bounce, client) {
+            if !matches!(kind, "minecraft:item" | "minecraft:tnt")
+                && self.motion.landing.has_shelf_bounce(bounce.state)
+            {
+                let pos = bounce.position;
+                self.play_audio(
+                    "minecraft:block.shelf_mushroom.bounce",
+                    Some([
+                        f64::from(pos.x) + 0.5,
+                        f64::from(pos.y) + 0.5,
+                        f64::from(pos.z) + 0.5,
+                    ]),
+                    1.0,
+                    1.0,
+                );
+            }
+            velocity = sunrise_client::block_contact::bounce(
+                &mut sunrise_client::health::DamageLevel::of(
+                    &mut self.world,
+                    self.pack.assets.registry,
+                    Some(world_items!(self)),
+                    Some(&self.pack.block_registries),
+                    &self.damage_hooks,
+                )
+                .no_push(),
+                Contact {
+                    entity: id as i32,
+                    kind,
+                    state: bounce.state,
+                    position: bounce.position,
+                },
+                bounce.fall_distance,
+                velocity,
+            );
+            let context = self.entity_event_context(id, None);
+            self.post_game_event("minecraft:bounce", [feet.x, feet.y, feet.z], context);
+            self.persist.sync_body_position.insert(id);
         }
-        if !matches!(kind, "minecraft:item" | "minecraft:tnt")
-            && self.motion.landing.has_shelf_bounce(bounce.state)
-        {
-            let pos = bounce.position;
-            self.play_audio(
-                "minecraft:block.shelf_mushroom.bounce",
-                Some([
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y) + 0.5,
-                    f64::from(pos.z) + 0.5,
-                ]),
-                1.0,
-                1.0,
+        let Some(fall) = fall else {
+            return (velocity, false);
+        };
+        if client {
+            let side = game_side!(self);
+            return (
+                self.body_motion(&side)
+                    .client_after_fall((id, kind), fall, velocity),
+                false,
             );
         }
-        let movement = sunrise_client::block_contact::bounce(
-            &mut sunrise_client::health::DamageLevel::of(
-                &mut self.world,
-                self.pack.assets.registry,
-                Some(world_items!(self)),
-                Some(&self.pack.block_registries),
-                &self.damage_hooks,
-            )
-            .no_push(),
-            sunrise_client::block_contact::Contact {
-                entity: id as i32,
-                kind,
-                state: bounce.state,
-                position: bounce.position,
-            },
-            bounce.fall_distance,
-            response.velocity,
+        let mut stack = item
+            .as_deref()
+            .filter(|_| sunrise_client::block_contact::after_fall_listens(fall.state))
+            .map(|item| item.stack.clone());
+        let lent = stack.is_some();
+        let mut discard = false;
+        let mut level = sunrise_client::health::DamageLevel::of(
+            &mut self.world,
+            self.pack.assets.registry,
+            Some(world_items!(self)),
+            Some(&self.pack.block_registries),
+            &self.damage_hooks,
         );
-        let context = self.entity_event_context(id, None);
-        self.post_game_event("minecraft:bounce", [feet.x, feet.y, feet.z], context);
-        self.persist.sync_body_position.insert(id);
-        movement
+        velocity = after_fall(
+            StepLevel::Server(&mut level),
+            AfterFall {
+                contact: Contact {
+                    entity: id as i32,
+                    kind,
+                    state: fall.state,
+                    position: fall.position,
+                },
+                side: mod_api::ContactSide::Server,
+                epoch: fall.epoch,
+                velocity_before: fall.velocity_before,
+            },
+            velocity,
+            &mut stack,
+            &mut discard,
+        );
+        if lent && let Some(item) = item {
+            match stack {
+                Some(stack) => item.stack = stack,
+                None => discard = true,
+            }
+        }
+        (velocity, discard)
     }
 }
 
@@ -2008,39 +2071,20 @@ impl Game<'_> {
         if !client && let Some((on, distance)) = step.landed() {
             self.item_fall_on(item.id, on, distance);
         }
+        let mut discarded = false;
         if let Some(response) = item.move_restitution(self.body_motion(&game_side!(self)), step) {
-            item.velocity =
-                self.finish_body_restitution((item.id, "minecraft:item"), item.position, response);
+            let (id, position) = (item.id, item.position);
+            let (velocity, discard) = self.finish_restitution(
+                (id, "minecraft:item"),
+                position,
+                response,
+                Some(&mut *item),
+            );
+            item.velocity = velocity;
+            discarded = discard;
         }
-        if let Some(pos) = step.vertical_contact {
-            let state = self.world.block(pos.x, pos.y, pos.z);
-            let position = item.position;
-            let mut discarded = false;
-            if crate::game::api_values::block_state::block_listens(
-                mod_api::HookId::ItemAfterVerticalCollision,
-                state,
-            ) {
-                let mut stack = Some(item.stack.clone());
-                self.native_item_after_vertical_collision(
-                    crate::game::native_hooks::ItemAfterVerticalCollisionCall {
-                        dimension: self.dim.id(),
-                        client,
-                        entity: item.id,
-                        state,
-                        block_pos: [pos.x, pos.y, pos.z],
-                        item_pos: [position.x, position.y, position.z],
-                        stack: &mut stack,
-                        discard: &mut discarded,
-                    },
-                );
-                match stack {
-                    Some(stack) => item.stack = stack,
-                    None => discarded = true,
-                }
-            }
-            if discarded || item.stack.count == 0 {
-                return (false, true);
-            }
+        if discarded || step.vertical_contact.is_some() && item.stack.count == 0 {
+            return (false, true);
         }
         if !no_physics {
             item.apply_move_speed(self.body_motion(&game_side!(self)), step);

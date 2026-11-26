@@ -94,7 +94,7 @@ any refusal. A `HookList` validates each edit that supplies a stack; a refused e
 edits intact. The same durability rules govern writable hook outputs: a valid damage value above
 that stack's maximum reaches later listeners and the game.
 Consuming mutable events such as `bonemeal` and
-`item_after_vertical_collision` lend `Option<ItemStack>` so a listener can consume the value by
+`after_fall_on` lend `Option<ItemStack>` so a listener can consume the value by
 setting `None`.
 
 The global `Hooks::item_stacked_on_other` hook runs on the authoritative server side only
@@ -125,7 +125,7 @@ The block-entity
 tick, menu-button and menu-quick-move bridges validate their captured snapshot outputs together
 before applying them. These are output guarantees, not whole-world transactions: independent
 `ServerHost` storage writes, commands, messages and other effects are not rolled back on a
-refused output. Carrier-form callbacks such as `bonemeal` and `item_after_vertical_collision`
+refused output. Carrier-form callbacks such as `bonemeal` and `after_fall_on`
 also keep the last accepted stack on refusal without rolling back independent host writes.
 
 A client without this mod predicts vanilla here; the server corrects it.

@@ -66,6 +66,16 @@ pub struct BodyMove {
 pub struct BodyRestitution {
     pub velocity: Vec3,
     pub bounce: Option<BodyBounce>,
+    /// A downward landing, for the owning level's `after_fall_on` once the bounce is finished.
+    pub fall: Option<BodyFall>,
+}
+
+/// `Block.updateEntityMovementAfterFallOn`'s inputs, held for the owning level.
+pub struct BodyFall {
+    pub state: BlockStateId,
+    pub position: BlockPos,
+    pub velocity_before: Vec3,
+    pub epoch: Option<mod_api::WorldEpoch>,
 }
 
 pub struct BodyBounce {
@@ -207,6 +217,37 @@ impl BodyMotion<'_> {
         }
     }
 
+    /// A client body's `after_fall_on` over a read-only level: movement edits only. An isolated
+    /// body without a side only runs vanilla.
+    pub fn client_after_fall(self, entity: (u32, &str), fall: BodyFall, movement: Vec3) -> Vec3 {
+        let Some(side) = self.side else {
+            return movement;
+        };
+        block_contact::after_fall(
+            block_contact::StepLevel::Client(FrictionLevel {
+                world: self.world,
+                registry: self.collision.registry(),
+                context: self.context,
+                side,
+                coefficient: &|id| self.facts.states.get(id.0 as usize).map(|p| p.friction),
+            }),
+            block_contact::AfterFall {
+                contact: Contact {
+                    entity: entity.0 as i32,
+                    kind: entity.1,
+                    state: fall.state,
+                    position: fall.position,
+                },
+                side: mod_api::ContactSide::Predicting,
+                epoch: fall.epoch,
+                velocity_before: fall.velocity_before,
+            },
+            movement,
+            &mut None,
+            &mut false,
+        )
+    }
+
     /// Resolve the collision without writing the body's velocity. The owner calls this
     /// after fall handling, only while the entity is live and can simulate movement.
     pub fn restitute(
@@ -235,6 +276,7 @@ impl BodyMotion<'_> {
             result: BodyRestitution {
                 velocity,
                 bounce: None,
+                fall: None,
             },
         };
         if collided_x || collided_z || (wanted.y.abs() > 0.0 && vertical_collision) {
@@ -346,6 +388,18 @@ impl RestitutionWorld for BodyResponse<'_> {
             position,
             fall_distance,
         });
+        Ok(movement)
+    }
+    fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3) -> Result<Vec3, Infallible> {
+        if block_contact::any_after_fall() {
+            let position = self.movement_support_position()?;
+            self.result.fall = Some(BodyFall {
+                state: self.motion.world.block(position.x, position.y, position.z),
+                position,
+                velocity_before,
+                epoch: self.motion.side.and_then(|side| side.world_epoch()),
+            });
+        }
         Ok(movement)
     }
     fn bounce_event(&mut self) -> Result<(), Infallible> {

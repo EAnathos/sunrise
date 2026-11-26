@@ -291,7 +291,7 @@ mod generated {
     }
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated.rs"));
     pub(super) use self::mod_api::InlineImageReplacement;
-    pub(super) use self::mod_api::{BlockFace, BlockKey, BlockState, CrosshairTarget};
+    pub(super) use self::mod_api::{BlockFace, BlockKey, BlockState, ContactSide, CrosshairTarget};
     use self::mod_api::{GuiCanvas, StandaloneModelRegistration};
     pub use sunrise_mod_api_macros::__subscriptions;
 }
@@ -549,6 +549,14 @@ fn entered_parts<'a, P: ?Sized>(
                 && !runtime::poisoned(hook_id, "part")
         })
         .map(|part| ("part", part))
+}
+fn entered_parts_for<'a, P: ?Sized>(
+    hook_id: HookId,
+    parts: &'a [&'a P],
+    name: &'static str,
+    _: bool,
+) -> impl Iterator<Item = (&'static str, &'a P)> {
+    entered_parts(hook_id, parts, name)
 }
 fn entered_parts_with_owner<'a, P: ?Sized>(
     hook: generated::HookId,

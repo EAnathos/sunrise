@@ -2817,6 +2817,57 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
             movement,
         ))
     }
+    /// `Block.updateEntityMovementAfterFallOn` for the block at `getOnPos`: the server's mob
+    /// takes the level's writes, a mob a client predicts under its own player takes movement
+    /// edits only.
+    fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3) -> Result<Vec3, ()> {
+        use crate::block_contact::{AfterFall, StepLevel};
+        if !crate::block_contact::any_after_fall() {
+            return Ok(movement);
+        }
+        let position = self.movement_support_position()?;
+        let state = self.world.world.block(position.x, position.y, position.z);
+        if !crate::block_contact::after_fall_listens(state) {
+            return Ok(movement);
+        }
+        let client =
+            self.world.loop_context.side() == sunrise_world::native_load_context::LoopSide::Client;
+        let fall = AfterFall {
+            contact: crate::block_contact::Contact {
+                entity: self.mob.id as i32,
+                kind: &self.mob.kind.id,
+                state,
+                position,
+            },
+            side: if client {
+                mod_api::ContactSide::Predicting
+            } else {
+                mod_api::ContactSide::Server
+            },
+            epoch: self.world.side.world_epoch(),
+            velocity_before,
+        };
+        let level = if client {
+            StepLevel::Client(crate::motion::FrictionLevel {
+                world: self.world.world,
+                registry: self.world.collision.registry(),
+                context: self.world.loop_context,
+                side: self.world.side,
+                coefficient: &|id| {
+                    self.world
+                        .movement
+                        .get(id)
+                        .ok()
+                        .map(|p| p.coefficients.friction)
+                },
+            })
+        } else {
+            StepLevel::Server(&mut *self.level)
+        };
+        Ok(crate::block_contact::after_fall(
+            level, fall, movement, &mut None, &mut false,
+        ))
+    }
     fn bounce_event(&mut self) -> Result<(), ()> {
         Ok(())
     }

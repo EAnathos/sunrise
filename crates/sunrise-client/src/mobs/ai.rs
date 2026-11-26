@@ -125,6 +125,9 @@ mod inside_walk_tests {
             bounce_listens: |_| false,
             fall_on: |_, _, _, _, _, _| {},
             bounce_on: |_, _, _, _, _| {},
+            any_after_fall: || false,
+            after_fall_listens: |_| false,
+            after_fall_on: |_, _, _, _, _| {},
             // The production binding's own shape: each part's callback staged
             // into its own collector and absorbed only on normal return.
             inside_fire: |_level, _dimension, _entity, _kind, _state, at, _precise, effects| {

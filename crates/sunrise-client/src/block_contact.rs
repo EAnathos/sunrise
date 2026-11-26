@@ -605,6 +605,19 @@ pub enum StepLevel<'a, 'world> {
     Client(crate::motion::FrictionLevel<'a>),
 }
 
+/// A downward landing at the end of a move, for `Block.updateEntityMovementAfterFallOn`.
+#[derive(Clone, Copy)]
+pub struct AfterFall<'a> {
+    /// The body and the block at `getOnPos`.
+    pub contact: Contact<'a>,
+    /// The peer running the move.
+    pub side: mod_api::ContactSide,
+    /// The open of the world the body belongs to; no contact is told without it.
+    pub epoch: Option<mod_api::WorldEpoch>,
+    /// The velocity before restitution.
+    pub velocity_before: Vec3,
+}
+
 /// Where the contacts are answered: the game binds these to the hooks of the block
 /// parts, and says which block states have a part for each.
 pub struct Hooks {
@@ -622,6 +635,18 @@ pub struct Hooks {
     /// `Block.bounceOn`: change `movement`, the movement the bounce leaves the entity.
     pub bounce_on:
         fn(&str, &mut DamageLevel<'_>, Contact<'_>, f64, &mut sunrise_core::geometry::Vec3),
+    /// Whether any part answers `after_fall_on`.
+    pub any_after_fall: fn() -> bool,
+    pub after_fall_listens: fn(BlockStateId) -> bool,
+    /// `Block.updateEntityMovementAfterFallOn`: change `movement`, the velocity the move leaves
+    /// the body, and for a dropped item on the server, its stack and `discard` flag.
+    pub after_fall_on: fn(
+        StepLevel<'_, '_>,
+        AfterFall<'_>,
+        &mut [f64; 3],
+        &mut Option<mod_api::ItemStack>,
+        &mut bool,
+    ),
     /// `Block.entityInside` told mid-walk: generated dispatch isolates each
     /// part into a staged collector and absorbs it on return.
     pub inside_fire: fn(
@@ -834,6 +859,40 @@ pub fn bounce(
     let mut answer = movement;
     (hooks.bounce_on)(dimension, level, contact, fall_distance, &mut answer);
     accepted_movement(answer, movement)
+}
+
+/// Whether any part answers `after_fall_on`: a landing asks nothing else of the level when none does.
+pub fn any_after_fall() -> bool {
+    HOOKS.get().is_some_and(|hooks| (hooks.any_after_fall)())
+}
+
+/// Whether a part of the block `state` answers `after_fall_on`.
+pub fn after_fall_listens(state: BlockStateId) -> bool {
+    HOOKS
+        .get()
+        .is_some_and(|hooks| (hooks.after_fall_listens)(state))
+}
+
+/// `Block.updateEntityMovementAfterFallOn`: the velocity a landing leaves after any part of the
+/// block at `getOnPos` changed it. A non-finite answer is ignored. `stack` and `discard` are
+/// lent for a dropped item on the server and left alone for every other body.
+pub fn after_fall(
+    level: StepLevel<'_, '_>,
+    fall: AfterFall<'_>,
+    movement: Vec3,
+    stack: &mut Option<mod_api::ItemStack>,
+    discard: &mut bool,
+) -> Vec3 {
+    let Some(hooks) = HOOKS.get() else {
+        return movement;
+    };
+    if fall.epoch.is_none() || !(hooks.after_fall_listens)(fall.contact.state) {
+        return movement;
+    }
+    let mut answer = movement.components();
+    (hooks.after_fall_on)(level, fall, &mut answer, stack, discard);
+    let [x, y, z] = answer;
+    accepted_movement(Vec3::new(x, y, z), movement)
 }
 
 /// `Entity.getBlockBounciness`' `Block.getBounceRestitution` for the entity landing on

@@ -36,6 +36,11 @@ pub trait RestitutionWorld {
         fall_distance: f64,
         movement: Vec3,
     ) -> Result<Vec3, Self::Error>;
+    /// `Block.updateEntityMovementAfterFallOn`: the move ended with a downward vertical collision,
+    /// bounce or not. `velocity_before` is the velocity before restitution and `movement` what
+    /// restitution and `bounce_on` left it; the answer is what the entity keeps.
+    fn after_fall_on(&mut self, velocity_before: Vec3, movement: Vec3)
+    -> Result<Vec3, Self::Error>;
     fn bounce_event(&mut self) -> Result<(), Self::Error>;
     /// Native field write after bounce callbacks and before setting velocity.
     fn mark_position_for_sync(&mut self);
@@ -104,6 +109,9 @@ pub fn restitute_movement<W: RestitutionWorld>(
         velocity = world.bounce_on(input.block, position, input.fall_distance, velocity)?;
         world.bounce_event()?;
         world.mark_position_for_sync();
+    }
+    if input.vertical_collision && input.collision_below {
+        velocity = world.after_fall_on(old, velocity)?;
     }
     world.set_velocity(velocity)
 }

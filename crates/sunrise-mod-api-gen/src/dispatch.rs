@@ -1079,6 +1079,7 @@ pub(super) fn emit<'a>(
                 .is_some_and(|(_, param)| param.ty == "LevelRandomSide");
         let filtered_subscribers = name == "add_pack_finders";
         let movement_side_filter = matches!(name.as_str(), "entity_move" | "living_travel");
+        let contact_side_filter = name == "after_fall_on";
         let allow_subscriber = fresh_name("allow", &mut used);
         let client_controlled = fresh_name("client_controlled", &mut used);
         let invoke_part = fresh_name("invoke_part", &mut used);
@@ -1936,8 +1937,16 @@ pub(super) fn emit<'a>(
                     } else {
                         "continue;".to_owned()
                     };
+                    // A contact on a body a client controls skips a `side = "server"` mod's part.
+                    let parts = if contact_side_filter {
+                        format!(
+                            "super::entered_parts_for(HookId::{hook_id}, {part_list}, \"{name}\", matches!(side, ContactSide::Predicting) || kind == \"minecraft:player\")"
+                        )
+                    } else {
+                        format!("super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\")")
+                    };
                     format!(
-                        "for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{ {} }}",
+                        "for ({listener_id}, {part_item}) in {parts} {{ {} }}",
                         call(&part_item, &listener_id, &on_abort, "break"),
                     )
                 },

@@ -2514,6 +2514,24 @@ pub(super) const BLOCK_CONTACT_HOOKS: sunrise_client::block_contact::Hooks =
                 .native_step_on(step, movement),
             }
         },
+        any_after_fall: || mod_api::__private::has_scoped_hook(mod_api::HookId::AfterFallOn),
+        after_fall_listens: |state| {
+            crate::game::api_values::block_state::block_listens(mod_api::HookId::AfterFallOn, state)
+        },
+        after_fall_on: |level, fall, movement, item, discard| {
+            use self::block_landing::AfterFallOnView;
+            use sunrise_client::block_contact::StepLevel;
+            match level {
+                StepLevel::Server(level) => AfterFallOnView(mod_api::LevelRandomSide::Server(
+                    &mut HitLevel(level.reborrow()),
+                ))
+                .native_after_fall_on(fall, movement, item, discard),
+                StepLevel::Client(level) => AfterFallOnView(mod_api::LevelRandomSide::Client(
+                    &crate::game::native_surface::FrictionView(level, None),
+                ))
+                .native_after_fall_on(fall, movement, item, discard),
+            }
+        },
         any_inside: || mod_api::__private::has_scoped_hook(mod_api::HookId::EntityInside),
         inside_listens: |state| {
             crate::game::api_values::block_state::block_listens(

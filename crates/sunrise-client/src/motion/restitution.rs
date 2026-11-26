@@ -1,7 +1,7 @@
 //! The player's read-only block contact Parts.
 use super::{FrictionLevel, MotionWorld, Result};
 use crate::block_contact;
-use sunrise_core::position::BlockPos;
+use sunrise_core::{geometry::Vec3, position::BlockPos};
 use sunrise_world::registry::BlockStateId;
 
 impl MotionWorld<'_, '_, '_> {
@@ -38,6 +38,65 @@ impl MotionWorld<'_, '_, '_> {
                 position,
             },
             own,
+        ))
+    }
+
+    /// `Block.updateEntityMovementAfterFallOn` for the block at `getOnPos`, after restitution
+    /// and `bounce_on`. The server's player takes the level's writes; a predicting client's
+    /// takes movement edits only.
+    pub(super) fn part_after_fall_on(
+        &mut self,
+        velocity_before: Vec3,
+        movement: Vec3,
+    ) -> Result<Vec3> {
+        use block_contact::{AfterFall, StepLevel};
+        if !block_contact::any_after_fall() {
+            return Ok(movement);
+        }
+        let position = self.support(sunrise_world::movement_support::MOVEMENT_SUPPORT_OFFSET)?;
+        let state = self.block(position);
+        if !block_contact::after_fall_listens(state) {
+            return Ok(movement);
+        }
+        let server =
+            self.loop_context.side() == sunrise_world::native_load_context::LoopSide::Server;
+        let fall = AfterFall {
+            contact: block_contact::Contact {
+                entity: self.player.entity_id,
+                kind: "minecraft:player",
+                state,
+                position,
+            },
+            side: if server {
+                mod_api::ContactSide::Server
+            } else {
+                mod_api::ContactSide::Predicting
+            },
+            epoch: self.side.world_epoch(),
+            velocity_before,
+        };
+        let blocks = &self.resources.blocks;
+        let mut damage;
+        let level = if server {
+            damage = crate::health::DamageLevel::of(
+                self.scene,
+                self.assets.registry,
+                self.tag_items,
+                self.block_registries,
+                self.damage_hooks,
+            );
+            StepLevel::Server(&mut damage)
+        } else {
+            StepLevel::Client(FrictionLevel {
+                world: self.scene,
+                registry: self.assets.registry,
+                context: self.loop_context,
+                side: self.side,
+                coefficient: &|id| Some(blocks.get(id).ok()?.coefficients.friction),
+            })
+        };
+        Ok(block_contact::after_fall(
+            level, fall, movement, &mut None, &mut false,
         ))
     }
 
