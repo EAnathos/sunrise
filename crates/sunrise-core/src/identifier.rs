@@ -45,6 +45,15 @@ fn validate_parts(namespace: &str, path: &str) -> Result<(), IdentifierError> {
     Ok(())
 }
 
+/// Check already split identifier parts for a pack file lookup, without normalizing them.
+/// The namespace must be one nonempty component, and the slash-separated path must contain
+/// only nonempty components other than `.` and `..`, as in `FileUtil.decomposePath`.
+pub fn valid_resource_file_path(namespace: &str, path: &str) -> bool {
+    !matches!(namespace, "" | ".")
+        && validate_parts(namespace, path).is_ok()
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 const DEFAULT_NAMESPACE: &str = "minecraft";
 
 fn split_identifier(text: &str) -> (Option<&str>, &str) {

@@ -1,6 +1,7 @@
 //! The known packs of configuration: which of the server's packs the client names, and the
 //! registry entries it then fills from its own copy of them.
 use std::path::Path;
+use sunrise_core::identifier::valid_resource_file_path;
 use sunrise_protocol::packets::configuration as cfg;
 
 /// `KnownPacksManager.trySelectingPacks`: the packs of the server's list the
@@ -15,21 +16,6 @@ pub(super) fn select_known_packs(offered: Vec<cfg::KnownPack>) -> Vec<cfg::Known
         .collect()
 }
 
-fn valid_resource_segment(s: &str, allow_slash: bool) -> bool {
-    !s.is_empty()
-        && !s.starts_with('/')
-        && !s.ends_with('/')
-        && !s.contains("//")
-        && s.split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-        && s.bytes().all(|b| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || matches!(b, b'_' | b'-' | b'.')
-                || (allow_slash && b == b'/')
-        })
-}
-
 /// `RegistryDataCollector`: an entry of a pack both sides know comes without
 /// its data, which the client reads from its own copy of the pack
 /// (`data/<namespace>/<registry path>/<path>.json`, `Registries.elementsDirPath`).
@@ -38,7 +24,7 @@ pub(super) fn fill_known_entries(r: &mut cfg::RegistryData, resources: &Path) {
         .registry
         .split_once(':')
         .unwrap_or(("minecraft", r.registry.as_str()));
-    if !valid_resource_segment(registry_ns, false) || !valid_resource_segment(registry_path, true) {
+    if !valid_resource_file_path(registry_ns, registry_path) {
         return;
     }
     let dir = if registry_ns == "minecraft" {
@@ -51,7 +37,7 @@ pub(super) fn fill_known_entries(r: &mut cfg::RegistryData, resources: &Path) {
             .id
             .split_once(':')
             .unwrap_or(("minecraft", entry.id.as_str()));
-        if !valid_resource_segment(ns, false) || !valid_resource_segment(path, true) {
+        if !valid_resource_file_path(ns, path) {
             continue;
         }
         let file = resources
