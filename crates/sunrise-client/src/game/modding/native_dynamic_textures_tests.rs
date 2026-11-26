@@ -238,8 +238,7 @@ fn read_buffer(game: &Game<'_>, buffer: &wgpu::Buffer, len: u64) -> Vec<u8> {
         .device
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
-    let bytes = staging.slice(..).get_mapped_range().unwrap().to_vec();
-    bytes
+    staging.slice(..).get_mapped_range().unwrap().to_vec()
 }
 
 /// A storage buffer and a render target a mod made before a resource reload, which remakes the
