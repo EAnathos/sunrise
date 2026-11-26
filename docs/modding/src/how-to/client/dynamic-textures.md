@@ -52,7 +52,7 @@ reach it.
 ## Limits and refusals
 
 The only limits are the device's: a side past the largest 2D texture (`max_texture_dimension_2d`) is `TooLarge`,
-and `mip_levels` of 0 or past the full chain is `BadMipLevels`. There is no count or byte cap. Every call answers `Result<_, DynamicTextureError>`, and a refused call changes nothing:
+and `mip_levels` of 0 or past the full chain is `BadMipLevels`. There is no count or byte cap. `create_dynamic_texture` makes the GPU texture within the call, so a device that refuses it answers `OutOfMemory` (or `TooLarge`) and leaves no id behind. Every call answers `Result<_, DynamicTextureError>`, and a refused call changes nothing:
 
 | Refusal | When |
 |---|---|
@@ -63,6 +63,7 @@ and `mip_levels` of 0 or past the full chain is `BadMipLevels`. There is no coun
 | `Unknown` | `update`, `update_dynamic_texture_region` or `release` of an id that names none |
 | `OutOfBounds` | a region not inside the mip level |
 | `BadMipLevels` | `mip_levels` of 0 or past the full chain, a `mip_level` the texture lacks, or a new size whose chain is shorter than the texture's levels |
+| `OutOfMemory` | `create` found the device without memory for the texture; the id is not taken |
 | `Unavailable` | nothing draws here: a server, or no window |
 
 Match `DynamicTextureError` non-exhaustively.

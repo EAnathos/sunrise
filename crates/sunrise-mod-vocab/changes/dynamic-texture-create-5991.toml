@@ -1,0 +1,6 @@
+ids = [
+    "type:DynamicTextureError",
+    "type:DynamicTextureError.OutOfMemory",
+]
+why = "create_dynamic_texture now makes the GPU texture within the call, in the device's validation and out-of-memory error scopes, as a mod buffer is made, instead of queuing the creation and returning Ok. A device with no memory for the texture is the new DynamicTextureError::OutOfMemory (added last); a description the device refuses is TooLarge. Either way no id or table entry is left behind, so the same id can be created again; before, the id stayed taken and drew the missing texture."
+migrate = "Handle DynamicTextureError::OutOfMemory from create_dynamic_texture (match the enum non-exhaustively): create a smaller texture or release one, then create the id again. An Ok from create_dynamic_texture now means the GPU texture exists."

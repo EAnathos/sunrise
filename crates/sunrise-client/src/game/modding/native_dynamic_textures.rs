@@ -1,8 +1,9 @@
 //! `ClientRenderClientHost::create_dynamic_texture`, `update_dynamic_texture`,
 //! `update_dynamic_texture_region` and `release_dynamic_texture`: a client mod's dynamic textures
 //! (vanilla's `DynamicTexture` in the `TextureManager`), made for the mod whose hook or part is
-//! running (`crash::current_native_mod`). Each call is checked here and queued as a command the
-//! render thread applies, in order, before the next frame (`hud::dynamic_textures`).
+//! running (`crash::current_native_mod`). Each call is checked here; a create also makes its GPU
+//! texture within the call, and the pixel writes are queued as commands the render thread
+//! applies, in order, before the next frame (`hud::dynamic_textures`).
 use super::Game;
 use mod_api::{DynamicTextureError, Identifier};
 use sunrise_client::hud::dynamic_textures::Command;
@@ -39,8 +40,19 @@ impl Game<'_> {
     ) -> Result<(), DynamicTextureError> {
         self.bind_dynamic_textures();
         let owner = Self::dynamic_texture_owner(id)?;
+        let renderer = self
+            .renderer
+            .as_ref()
+            .ok_or(DynamicTextureError::Unavailable)?;
         self.dynamic_textures
-            .create(owner, id, [width, height], mip_levels, rgba)
+            .create(owner, id, [width, height], mip_levels, rgba, |handle| {
+                renderer.hud.dynamic().allocate(
+                    &renderer.device,
+                    handle,
+                    [width, height],
+                    mip_levels,
+                )
+            })
     }
     /// The calling mod's texture `id` given new pixels.
     pub(in crate::game) fn update_dynamic_texture(

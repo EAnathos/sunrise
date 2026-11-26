@@ -7,7 +7,9 @@
 //!
 //! Two halves meet through [`Command`]s. [`DynamicTextures`] is the client thread's: which ids
 //! exist, who owns them and how large they are, with every refusal decided there, and no pixels
-//! kept. Each accepted call queues a command; a frame takes the queue
+//! kept. A create allocates the GPU texture within the call ([`Store::allocate`], in the
+//! device's error scopes), so a refusal by the device is the call's `Err` and leaves no id. Each
+//! other accepted call queues a command; a frame takes the queue
 //! ([`DynamicTextures::take_commands`]) in the batch, and the render thread applies the commands
 //! in order before the frame ([`Store::apply`]), with no merging. [`Store`] holds the GPU
 //! textures. It is shared by the renderers that follow one another on the same device, so a
@@ -27,8 +29,9 @@ use sunrise_core::identifier::Identifier;
 /// `handle` names a texture for as long as its id lives, whatever size it is re-created at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// A new texture of `mip_levels` levels, or one replacing the handle's (a different size),
-    /// with `rgba` in level 0 and the other levels empty.
+    /// A texture of `mip_levels` levels replacing the handle's (a different size), with `rgba`
+    /// in level 0 and the other levels empty. A first texture is made by [`Store::allocate`]
+    /// in the create call, and its pixels queued as a [`Command::Write`].
     Create {
         handle: u64,
         size: [u32; 2],
@@ -122,7 +125,9 @@ impl DynamicTextures {
     }
 
     /// Mod `owner` creates texture `id` of `size` and `mip_levels` levels, level 0 from `rgba`.
-    /// Every refusal comes before the pixels are copied, and changes nothing.
+    /// `allocate` makes the GPU texture for the new handle ([`Store::allocate`]); its refusal is
+    /// the call's, and the table is then as it was. Every refusal comes before the pixels are
+    /// copied, and changes nothing.
     pub fn create(
         &mut self,
         owner: &str,
@@ -130,6 +135,7 @@ impl DynamicTextures {
         size: [u32; 2],
         mip_levels: u32,
         rgba: &[u8],
+        allocate: impl FnOnce(u64) -> Result<(), DynamicTextureError>,
     ) -> Result<(), DynamicTextureError> {
         let (_, max) = self.bound.ok_or(DynamicTextureError::Unavailable)?;
         checked(size, rgba.len(), max)?;
@@ -140,10 +146,12 @@ impl DynamicTextures {
             return Err(DynamicTextureError::NameTaken);
         }
         let handle = next_id();
-        self.queue.push(Command::Create {
+        allocate(handle)?;
+        self.queue.push(Command::Write {
             handle,
+            mip_level: 0,
+            origin: [0, 0],
             size,
-            mip_levels,
             rgba: rgba.to_vec(),
         });
         self.images.insert(
@@ -347,6 +355,50 @@ pub(super) struct Gpu {
     pub(super) revision: u64,
 }
 
+/// A GPU texture of `size` and `mip_levels` levels, made inside error scopes: the device's
+/// refusal is returned, `OutOfMemory` from the memory scope and `TooLarge` from the validation
+/// scope (a size or level count its limits do not allow).
+fn make(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    mip_levels: u32,
+) -> Result<Gpu, DynamicTextureError> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Dynamic texture"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let out_of_memory = pollster::block_on(out_of_memory.pop());
+    let validation = pollster::block_on(validation.pop());
+    if let Some(error) = out_of_memory {
+        log::warn!("the device has no memory for a dynamic texture: {error}");
+        return Err(DynamicTextureError::OutOfMemory);
+    }
+    if let Some(error) = validation {
+        log::warn!("a dynamic texture was refused by the device: {error}");
+        return Err(DynamicTextureError::TooLarge);
+    }
+    let view = texture.create_view(&Default::default());
+    Ok(Gpu {
+        texture,
+        view,
+        revision: next_id(),
+    })
+}
+
 impl Default for Store {
     fn default() -> Self {
         Self(Arc::new(StoreInner {
@@ -362,6 +414,20 @@ impl Store {
         self.0.id
     }
 
+    /// Make the GPU texture of `handle` on `device`, empty until a command writes it, or the
+    /// device's refusal with nothing stored.
+    pub fn allocate(
+        &self,
+        device: &wgpu::Device,
+        handle: u64,
+        size: [u32; 2],
+        mip_levels: u32,
+    ) -> Result<(), DynamicTextureError> {
+        let gpu = make(device, size, mip_levels)?;
+        self.lock().insert(handle, gpu);
+        Ok(())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Gpu>> {
         self.0
             .textures
@@ -371,7 +437,7 @@ impl Store {
 
     /// The live view of texture `handle`, cloned, and its revision (unique per GPU texture made,
     /// so a bind group built for a texture made again is stale), under one lock; `None` when it
-    /// has no GPU texture: its creation failed, or the device was lost.
+    /// has no GPU texture: its re-creation at a new size failed, or the device was lost.
     pub fn view(&self, handle: u64) -> Option<(wgpu::TextureView, u64)> {
         self.lock()
             .get(&handle)
@@ -399,8 +465,8 @@ impl Store {
 
     /// `DynamicTexture.dumpContents` of each texture in `textures` (`F3 + S`): read back from the
     /// GPU and written to `dir` as a PNG named after its id with `/` and `:` as `_`
-    /// (`Identifier.toDebugFileName`). A texture with no GPU texture (its creation failed, or its
-    /// commands have not reached the render thread yet) is skipped. Returns the files written.
+    /// (`Identifier.toDebugFileName`). A texture with no GPU texture (its re-creation at a new size
+    /// failed, or the device was lost) is skipped. Returns the files written.
     pub fn dump_contents<'a>(
         &self,
         device: &wgpu::Device,
@@ -492,46 +558,17 @@ impl Store {
                     rgba,
                 } => {
                     // The sides were checked against the device's limit when the call was made. A
-                    // failure the device still reports is logged and leaves no GPU texture, while the
-                    // client table keeps the id: it draws vanilla's missing texture
+                    // failure the device still reports is logged by `make` and leaves no GPU texture,
+                    // while the client table keeps the id: it draws vanilla's missing texture
                     // (`prepare_dynamic` draws it for a handle with no view), as an id released after
                     // its draw was submitted does (`TextureManager.release`). A later
                     // `update_dynamic_texture` of a different size creates it again.
-                    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                    let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-                    let texture = device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Dynamic texture"),
-                        size: wgpu::Extent3d {
-                            width: size[0],
-                            height: size[1],
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: *mip_levels,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING
-                            | wgpu::TextureUsages::COPY_DST
-                            | wgpu::TextureUsages::COPY_SRC,
-                        view_formats: &[],
-                    });
-                    let failed = pollster::block_on(out_of_memory.pop())
-                        .or(pollster::block_on(validation.pop()));
-                    if let Some(error) = failed {
-                        log::warn!("dynamic texture {handle} was not created: {error}");
+                    let Ok(gpu) = make(device, *size, *mip_levels) else {
                         textures.remove(handle);
                         continue;
-                    }
-                    uploads.texture(encoder, texture.as_image_copy(), size[0], size[1], rgba);
-                    let view = texture.create_view(&Default::default());
-                    textures.insert(
-                        *handle,
-                        Gpu {
-                            texture,
-                            view,
-                            revision: next_id(),
-                        },
-                    );
+                    };
+                    uploads.texture(encoder, gpu.texture.as_image_copy(), size[0], size[1], rgba);
+                    textures.insert(*handle, gpu);
                 }
                 Command::Write {
                     handle,
@@ -632,8 +669,7 @@ mod tests {
     }
 
     /// `F3 + S` reads each live texture back from its own GPU texture and writes it under its
-    /// id's debug file name (`DynamicTexture.dumpContents`); one the render thread has not made
-    /// yet is skipped.
+    /// id's debug file name (`DynamicTexture.dumpContents`); one with no GPU texture is skipped.
     #[test]
     #[ignore = "daily"]
     fn a_dump_writes_each_live_texture_from_the_gpu() {
@@ -648,7 +684,9 @@ mod tests {
         // Three pixels wide: each row is padded to 256 bytes on the GPU.
         let rgba: Vec<u8> = (0..3 * 2 * 4).map(|i| (i * 9) as u8).collect();
         textures
-            .create("mod", &id("mod:dyn/icon"), [3, 2], 1, &rgba)
+            .create("mod", &id("mod:dyn/icon"), [3, 2], 1, &rgba, |handle| {
+                store.allocate(&device, handle, [3, 2], 1)
+            })
             .unwrap();
         let mut uploads = crate::gfx::upload::Uploads::new(&device);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -661,8 +699,9 @@ mod tests {
         );
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
+        // An id whose GPU texture is gone (the device was lost) is skipped.
         textures
-            .create("mod", &id("mod:pending"), [1, 1], 1, &[0; 4])
+            .create("mod", &id("mod:pending"), [1, 1], 1, &[0; 4], |_| Ok(()))
             .unwrap();
 
         let dir = tempfile::tempdir().unwrap();
@@ -680,12 +719,88 @@ mod tests {
         assert_eq!(&pixels[..frame.buffer_size()], &rgba[..]);
     }
 
+    /// A create whose allocation the device refuses returns that `Err`, queues nothing and
+    /// keeps no id: an update reads `Unknown`, and the same id can be created again.
+    #[test]
+    fn a_refused_allocation_leaves_no_id_and_no_command() {
+        let mut textures = textures();
+        let a = id("mod:a");
+        assert_eq!(
+            textures.create("mod", &a, [1, 1], 1, &[0; 4], |_| Err(OutOfMemory)),
+            Err(OutOfMemory)
+        );
+        assert_eq!(textures.get(&a), None);
+        assert!(commands(&mut textures).is_empty());
+        assert_eq!(textures.update("mod", &a, [1, 1], &[0; 4]), Err(Unknown));
+        assert_eq!(
+            textures.create("mod", &a, [1, 1], 1, &[0; 4], |_| Ok(())),
+            Ok(())
+        );
+        assert_eq!(textures.size(&a), Some([1, 1]));
+    }
+
+    /// The device's own refusal in the create call: a side one texel past its limit, which a
+    /// table bound to a larger `max_side` lets through, is `TooLarge` from the validation scope,
+    /// with no GPU texture, id or command left, and a valid create of the same id then works.
+    #[test]
+    #[ignore = "daily"]
+    fn a_create_the_device_refuses_returns_its_error_and_leaves_no_id() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let store = Store::default();
+        let wide = device.limits().max_texture_dimension_2d + 1;
+        let mut textures = DynamicTextures::default();
+        textures.bind(store.id(), wide);
+        let a = id("mod:a");
+        let mut handles = Vec::new();
+        assert_eq!(
+            textures.create(
+                "mod",
+                &a,
+                [wide, 1],
+                1,
+                &vec![0; wide as usize * 4],
+                |handle| {
+                    handles.push(handle);
+                    store.allocate(&device, handle, [wide, 1], 1)
+                }
+            ),
+            Err(TooLarge)
+        );
+        assert_eq!(textures.get(&a), None);
+        assert!(commands(&mut textures).is_empty());
+        assert!(store.view(handles[0]).is_none());
+        assert_eq!(textures.update("mod", &a, [1, 1], &[0; 4]), Err(Unknown));
+
+        textures
+            .create("mod", &a, [1, 1], 1, &[0; 4], |handle| {
+                store.allocate(&device, handle, [1, 1], 1)
+            })
+            .unwrap();
+        let (handle, _) = textures.get(&a).unwrap();
+        assert!(store.view(handle).is_some());
+        let mut uploads = crate::gfx::upload::Uploads::new(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        store.apply(
+            &device,
+            &mut uploads,
+            &mut encoder,
+            None,
+            &commands(&mut textures),
+        );
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+    }
+
     #[test]
     fn nothing_is_made_before_a_renderer_is_bound() {
         let mut textures = DynamicTextures::default();
         let a = id("mod:a");
         assert_eq!(
-            textures.create("mod", &a, [1, 1], 1, &[0; 4]),
+            textures.create("mod", &a, [1, 1], 1, &[0; 4], |_| Ok(())),
             Err(Unavailable)
         );
         assert_eq!(textures.release("mod", &a), Err(Unavailable));
@@ -696,15 +811,21 @@ mod tests {
         let mut textures = textures();
         let a = id("mod:a");
         assert_eq!(
-            textures.create("mod", &a, [2, 2], 1, &[0; 15]),
+            textures.create("mod", &a, [2, 2], 1, &[0; 15], |_| Ok(())),
             Err(BadSize)
         );
         assert_eq!(
-            textures.create("mod", &a, [2, 2], 1, &[0; 17]),
+            textures.create("mod", &a, [2, 2], 1, &[0; 17], |_| Ok(())),
             Err(BadSize)
         );
-        assert_eq!(textures.create("mod", &a, [0, 4], 1, &[]), Err(BadSize));
-        assert_eq!(textures.create("mod", &a, [4, 0], 1, &[]), Err(BadSize));
+        assert_eq!(
+            textures.create("mod", &a, [0, 4], 1, &[], |_| Ok(())),
+            Err(BadSize)
+        );
+        assert_eq!(
+            textures.create("mod", &a, [4, 0], 1, &[], |_| Ok(())),
+            Err(BadSize)
+        );
         assert!(commands(&mut textures).is_empty());
         assert_eq!(textures.get(&a), None);
     }
@@ -714,28 +835,36 @@ mod tests {
         let mut textures = textures();
         let a = id("mod:a");
         assert_eq!(
-            textures.create("mod", &a, [129, 1], 1, &[0; 516]),
+            textures.create("mod", &a, [129, 1], 1, &[0; 516], |_| Ok(())),
             Err(TooLarge)
         );
-        assert_eq!(textures.create("mod", &a, [1, 129], 1, &[]), Err(TooLarge));
         assert_eq!(
-            textures.create("mod", &a, [u32::MAX, u32::MAX], 1, &[]),
+            textures.create("mod", &a, [1, 129], 1, &[], |_| Ok(())),
             Err(TooLarge)
         );
-        assert_eq!(textures.create("mod", &a, [128, 1], 1, &[0; 512]), Ok(()));
+        assert_eq!(
+            textures.create("mod", &a, [u32::MAX, u32::MAX], 1, &[], |_| Ok(())),
+            Err(TooLarge)
+        );
+        assert_eq!(
+            textures.create("mod", &a, [128, 1], 1, &[0; 512], |_| Ok(())),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_name_is_taken_unknown_or_another_mods() {
         let mut textures = textures();
         let a = id("mod:a");
-        textures.create("mod", &a, [1, 1], 1, &[0; 4]).unwrap();
+        textures
+            .create("mod", &a, [1, 1], 1, &[0; 4], |_| Ok(()))
+            .unwrap();
         assert_eq!(
-            textures.create("mod", &a, [1, 1], 1, &[0; 4]),
+            textures.create("mod", &a, [1, 1], 1, &[0; 4], |_| Ok(())),
             Err(NameTaken)
         );
         assert_eq!(
-            textures.create("other", &a, [1, 1], 1, &[0; 4]),
+            textures.create("other", &a, [1, 1], 1, &[0; 4], |_| Ok(())),
             Err(NameTaken)
         );
         let missing = id("mod:missing");
@@ -757,7 +886,9 @@ mod tests {
     fn a_region_outside_the_texture_is_refused_by_name() {
         let mut textures = textures();
         let a = id("mod:a");
-        textures.create("mod", &a, [4, 4], 1, &[0; 64]).unwrap();
+        textures
+            .create("mod", &a, [4, 4], 1, &[0; 64], |_| Ok(()))
+            .unwrap();
         commands(&mut textures);
         let region = |textures: &mut DynamicTextures, origin, size: [u32; 2]| {
             let rgba = vec![0; (size[0] * size[1] * 4) as usize];
@@ -786,12 +917,15 @@ mod tests {
         let base = vec![0; 8 * 4 * 4];
         for bad in [0, 5, u32::MAX] {
             assert_eq!(
-                textures.create("mod", &a, [8, 4], bad, &base),
+                textures.create("mod", &a, [8, 4], bad, &base, |_| Ok(())),
                 Err(BadMipLevels)
             );
         }
         assert_eq!(textures.get(&a), None);
-        assert_eq!(textures.create("mod", &a, [8, 4], 4, &base), Ok(()));
+        assert_eq!(
+            textures.create("mod", &a, [8, 4], 4, &base, |_| Ok(())),
+            Ok(())
+        );
         commands(&mut textures);
         let write = |textures: &mut DynamicTextures, level, origin, size: [u32; 2]| {
             let rgba = vec![0; (size[0] * size[1] * 4) as usize];
@@ -828,7 +962,9 @@ mod tests {
     fn a_new_size_keeps_the_mip_levels_when_its_chain_holds_them() {
         let mut textures = textures();
         let a = id("mod:a");
-        textures.create("mod", &a, [8, 8], 3, &[0; 256]).unwrap();
+        textures
+            .create("mod", &a, [8, 8], 3, &[0; 256], |_| Ok(()))
+            .unwrap();
         commands(&mut textures);
         assert_eq!(
             textures.update("mod", &a, [2, 2], &[0; 16]),
@@ -853,7 +989,9 @@ mod tests {
     fn calls_queue_in_order_and_a_new_size_recreates_the_same_handle() {
         let mut textures = textures();
         let a = id("mod:a");
-        textures.create("mod", &a, [2, 2], 1, &[1; 16]).unwrap();
+        textures
+            .create("mod", &a, [2, 2], 1, &[1; 16], |_| Ok(()))
+            .unwrap();
         let (handle, _) = textures.get(&a).unwrap();
         textures
             .update_region("mod", &a, 0, [1, 1], [1, 1], &[2; 4])
@@ -864,10 +1002,11 @@ mod tests {
         assert_eq!(
             commands(&mut textures),
             [
-                Command::Create {
+                Command::Write {
                     handle,
+                    mip_level: 0,
+                    origin: [0, 0],
                     size: [2, 2],
-                    mip_levels: 1,
                     rgba: vec![1; 16]
                 },
                 Command::Write {
@@ -901,8 +1040,12 @@ mod tests {
     fn unloading_a_mod_releases_only_its_textures() {
         let mut textures = textures();
         let (a, b) = (id("one:a"), id("two:b"));
-        textures.create("one", &a, [1, 1], 1, &[0; 4]).unwrap();
-        textures.create("two", &b, [1, 1], 1, &[0; 4]).unwrap();
+        textures
+            .create("one", &a, [1, 1], 1, &[0; 4], |_| Ok(()))
+            .unwrap();
+        textures
+            .create("two", &b, [1, 1], 1, &[0; 4], |_| Ok(()))
+            .unwrap();
         let (handle, _) = textures.get(&a).unwrap();
         commands(&mut textures);
         textures.release_owned_by("one");
@@ -915,7 +1058,9 @@ mod tests {
     fn a_new_device_forgets_every_texture() {
         let mut textures = textures();
         let a = id("mod:a");
-        textures.create("mod", &a, [1, 1], 1, &[0; 4]).unwrap();
+        textures
+            .create("mod", &a, [1, 1], 1, &[0; 4], |_| Ok(()))
+            .unwrap();
         textures.bind(1, 128);
         assert!(textures.get(&a).is_some());
         textures.bind(2, 64);
@@ -929,10 +1074,10 @@ mod tests {
         let mut textures = textures();
         let (skin, small) = (id("mod:skin"), id("mod:small"));
         textures
-            .create("mod", &skin, [64, 64], 1, &[0; 64 * 64 * 4])
+            .create("mod", &skin, [64, 64], 1, &[0; 64 * 64 * 4], |_| Ok(()))
             .unwrap();
         textures
-            .create("mod", &small, [32, 64], 1, &[0; 32 * 64 * 4])
+            .create("mod", &small, [32, 64], 1, &[0; 32 * 64 * 4], |_| Ok(()))
             .unwrap();
         commands(&mut textures);
         assert!(!textures.copy_to_atlas(&small, [0, 0]));

@@ -10,7 +10,7 @@
 /// GPU's are as they were before the call.
 ///
 /// A surviving variant's wire index moved down when `NoSlot`, `OverBudget` and `ClassChange`
-/// were removed; `OutOfBounds` and then `BadMipLevels` were added last.
+/// were removed; `OutOfBounds`, then `BadMipLevels`, then `OutOfMemory` were added last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
@@ -22,8 +22,9 @@ pub enum DynamicTextureError {
     /// A side is 0, or the pixel buffer's length is not `width * height * 4` bytes. Never a
     /// panic: the buffer is checked before anything is made.
     BadSize,
-    /// A side is longer than the device's largest 2D texture (`max_texture_dimension_2d`). With
-    /// `BadMipLevels`, the only limits a dynamic texture has.
+    /// A side is longer than the device's largest 2D texture (`max_texture_dimension_2d`), or
+    /// the device refuses the texture's description when `create_dynamic_texture` makes it.
+    /// With `BadMipLevels`, the only limits a dynamic texture has.
     TooLarge,
     /// `create_dynamic_texture` of an id that already names a dynamic texture: update it, or
     /// release it first.
@@ -42,6 +43,9 @@ pub enum DynamicTextureError {
     /// `mip_level` the texture does not have, or `update_dynamic_texture` of a size whose full
     /// chain is shorter than the texture's `mip_levels`.
     BadMipLevels,
+    /// `create_dynamic_texture` found the device without memory for the texture. The id is not
+    /// taken and nothing was made: create it smaller, or release a texture, and try again.
+    OutOfMemory,
 }
 
 impl std::fmt::Display for DynamicTextureError {
@@ -55,6 +59,7 @@ impl std::fmt::Display for DynamicTextureError {
             Self::Unavailable => "no graphics device holds dynamic textures here",
             Self::OutOfBounds => "the region is not inside the texture",
             Self::BadMipLevels => "the mip level count or mip level is not one the texture has",
+            Self::OutOfMemory => "the device has no memory for the texture",
         })
     }
 }

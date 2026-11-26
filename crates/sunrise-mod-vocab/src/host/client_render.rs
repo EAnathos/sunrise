@@ -102,9 +102,10 @@ pub trait ClientRenderClientHost {
     /// manifest namespaces or a content package it serves via `served_by`), `BadSize` for a side
     /// of 0 or pixels that are not `width * height * 4` bytes, `TooLarge` for a side past the
     /// device's largest 2D texture, `BadMipLevels` for `mip_levels` of 0 or past the full
-    /// chain, and `NameTaken` for an id that already names a dynamic texture. Running out of
-    /// GPU memory is not seen here: the frame that makes the texture logs it, and the id draws
-    /// vanilla's missing texture.
+    /// chain, and `NameTaken` for an id that already names a dynamic texture. The GPU texture is
+    /// made within the call, in the device's error scopes, as a mod buffer is: a device with no
+    /// memory for it is `OutOfMemory`, and a description the device refuses is `TooLarge`; either
+    /// way the id is not taken and the same id can be created again.
     fn create_dynamic_texture(
         &mut self,
         id: &Identifier,
