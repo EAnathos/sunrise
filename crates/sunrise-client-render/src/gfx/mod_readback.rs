@@ -226,17 +226,27 @@ impl ModReadbacks {
         }))
     }
 
+    /// The id and entry of `ticket`, if it is live and `owner` holds it.
+    fn owned(
+        &self,
+        owner: Option<&'static str>,
+        ticket: ReadbackTicket,
+    ) -> Result<(u64, &Ticket), BufferError> {
+        let id = ticket.fields().generation;
+        let entry = self.tickets.get(&id).ok_or(BufferError::Unavailable)?;
+        if entry.owner != owner {
+            return Err(BufferError::NotOwned);
+        }
+        Ok((id, entry))
+    }
+
     /// The bytes of `ticket` if its copy has landed, `None` while it is in flight. Never waits.
     pub fn poll(
         &mut self,
         owner: Option<&'static str>,
         ticket: ReadbackTicket,
     ) -> Result<Option<Vec<u8>>, BufferError> {
-        let id = ticket.fields().generation;
-        let entry = self.tickets.get(&id).ok_or(BufferError::Unavailable)?;
-        if entry.owner != owner {
-            return Err(BufferError::NotOwned);
-        }
+        let (id, entry) = self.owned(owner, ticket)?;
         let bytes = match entry.phase {
             Phase::Requested => return Ok(None),
             Phase::Lost => None,
@@ -264,11 +274,7 @@ impl ModReadbacks {
         owner: Option<&'static str>,
         ticket: ReadbackTicket,
     ) -> Result<(), BufferError> {
-        let id = ticket.fields().generation;
-        let entry = self.tickets.get(&id).ok_or(BufferError::Unavailable)?;
-        if entry.owner != owner {
-            return Err(BufferError::NotOwned);
-        }
+        let (id, _) = self.owned(owner, ticket)?;
         self.tickets.remove(&id);
         Ok(())
     }
