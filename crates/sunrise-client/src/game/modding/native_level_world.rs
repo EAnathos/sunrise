@@ -664,10 +664,16 @@ mod tests {
             assert!(game.world.is_loaded_at(x, y, z));
             let before = (game.world.chunks.len(), game.streaming.pending());
             assert_eq!(level.is_raining_at(&*game, border), Some(false), "clear");
-            game.world.weather.rain_level = (1.0, 1.0);
+            // `Level.isRaining` widens the float before comparing it to the double 0.2.
+            let rain = (0.2_f32, 0.2_f32);
+            game.world.weather.rain_level = rain;
             assert_eq!(level.is_raining_at(&*game, border), None);
             assert!(!ReadLevel::new(game, level, &game.world).is_raining_at(border));
             assert!(!game_side!(game).is_raining_at(&game.world, at));
+            game.with_level(|_, host, _| {
+                assert_eq!(mod_api::LevelHost::is_raining(&*host), Some(true));
+                assert!(!host.is_raining_at(border));
+            });
             assert_eq!(before, (game.world.chunks.len(), game.streaming.pending()));
             game.world.set(x, 100, z, stone).unwrap();
             assert_eq!(level.is_raining_at(&*game, border), Some(false), "roofed");
@@ -690,10 +696,15 @@ mod tests {
             let desert_column = chunk_in(game, 1, "minecraft:desert");
             game.world.chunks.insert((1, 0), desert_column);
             game.streaming.biome_zoom = zoom;
+            game.world.weather.rain_level = rain;
             assert!(!game.world.chunks.contains_key(&(0, 0)));
             let before = (game.world.chunks.len(), game.streaming.pending());
             assert!(ReadLevel::new(game, client, &game.world).is_raining_at(border));
             assert!(game_side!(game).is_raining_at(&game.world, at));
+            game.with_level(|_, host, _| {
+                assert_eq!(mod_api::LevelHost::is_raining(&*host), Some(true));
+                assert!(host.is_raining_at(border));
+            });
             assert_eq!(
                 super::super::weather::precipitation_at(
                     &game.world,

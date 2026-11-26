@@ -1000,11 +1000,12 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         self.world.is_loaded_at(pos[0], pos[1], pos[2])
     }
     #[inline]
-    fn is_raining_at(&self, pos: [i32; 3]) -> bool {
-        self.world.is_loaded_at(pos[0], pos[1], pos[2])
-            && self
-                .behaviours
-                .is_raining_at(self, BlockPos::new(pos[0], pos[1], pos[2]))
+    fn is_raining_at(&self, [x, y, z]: [i32; 3]) -> bool {
+        sunrise_client::motion::SideLevel::is_raining_at(
+            &self.side,
+            self.world,
+            BlockPos::new(x, y, z),
+        )
     }
     #[inline]
     fn is_raining(&self) -> Option<bool> {

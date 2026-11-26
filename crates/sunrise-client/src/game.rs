@@ -5733,7 +5733,7 @@ impl Game<'_> {
         f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
     ) -> R {
         let darken = self.sky_darken();
-        let (rain, thunder) = self.weather_levels(1.0);
+        let (raining, thundering) = sunrise_client::world::weather_flags(self.weather_levels(1.0));
         let (
             player_box,
             player_collision,
@@ -5923,8 +5923,8 @@ impl Game<'_> {
             dimension,
             darken,
             environment,
-            raining: rain > 0.2,
-            thundering: thunder > 0.9,
+            raining,
+            thundering,
             enabled_features: self
                 .remote
                 .as_ref()
