@@ -832,6 +832,19 @@ impl FrameGraphRunner {
             .is_some_and(|v| !v.is_empty())
     }
 
+    /// Whether a kept pass reads main depth after the world can have drawn into it.
+    pub(super) fn reads_world_depth(&self) -> bool {
+        self.compiled.by_slot.iter().any(|(slot, positions)| {
+            // The engine's sky boundary precedes world depth. Pack-owned sky already keeps it.
+            matches!(slot, FrameGraphSlot::AfterStage(stage) if *stage != RenderLevelStage::AfterSky)
+                && positions.iter().any(|&pos| {
+                    self.recorded.passes[self.compiled.order[pos]]
+                        .reads
+                        .contains(&FrameTarget::MainDepth)
+                })
+        })
+    }
+
     /// Execute all kept passes scheduled for `slot` in topological order.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_slot(
@@ -1182,6 +1195,46 @@ mod tests {
             compiled.transient_lifetimes[kept_tmp.raw() as usize],
             Some((0, 0))
         );
+    }
+
+    #[test]
+    fn only_kept_readers_after_world_drawing_keep_depth() {
+        let mut graph = RecordedFrameGraph::default();
+        let dead = graph.add_transient(rgba8_desc([32, 32]));
+        push(
+            &mut graph,
+            FramePassDescriptor::new("culled depth reader", FrameTarget::Transient(dead))
+                .after_stage(RenderLevelStage::AfterOpaqueBlocks)
+                .reads(FrameTarget::MainDepth),
+        );
+        push(
+            &mut graph,
+            FramePassDescriptor::new("before world", FrameTarget::Mod(rt(1, 0)))
+                .reads(FrameTarget::MainDepth),
+        );
+        push(
+            &mut graph,
+            FramePassDescriptor::new("after sky", FrameTarget::Mod(rt(1, 1)))
+                .after_stage(RenderLevelStage::AfterSky)
+                .reads(FrameTarget::MainDepth),
+        );
+        let late = push(
+            &mut graph,
+            FramePassDescriptor::new("late color reader", FrameTarget::Mod(rt(1, 2)))
+                .after_stage(RenderLevelStage::AfterOpaqueBlocks)
+                .reads(FrameTarget::MainColor),
+        );
+        let prepare =
+            |graph| FrameGraphRunner::prepare(graph, false, &mut Default::default()).unwrap();
+        assert!(!prepare(graph.clone()).reads_world_depth());
+
+        push(
+            &mut graph,
+            FramePassDescriptor::new("late depth reader", FrameTarget::Mod(rt(1, 3)))
+                .after_pass(late)
+                .reads(FrameTarget::MainDepth),
+        );
+        assert!(prepare(graph).reads_world_depth());
     }
 
     #[test]

@@ -2389,13 +2389,17 @@ impl Renderer {
         // Phase 2 of occlusion culling draws over the depth, and a shader pack or TAA reads it.
         // Post effects (a resource pack's chains, `use_depth_buffer`) read the world's depth
         // after the world pass, as `GameRenderer.render` hands them the main target's.
+        // A kept frame-graph reader also needs the depth when its slot ends the world pass.
         let post_reads_depth = !frame.title && !frame.post_effects.effects.is_empty();
         let keep_depth = pack_post
             || post_reads_depth
             || (taa && self.world_post.taa)
             || oit_on
             || native_render::needs().world_depth
-            || fg;
+            || fg
+            || frame_graph
+                .as_ref()
+                .is_some_and(mod_frame_graph::FrameGraphRunner::reads_world_depth);
         // The pack's program reads the vertices this frame's draws bind.
         let pack_draws_terrain = pack_terrain && flat_frame == self.pack_terrain_flat;
         // The shadow camera's lists, drawn by the pack's shadow programs.
