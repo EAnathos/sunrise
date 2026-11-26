@@ -395,7 +395,6 @@ impl Game<'_> {
                 // AbstractBoat keeps a LinearInterpolationHandler: the new yaw is
                 // the target of the three-tick lerp (`tick_remote_objects`), not
                 // the boat's yaw at once.
-                let _ = yaw;
                 b.ground.on_ground = on_ground;
             });
         } else if let Some(i) = self.carts.iter().position(|c| c.id == id)
@@ -438,7 +437,7 @@ impl Game<'_> {
                     c.position = step(c.id, c.position);
                 }
                 c.accumulate_rotation();
-                // MinecartTNT.tick on the client: the fuse counts down in smoke.
+                // MinecartTNT.tick on the client: the fuse counts down, one smoke a tick.
                 let fuse = c.kind == super::minecarts::CartKind::Tnt && c.fuse > 0;
                 if fuse {
                     c.fuse -= 1;
@@ -468,14 +467,6 @@ impl Game<'_> {
                 self.particles.add(
                     &ParticleOptions::simple(ParticleType::LargeSmoke),
                     [to.x, to.y + 0.8, to.z],
-                    [0.0; 3],
-                );
-            }
-            // MinecartTNT.tick: a primed cart counts its fuse down and sheds smoke.
-            if kind == super::minecarts::CartKind::Tnt && fuse {
-                self.particles.add(
-                    &ParticleOptions::simple(ParticleType::Smoke),
-                    [to.x, to.y + 0.5, to.z],
                     [0.0; 3],
                 );
             }
@@ -670,5 +661,24 @@ mod tests {
         assert!((yaw - 370.0).abs() < 1e-3, "{yaw}");
         // No steps left: the yaw is left alone.
         assert_eq!(lerp_yaw_step(5.0, 90.0, 0), 5.0);
+    }
+
+    /// `MinecartTNT.tick`: while the fuse burns, one smoke particle a tick.
+    #[test]
+    #[ignore = "daily"]
+    fn a_primed_tnt_minecart_adds_one_smoke_particle_per_tick() {
+        use crate::game::minecarts::{CartKind, Minecart};
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.carts
+                .push(Minecart::new(5, CartKind::Tnt, Vec3::new(0.5, 64.0, 0.5)));
+            game.remote_cart_primed(5);
+            for tick in 1..=3 {
+                let before = game.particles.len() + game.particles.pending_len();
+                game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
+                let after = game.particles.len() + game.particles.pending_len();
+                assert_eq!(after - before, 1, "tick {tick}");
+                assert_eq!(game.carts[0].fuse, 80 - tick);
+            }
+        });
     }
 }
