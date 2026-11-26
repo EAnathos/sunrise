@@ -64,22 +64,18 @@ impl DynamicEntity {
         }
     }
 
-    /// The entity bind group (`renderer_construction`'s `entity_group_for`) sampling `view`.
+    /// The entity bind group sampling `view` with the dynamic texture sampler.
     fn group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Dynamic texture quads"),
             layout: &self.layout,
-            entries: &[
-                entry(0, self.globals.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(view)),
-                entry(2, wgpu::BindingResource::Sampler(&self.sampler)),
-                entry(3, wgpu::BindingResource::TextureView(&self.lightmap.0)),
-                entry(4, wgpu::BindingResource::Sampler(&self.lightmap.1)),
-                entry(5, wgpu::BindingResource::TextureView(&self.glint.0)),
-                entry(6, wgpu::BindingResource::Sampler(&self.glint.1)),
-                entry(7, wgpu::BindingResource::TextureView(&self.glint_armor)),
-            ],
+            entries: &entity_group_entries(
+                &self.globals,
+                (view, &self.sampler),
+                (&self.lightmap.0, &self.lightmap.1),
+                (&self.glint.0, &self.glint.1),
+                &self.glint_armor,
+            ),
         })
     }
 
@@ -192,4 +188,26 @@ impl DynamicEntity {
             pass.draw_indexed(0..run.quads * 6, (run.first * 4) as i32, 0..1);
         }
     }
+}
+
+/// Group-zero resources for atlas-backed and dynamic entity draws.
+pub(super) fn entity_group_entries<'a>(
+    globals: &'a wgpu::Buffer,
+    (view, sampler): (&'a wgpu::TextureView, &'a wgpu::Sampler),
+    (lightmap, lightmap_sampler): (&'a wgpu::TextureView, &'a wgpu::Sampler),
+    (glint, glint_sampler): (&'a wgpu::TextureView, &'a wgpu::Sampler),
+    glint_armor: &'a wgpu::TextureView,
+) -> [wgpu::BindGroupEntry<'a>; 8] {
+    use wgpu::BindingResource::{Sampler, TextureView};
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    [
+        entry(0, globals.as_entire_binding()),
+        entry(1, TextureView(view)),
+        entry(2, Sampler(sampler)),
+        entry(3, TextureView(lightmap)),
+        entry(4, Sampler(lightmap_sampler)),
+        entry(5, TextureView(glint)),
+        entry(6, Sampler(glint_sampler)),
+        entry(7, TextureView(glint_armor)),
+    ]
 }
