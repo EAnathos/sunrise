@@ -48,6 +48,11 @@ including damage-resistant component overrides, removals and damage type tags. I
 calculate the wearer's protection.
 `attack_damage_bonus(host, attacker, target, base_damage)` previews enchantment and item bonuses
 with a cloned RNG snapshot. A read never consumes world RNG; a later attack may roll differently.
+`modify_knockback(host, victim, damage_type, direct, causing, base)` is
+`EnchantmentHelper.modifyKnockback`: `base` after the stack's `minecraft:knockback` effects, with
+the damage source built as `EntityRef::hurt` builds it from a type id and its two entities. It
+uses a cloned RNG snapshot and never equips the stack; a stale victim, an other-level victim or
+an unregistered damage type returns `None`.
 `hurt_and_break` remains the durability write."#]
     fn item_components_note4();
 }

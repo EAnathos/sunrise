@@ -348,6 +348,32 @@ impl ItemResource {
     ) -> Option<f32> {
         backend_of(host)?.item_resource_attack_damage_bonus(&self.0, attacker, target, base_damage)
     }
+    /// `EnchantmentHelper.modifyKnockback(level, stack, victim, source, base)`: the knockback
+    /// `base` after this stack's `minecraft:knockback` enchantment effects, as the stack's
+    /// Knockback enchantment adds to an attack on `victim`. The damage source is built the way
+    /// [`EntityRef::hurt`] builds one from a type id and its two entities: `damage_type` is a
+    /// registered id, `direct` dealt the hit and `causing` is responsible for it (stale handles
+    /// count as absent). Uses a cloned RNG snapshot: a read never consumes world RNG, and the
+    /// stack is never equipped. None for an unknown item, a stale or other-level victim, or an
+    /// unregistered damage type.
+    pub fn modify_knockback(
+        &self,
+        host: &dyn Host,
+        victim: crate::EntityRef,
+        damage_type: &str,
+        direct: Option<crate::EntityRef>,
+        causing: Option<crate::EntityRef>,
+        base: f32,
+    ) -> Option<f32> {
+        backend_of(host)?.item_resource_modify_knockback(
+            &self.0,
+            victim,
+            damage_type,
+            direct,
+            causing,
+            base,
+        )
+    }
     /// `ItemStack.getTooltipLines` with the client's current viewer context and explicit
     /// advanced and creative flags. Includes item parts, component appenders and edits from
     /// `item_tooltip`, just as inventory tooltips do. A request during item tooltip line

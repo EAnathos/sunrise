@@ -1,0 +1,2 @@
+# ItemResource::modify_knockback (#4983): prepared resources, each in a fresh child process.
+sunrise-client game::native_components::combat_query_tests::modify_knockback_reads_the_stacks_knockback_without_equipping_or_drawing_rng lib daily resources

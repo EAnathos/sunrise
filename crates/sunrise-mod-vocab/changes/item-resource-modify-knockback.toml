@@ -1,0 +1,2 @@
+ids = ["handle:ItemResource::modify_knockback"]
+why = "Adds ItemResource::modify_knockback (#4983): EnchantmentHelper.modifyKnockback of a stack against a victim, from a damage type id and its direct and causing entities as EntityRef::hurt takes them, on a cloned RNG snapshot, without equipping the stack. None for an unknown item, a stale or other-level victim, or an unregistered damage type."

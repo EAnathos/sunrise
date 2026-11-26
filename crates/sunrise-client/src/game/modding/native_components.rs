@@ -347,6 +347,56 @@ impl Game<'_> {
         ))
     }
 
+    /// `EnchantmentHelper.modifyKnockback` for a stack nobody wears: the `minecraft:knockback`
+    /// effects over `base`, on a private snapshot of the level's random source. The damage
+    /// source is `damage_type` with `direct` and `causing` as its entities (stale ones absent).
+    pub(in crate::game) fn item_resource_modify_knockback(
+        &self,
+        stack: &ItemStack,
+        victim: mod_api::EntityRef,
+        damage_type: &str,
+        direct: Option<mod_api::EntityRef>,
+        causing: Option<mod_api::EntityRef>,
+        base: f32,
+    ) -> Option<f32> {
+        self.items().get(&stack.item)?;
+        if self.entity_level(victim)?.dimension() != self.dim.key() {
+            return None;
+        }
+        self.native_entity_read_target(victim)?;
+        self.health_resources.damage.id(damage_type)?;
+        // A stale handle is an absent entity.
+        let live = |entity: Option<mod_api::EntityRef>| {
+            entity.filter(|e| self.native_entity_read_target(*e).is_some())
+        };
+        let kind = |entity: Option<mod_api::EntityRef>| self.entity_kind(entity?)?.id(self);
+        let this = self.entity_kind(victim)?.id(self)?;
+        let direct = live(direct);
+        let causing = live(causing).or(direct);
+        // `DamageSource.isDirect`: the direct entity is the causing one.
+        let is_direct = direct.map(|e| e.id()) == causing.map(|e| e.id());
+        let direct = kind(direct);
+        let causing = kind(causing);
+        let effective = self.item_combat_stack(stack);
+        let ctx = sunrise_items::enchant::EffectContext {
+            this: Some(this.as_str()),
+            attacker: causing.as_deref(),
+            direct_attacker: direct.as_deref(),
+            is_direct,
+            damage_type: Some(damage_type),
+            items: Some(world_items!(self)),
+            ..Default::default()
+        };
+        let mut random = (*self.world.random).clone();
+        Some(world_stations!(self).enchantments.modify_value(
+            Some(&effective),
+            "minecraft:knockback",
+            &ctx,
+            &mut random,
+            base,
+        ))
+    }
+
     /// Whether enchantments `a` and `b` may share an item (`Enchantment.areCompatible`), by the
     /// world's enchantment definitions. API @API:item_components@.
     pub(in crate::game) fn enchantments_compatible(&self, a: &str, b: &str) -> bool {
@@ -1179,6 +1229,69 @@ mod combat_query_tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn modify_knockback_reads_the_stacks_knockback_without_equipping_or_drawing_rng() {
+        with_game(|game| {
+            let attacker = actor(game);
+            let victim = attacker.entity();
+            let stick = ItemStack::new("minecraft:stick", 1);
+            let plain = resource(&stick);
+            let read = |game: &Game<'_>, stack: &mod_api::ItemResource, base: f32| {
+                stack.modify_knockback(
+                    game,
+                    victim,
+                    "minecraft:player_attack",
+                    Some(attacker.entity()),
+                    Some(attacker.entity()),
+                    base,
+                )
+            };
+            // Without Knockback the base comes back unchanged.
+            assert_eq!(read(game, &plain, 0.0), Some(0.0));
+            assert_eq!(read(game, &plain, 1.5), Some(1.5));
+            let mut one = stick.clone();
+            one.enchant("minecraft:knockback", 1);
+            let mut two = stick.clone();
+            two.enchant("minecraft:knockback", 2);
+            let mut random = game.world.random.clone();
+            let first = read(game, &resource(&one), 0.0).unwrap();
+            let second = read(game, &resource(&two), 0.0).unwrap();
+            assert!(first > 0.0, "Knockback I adds knockback");
+            assert!(second > first, "Knockback II adds more than I");
+            assert_eq!(read(game, &resource(&two), 1.5), Some(1.5 + second));
+            assert_eq!(game.world.random.next_float(), random.next_float());
+            assert_eq!(
+                game.held()
+                    .and_then(|held| held.enchantments().first().cloned()),
+                None,
+                "the read did not equip the stack"
+            );
+            // The engine's own attack path reads the same value from the held weapon.
+            game.inventory[game.selected] = Some(two.clone());
+            let engine = game.evaluate_weapon_value(
+                &two,
+                "minecraft:knockback",
+                Some(victim.id()),
+                sunrise_items::enchant::EffectContext {
+                    this: Some("minecraft:player"),
+                    attacker: Some("minecraft:player"),
+                    direct_attacker: Some("minecraft:player"),
+                    is_direct: true,
+                    damage_type: Some("minecraft:player_attack"),
+                    ..Default::default()
+                },
+                0.0,
+            );
+            assert_eq!(engine, second);
+            // An unregistered damage type answers None.
+            assert_eq!(
+                resource(&two).modify_knockback(game, victim, "test:unknown", None, None, 0.0),
+                None
+            );
+        });
     }
 
     #[test]

@@ -215,6 +215,17 @@ pub trait ItemsBackend {
         target: EntityRef,
         base_damage: f32,
     ) -> Option<f32>;
+    /// Side: both. `EnchantmentHelper.modifyKnockback` of the stack against `victim`, without
+    /// consuming world RNG or equipping the stack.
+    fn item_resource_modify_knockback(
+        &self,
+        stack: &ItemStack,
+        victim: EntityRef,
+        damage_type: &str,
+        direct: Option<EntityRef>,
+        causing: Option<EntityRef>,
+        base: f32,
+    ) -> Option<f32>;
     /// Side: client. Inventory tooltip lines including mod edits, before drawing.
     /// A request during item tooltip line construction returns base lines without dispatching
     /// line callbacks again. No request gathers images or draws.
