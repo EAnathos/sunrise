@@ -30,14 +30,21 @@ impl Drop for StagingRoot {
     }
 }
 
-/// Remove stale, unretained roots other than the current candidate.
-/// Game tokens protect the active root through preparation failures; resource
-/// source observers protect older generations for as long as readers own them.
-pub(super) fn prune_roots(roots: &Path, current: &Path, keep: std::time::Duration) {
+/// Under the roots lock, remove proved-stale stamped roots other than the current candidate.
+/// Game tokens and resource sources keep this process's readers protected.
+/// A successful new build can also migrate the old single-root layout.
+pub(super) fn prune_roots(roots: &Path, current: &Path, migrate_legacy: bool) {
     let Ok(entries) = fs::read_dir(roots) else {
         return;
     };
-    let old_layout = roots.join(STAMP).exists();
+    let old_layout = migrate_legacy && roots.join(STAMP).exists();
+    let now = std::time::SystemTime::now();
+    let old = |meta: fs::Metadata| {
+        meta.is_file()
+            && meta
+                .modified()
+                .is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age > KEEP_ROOTS))
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path == current || protected(&path) {
@@ -45,29 +52,25 @@ pub(super) fn prune_roots(roots: &Path, current: &Path, keep: std::time::Duratio
         }
         let name = entry.file_name();
         let is_root = name.len() == ROOT_NAME
-            && name
-                .to_string_lossy()
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit())
+            && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
             && path.is_dir();
-        let age = |file: PathBuf| {
-            fs::metadata(file)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-        };
-        let stale = match is_root {
-            // Its build (the stamp) or its last reuse, whichever is newer.
-            true => [age(path.join(STAMP)), age(used_path(&path))]
-                .into_iter()
-                .flatten()
-                .min()
-                .is_none_or(|age| age > keep),
-            // The old single root's files and folders.
-            // The roots' lock stays, whatever the layout: another process may hold it.
-            false => old_layout && name != ROOTS_LOCK,
-        };
-        if !stale {
+        if is_root {
+            // Both the build and any later use must be proved old. A missing stamp,
+            // future mtime, indeterminate metadata or linked directory is not proof.
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+                || !fs::symlink_metadata(path.join(STAMP)).is_ok_and(old)
+            {
+                continue;
+            }
+            let unused = match fs::symlink_metadata(used_path(&path)) {
+                Ok(meta) => old(meta),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if !unused {
+                continue;
+            }
+        } else if !old_layout || name == ROOTS_LOCK {
+            // Only the old single root's files and folders, never the lock itself.
             continue;
         }
         let removed = match path.is_dir() {
@@ -92,18 +95,21 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let old = scratch.path().join("0123456789abcdef");
         fs::create_dir(&old).unwrap();
-        fs::write(old.join(STAMP), b"old").unwrap();
+        fs::File::create(old.join(STAMP))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * KEEP_ROOTS)
+            .unwrap();
         let token = retain_root(&old);
         let source = ResourceSource::directory(old.clone());
         retain_source(&old, &source);
         let current = scratch.path().join("fedcba9876543210");
-        prune_roots(scratch.path(), &current, std::time::Duration::ZERO);
+        prune_roots(scratch.path(), &current, false);
         assert!(old.is_dir());
         drop(token);
-        prune_roots(scratch.path(), &current, std::time::Duration::ZERO);
+        prune_roots(scratch.path(), &current, false);
         assert!(old.is_dir());
         drop(source);
-        prune_roots(scratch.path(), &current, std::time::Duration::ZERO);
+        prune_roots(scratch.path(), &current, false);
         assert!(!old.exists());
     }
     #[test]

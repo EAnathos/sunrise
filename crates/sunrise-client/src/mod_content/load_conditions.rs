@@ -606,10 +606,9 @@ pub fn build_with_conditions(
     Ok(warnings)
 }
 
-/// Takes the roots folder's lock, waiting (and saying so) while another process holds it. A
-/// filesystem that can't lock goes on without one, as starts did before the lock.
+/// Takes the existing roots folder's lock, waiting while another process holds it.
+/// A filesystem that can't lock can still prepare or select a root, but cannot prune.
 fn lock_roots(roots: &Path) -> Result<Option<fs::File>> {
-    fs::create_dir_all(roots)?;
     let path = roots.join(ROOTS_LOCK);
     let file = fs::OpenOptions::new()
         .create(true)
@@ -655,7 +654,14 @@ pub fn resource_root_with_conditions(
             || !m.content.items.is_empty()
             || !m.content.block_entity_types.is_empty()
     });
+    let roots = cache.join("mod-content");
     if inventory.is_empty() && !has_content {
+        // Vanilla has no cache dependency: prune only an existing cache we can lock.
+        if roots.is_dir()
+            && let Ok(Some(_lock)) = lock_roots(&roots)
+        {
+            prune_roots(&roots, base, false);
+        }
         return Ok(base.to_owned());
     }
     // Resolved once: the stamp and the build must name the same directory.
@@ -674,40 +680,44 @@ pub fn resource_root_with_conditions(
             .hash(&mut hash);
         stamp = format!("{:016x}{stamp}", hash.finish());
     }
-    let roots = cache.join("mod-content");
     let out = roots.join(&stamp[..ROOT_NAME]);
-    // Game folders that reach one stamp share its root: one process at a time checks, builds
-    // or prunes in this cache, so none deletes or replaces a root another is reading.
-    let _lock = lock_roots(&roots)?;
-    if fs::read(out.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
+    fs::create_dir_all(&roots)?;
+    // Serialize cache checks, builds and pruning, not the lifetime of returned roots.
+    let lock = lock_roots(&roots)?;
+    let reused = fs::read(out.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
         && fs::read(out.join(sunrise_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
             serde_json::from_slice::<sunrise_mod_package::enabled::EnabledMods>(&bytes)
                 .is_ok_and(|loaded| &loaded == inventory)
-        })
-    {
+        });
+    if reused {
         // A reused root warns as the build did.
         let warnings = fs::read_to_string(out.join(WARNINGS)).unwrap_or_default();
         warnings.lines().for_each(|w| log::warn!("Sunrise: {w}"));
         // Used again: kept another day. Marked beside the root, not in it: the pack overlay
         // laid over the root reads its files, and a rewritten one would rebuild it (#12403).
         let _ = fs::write(used_path(&out), b"");
-        return Ok(out);
-    }
-    if has_content {
-        for warning in build_with_conditions(base, jar_store, mods, &out, inventory, conditions)? {
-            log::warn!("Sunrise: {warning}");
-        }
     } else {
-        // Code-only packages still own an inventory generation, but need no
-        // registry-table rewrite or content scan. Existing tables stay linked.
-        let overlay = Overlay::new(base, &out)?;
-        overlay.write(
-            sunrise_mod_package::enabled::MARKER,
-            &serde_json::to_vec(inventory)?,
-        )?;
-        overlay.write(GENERATED_FILES, b"[]")?;
+        if has_content {
+            for warning in
+                build_with_conditions(base, jar_store, mods, &out, inventory, conditions)?
+            {
+                log::warn!("Sunrise: {warning}");
+            }
+        } else {
+            // Code-only packages still own an inventory generation, but need no
+            // registry-table rewrite or content scan. Existing tables stay linked.
+            let overlay = Overlay::new(base, &out)?;
+            overlay.write(
+                sunrise_mod_package::enabled::MARKER,
+                &serde_json::to_vec(inventory)?,
+            )?;
+            overlay.write(GENERATED_FILES, b"[]")?;
+        }
+        fs::write(out.join(STAMP), stamp)?;
     }
-    fs::write(out.join(STAMP), stamp)?;
-    prune_roots(&roots, &out, KEEP_ROOTS);
+    if let Some(_lock) = lock {
+        // The legacy layout is migrated only after a successful new build.
+        prune_roots(&roots, &out, !reused);
+    }
     Ok(out)
 }

@@ -7809,7 +7809,7 @@ fn assert_launch_prunes_only_stale_roots(inventory: sunrise_mod_package::enabled
     fs::write(used_path(&stale), b"").unwrap();
     set_cache_mtime(&used_path(&stale), old);
     let unused = root("00000000000000a2", old);
-    let fresh = root("00000000000000a3", now);
+    let fresh = root("00000000000000a3", now - Duration::from_secs(23 * 3600));
     let reused = root("00000000000000a4", old);
     fs::write(used_path(&reused), b"").unwrap();
     let pinned = root("00000000000000a5", old);
@@ -7879,14 +7879,16 @@ fn roots_unused_for_a_day_are_removed() {
     // Not a root's name: never touched while the folder has no root of the old layout.
     let other = roots.join("notes");
     fs::create_dir_all(&other).unwrap();
-    prune_roots(&roots, &current, KEEP_ROOTS);
+    prune_roots(&roots, &current, true);
     assert!(current.exists() && recent.exists() && other.exists() && reused.exists());
     assert!(!stale.exists() && !used_path(&stale).exists());
-    // An older game's single root, built straight in the folder, goes.
+    // An older game's single root, built straight in the folder, goes on migration.
     fs::write(roots.join(STAMP), b"old").unwrap();
     fs::create_dir_all(roots.join("assets/minecraft")).unwrap();
-    prune_roots(&roots, &current, KEEP_ROOTS);
+    fs::write(roots.join(ROOTS_LOCK), b"lock").unwrap();
+    prune_roots(&roots, &current, true);
     assert!(!roots.join(STAMP).exists() && !roots.join("assets").exists());
+    assert_eq!(fs::read(roots.join(ROOTS_LOCK)).unwrap(), b"lock");
     assert!(current.exists() && recent.exists());
 }
 
