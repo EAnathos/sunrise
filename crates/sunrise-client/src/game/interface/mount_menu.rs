@@ -85,7 +85,7 @@ impl Game<'_> {
         let mut items = m.extra.items.clone();
         items.resize(CHEST_SIZE, None);
         let show_armor = shows_body(species);
-        self.mount_menu.open = Some(OpenMountMenu {
+        let mount = OpenMountMenu {
             mob: m.id,
             species,
             columns: mount_columns(m),
@@ -96,19 +96,29 @@ impl Game<'_> {
             items,
             show_saddle: shows_saddle(species),
             show_armor,
-        });
-        self.show_mount_menu();
-    }
-    fn show_mount_menu(&mut self) {
-        let local = self.remote.is_none();
-        if local && self.lan_acting.is_none() {
-            self.carried = None;
-        }
-        self.station = None;
-        self.container = None;
-        self.craft_size = 2;
-        let outcome = self.transition_screen(Screen::Inventory, false, |_, _| {});
-        if local || outcome != ScreenOpenOutcome::Vetoed {
+        };
+        let new_instance =
+            self.screen == Screen::Inventory && self.mount_menu.opened_mob() != Some(mount.mob);
+        let height = self.stock_container_height(None, None, None, None);
+        let view = self.staged_container_view(None, None, mount.slot_count(), (None, height), None);
+        let outcome = self.transition_screen_with_view(
+            Screen::Inventory,
+            new_instance,
+            Some((view, false)),
+            |game, accepted| {
+                if accepted != Some(Screen::Inventory) {
+                    return;
+                }
+                game.mount_menu.open = Some(mount);
+                if game.remote.is_none() && game.lan_acting.is_none() {
+                    game.carried = None;
+                }
+                game.station = None;
+                game.container = None;
+                game.craft_size = 2;
+            },
+        );
+        if outcome == ScreenOpenOutcome::Opened {
             self.capture(false);
         }
     }

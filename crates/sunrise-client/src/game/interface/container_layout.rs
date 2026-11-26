@@ -45,6 +45,33 @@ impl Game<'_> {
         ((x, y), [x + offset, y, width, height])
     }
 
+    /// Opening sees the candidate's base panel, before book or mod room shifts.
+    pub(super) fn staged_container_view<'view>(
+        &self,
+        menu: Option<&'view str>,
+        title: Option<&'view mod_api::Text>,
+        slots: usize,
+        (width, height): (Option<f32>, f32),
+        station: Option<stations::Kind>,
+    ) -> mod_api::ScreenView<'view> {
+        let rect = self.renderer_framebuffer().map_or([0.0; 4], |framebuffer| {
+            let batch = HudBatch::new(framebuffer, self.settings.gui_scale_inputs());
+            let (_, image) = Self::inventory_panel(&batch, width, height, station, [0.0; 2]);
+            image.map(|axis| axis as i32 as f32)
+        });
+        mod_api::ScreenView::from(mod_api::__private::built::ScreenView {
+            id: Screen::Inventory.id(),
+            mod_screen: None,
+            menu,
+            title,
+            rect,
+            slots,
+            mouse: self.cursor(),
+            partial_tick: self.clock.fraction() as f32,
+            regions: &[],
+        })
+    }
+
     /// Geometry of the live container, including its book and mod room shifts.
     pub(super) fn container_panel(&self, batch: &HudBatch) -> ((f32, f32), [f32; 4]) {
         if self.screen == Screen::Creative {

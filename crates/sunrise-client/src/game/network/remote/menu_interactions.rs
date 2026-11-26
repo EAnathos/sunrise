@@ -5,7 +5,6 @@ use crate::game::{
     stations::{Kind, Station},
     trading::MerchantState,
 };
-use sunrise_client::hud::HudBatch;
 
 /// The received screen's backing, still separate from the visible menu.
 enum StagedMenu {
@@ -764,14 +763,17 @@ impl Game<'_> {
             return;
         };
         let generation = remote.menu.generation;
-        let reject = |game: &Self| {
-            // Still the same owner we asked over: only close the uninstalled window.
+        let reject = |game: &mut Self, redirected| {
+            // Still the same owner we asked over: only send a close for the uninstalled window.
             if game
                 .remote
                 .as_ref()
                 .is_some_and(|r| r.menu.generation == generation)
             {
                 game.send(S::ContainerClose(play::ContainerClose { container }));
+                if redirected {
+                    game.remote_close_local();
+                }
             }
         };
         let replaces = remote.menu.as_ref().is_some() || self.mod_screen.is_some();
@@ -793,7 +795,7 @@ impl Game<'_> {
             ) {
                 Ok(screen) => screen,
                 Err(()) => {
-                    reject(self);
+                    reject(self, false);
                     return;
                 }
             }
@@ -841,44 +843,36 @@ impl Game<'_> {
                 StagedMenu::Mount(mount) => (mount.slot_count(), None, None),
                 StagedMenu::Lectern(_) => unreachable!(),
             };
-            // This is the candidate's base panel, before the accepted build computes
-            // book placement, screen room, slots and regions for the new receiver.
-            let rect = self.renderer_framebuffer().map_or([0.0; 4], |framebuffer| {
-                let batch = HudBatch::new(framebuffer, self.settings.gui_scale_inputs());
-                let (width, height) = match native_size {
-                    Some([width, height]) => (Some(width), height),
-                    None => {
-                        let (key, entity) = match &staged {
-                            StagedMenu::Block { key, entity, .. } => {
-                                (Some(*key), Some(entity.as_ref()))
-                            }
-                            _ => (None, None),
-                        };
-                        (
-                            None,
-                            self.stock_container_height(station, Some(&menu), key, entity),
-                        )
-                    }
-                };
-                let (_, image) = Self::inventory_panel(&batch, width, height, station, [0.0; 2]);
-                image.map(|axis| axis as i32 as f32)
-            });
-            let view = mod_api::ScreenView::from(mod_api::__private::built::ScreenView {
-                id: Screen::Inventory.id(),
-                mod_screen: None,
-                menu: Some(&menu),
-                title: snapshot.as_deref(),
-                rect,
-                slots,
-                mouse: self.cursor(),
-                partial_tick: self.clock.fraction() as f32,
-                regions: &[],
-            });
+            let size = match native_size {
+                Some([width, height]) => (Some(width), height),
+                None => {
+                    let (key, entity) = match &staged {
+                        StagedMenu::Block { key, entity, .. } => {
+                            (Some(*key), Some(entity.as_ref()))
+                        }
+                        _ => (None, None),
+                    };
+                    (
+                        None,
+                        self.stock_container_height(station, Some(&menu), key, entity),
+                    )
+                }
+            };
+            let view =
+                self.staged_container_view(Some(&menu), snapshot.as_deref(), slots, size, station);
+            // A packet constructs a fresh receiver even when Inventory is already visible.
             let outcome = self.transition_screen_with_view(
                 Screen::Inventory,
-                false,
+                self.screen == Screen::Inventory,
                 Some((view, is_native)),
-                |game, _| {
+                |game, accepted| {
+                    if accepted != Some(Screen::Inventory) {
+                        // Explicitly dismiss the server's candidate, as in
+                        // AbstractContainerScreen.onClose, without showing it or
+                        // transitioning through Playing before the replacement.
+                        reject(game, true);
+                        return;
+                    }
                     install(game);
                     game.craft_size = 2;
                     game.container = None;
@@ -901,7 +895,7 @@ impl Game<'_> {
                     }
                 },
             );
-            if outcome != ScreenOpenOutcome::Vetoed {
+            if outcome == ScreenOpenOutcome::Opened {
                 if !is_native || self.native_screen_shown() {
                     self.capture(false);
                 }
@@ -912,7 +906,7 @@ impl Game<'_> {
             outcome
         };
         if outcome == ScreenOpenOutcome::Vetoed {
-            reject(self);
+            reject(self, false);
         }
     }
 

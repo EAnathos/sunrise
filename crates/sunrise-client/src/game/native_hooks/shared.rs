@@ -326,7 +326,7 @@ impl Game<'_> {
         self.transition_screen_with_view(screen, new_instance, None, before)
     }
 
-    /// A packet's candidate has its own view, but its backing is not live until `before`.
+    /// A staged candidate has its own view, but its backing is not live until `before`.
     pub(in crate::game) fn transition_screen_with_view(
         &mut self,
         screen: Screen,
