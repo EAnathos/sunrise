@@ -1896,6 +1896,13 @@ pub(crate) fn pack_runtime_specs_of(
             depth_target,
             depth_compare,
             depth_write,
+            depth_bias: depth_state.map_or_else(wgpu::DepthBiasState::default, |ds| {
+                wgpu::DepthBiasState {
+                    constant: ds.depth_bias_constant.saturating_neg(),
+                    slope_scale: -ds.depth_bias_slope_scale,
+                    clamp: 0.0,
+                }
+            }),
             cull: pipeline.state.cull,
             program_mode: pipeline
                 .pack_binding

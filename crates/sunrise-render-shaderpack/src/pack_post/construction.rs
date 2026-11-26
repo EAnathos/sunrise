@@ -1247,6 +1247,7 @@ pub fn build_pass(
     pack: &Resources<'_>,
     water_mask: bool,
     polygon_offset: bool,
+    mod_depth_bias: Option<wgpu::DepthBiasState>,
 ) -> Option<Pass> {
     let features = device.features();
     // The frame's uniforms, then the pack's custom ones.
@@ -1489,11 +1490,13 @@ pub fn build_pass(
                 depth_write_enabled: Some(g.depth_write),
                 depth_compare: Some(pack.depth_compare.get()),
                 stencil: Default::default(),
-                bias: if p.name == "gbuffers_damagedblock" {
-                    POLYGON_OFFSET
-                } else {
-                    Default::default()
-                },
+                bias: mod_depth_bias.unwrap_or_else(|| {
+                    if p.name == "gbuffers_damagedblock" {
+                        POLYGON_OFFSET
+                    } else {
+                        Default::default()
+                    }
+                }),
             }),
             targets: targets.to_vec(),
         };
@@ -2353,6 +2356,7 @@ impl PackPost {
         // a polygon-offset one for sign text.
         let water_mask_next = std::cell::Cell::new(false);
         let polygon_offset_next = std::cell::Cell::new(false);
+        let mod_depth_bias_next = std::cell::Cell::new(None);
         let mut build = |mut p: sunrise_shaders::PostProgram, geometry: Option<&Geometry<'_>>| {
             // Not wanted any more: the rest is skipped and the build refused below.
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2405,6 +2409,7 @@ impl PackPost {
                     &pack,
                     water_mask_next.get(),
                     polygon_offset_next.get(),
+                    mod_depth_bias_next.get(),
                 )?
             };
             // A program whose fragment stage writes nothing keeps its compute stages and its
@@ -2833,7 +2838,9 @@ impl PackPost {
                 pack.mod_depth_target.set(active_depth);
                 pack.depth_compare.set(spec.depth_compare);
                 *pack.mod_vertex.borrow_mut() = own_stage.cloned();
+                mod_depth_bias_next.set(Some(spec.depth_bias));
                 let built_pass = build(program, Some(&mod_geometry));
+                mod_depth_bias_next.set(None);
                 pack.mod_vertex.borrow_mut().take();
                 pack.mod_depth_target.set(None);
                 pack.depth_compare.set(wgpu::CompareFunction::LessEqual);

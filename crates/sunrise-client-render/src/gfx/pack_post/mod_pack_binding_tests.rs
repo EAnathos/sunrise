@@ -286,6 +286,7 @@ fn mod_pack_program_draws_aux_depth_and_tracks_previous_uniform() {
             depth_target: Some(0),
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: Default::default(),
         }],
@@ -449,6 +450,97 @@ fn mod_pack_linked_pass_honors_depth_compare_and_write() {
 
 #[test]
 #[ignore = "daily"]
+fn mod_pack_linked_pass_reverses_constant_and_slope_depth_bias() {
+    use crate::mod_pipelines::{pack_program_requests_of, pack_runtime_specs_of};
+    use mod_api::{
+        DepthCompare, Identifier, PackBinding, PackPassSlot, PipelineBlend, RenderPipeline,
+        WorldDepth,
+    };
+
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    let files = [
+        (
+            "mod_bias.vsh",
+            "#version 120\n\
+             void main(){\n\
+                 vec3 p = gl_Vertex.xyz;\n\
+                 gl_Position = vec4(p.xy, p.z * (p.x + 1.0), 1.0);\n\
+             }",
+        ),
+        (
+            "mod_bias.fsh",
+            "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(1.0,0.0,0.0,1.0);}",
+        ),
+        ("final.vsh", VERTEX),
+        (
+            "final.fsh",
+            "#version 120\n\
+             uniform sampler2D colortex0;\n\
+             varying vec2 uv;\n\
+             void main(){\n\
+                 float drew = texture2D(colortex0, uv).r > 0.5 ? 1.0 : 0.0;\n\
+                 gl_FragColor = vec4(drew, 0.0, 0.0, 1.0);\n\
+             }",
+        ),
+    ]
+    .map(|(name, source)| (name.into(), source.into()))
+    .into();
+    let pipelines = [
+        ("unbiased", 0, 0.0),
+        ("constant", 100, 0.0),
+        ("slope", 0, 16.0),
+    ]
+    .map(|(name, constant, slope)| {
+        let id = Identifier::parse(&format!("example:{name}")).unwrap();
+        RenderPipeline::new(id.clone(), id, PipelineBlend::Opaque, WorldDepth::Tested)
+            .pack_binding(
+                PackBinding::new()
+                    .program("mod_bias")
+                    .slot(PackPassSlot::AfterOpaqueGbuffers),
+            )
+            .depth_compare(DepthCompare::Greater)
+            .depth_bias(constant, slope)
+    });
+    let (mut post, color, depth) = load_with_mods(
+        &gpu,
+        files,
+        pack_program_requests_of(&pipelines),
+        &pack_runtime_specs_of(&pipelines),
+    );
+    for slot in 0..pipelines.len() {
+        assert!(
+            post.is_mod_pipeline_bound(slot),
+            "slot {slot}: {:?}",
+            post.notes
+        );
+    }
+
+    // Strict Greater becomes Less on the pack plane, seeded to 0.5. The flat quad is
+    // coplanar; the sloped quad's depth rises from 0.5 to 0.75 across the 16px viewport.
+    // Only a negative constant lifts the flat quad. The sloped quad needs a negative slope
+    // term (16 * 0.25 / 16 = 0.25), which exceeds its depth gap at the sampled pixel.
+    for (name, slot, clip_z, red) in [
+        ("flat, no bias", 0, 0.0, 0),
+        ("sloped, no bias", 0, 0.25, 0),
+        ("flat, constant only", 1, 0.0, 255),
+        ("sloped, slope only", 2, 0.25, 255),
+    ] {
+        gpu.clear(&color, &depth, 0.5);
+        let (vertices, indices) = mod_quad_buffers(&gpu.device, clip_z);
+        post.set_mod_draws(vec![ModDrawChunk::quads(slot, vertices, indices, 0..1)]);
+        assert_eq!(
+            run_frame_and_sample_center(&gpu, &mut post, &color, &depth),
+            [red, 0, 0, 255],
+            "{name}",
+        );
+    }
+}
+
+#[test]
+#[ignore = "daily"]
 fn mod_pack_falls_back_to_gbuffers_terrain_when_custom_program_absent() {
     let _gpu_guard = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else {
@@ -488,6 +580,7 @@ fn mod_pack_falls_back_to_gbuffers_terrain_when_custom_program_absent() {
             depth_target: None,
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: Default::default(),
         }],
@@ -552,6 +645,7 @@ fn mod_pack_aux_depth_is_lazy_when_pack_never_samples_it() {
             depth_target: Some(0),
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: Default::default(),
         }],
@@ -630,6 +724,7 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
                 depth_target: None,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_bias: Default::default(),
                 cull: false,
                 program_mode: Default::default(),
             },
@@ -639,6 +734,7 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
                 depth_target: None,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_bias: Default::default(),
                 cull: false,
                 program_mode: Default::default(),
             },
@@ -716,6 +812,7 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
                 depth_target: None,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_bias: Default::default(),
                 cull: false,
                 program_mode: Default::default(),
             }],
@@ -860,6 +957,7 @@ fn own_stage_runtime() -> (
             depth_target: None,
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: ModProgramMode::ModVertexPackFragment,
         }],
@@ -1050,6 +1148,7 @@ fn mod_vertex_pack_fragment_against_a_geometry_stage_program_is_unbound_with_a_n
             depth_target: None,
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: ModProgramMode::ModVertexPackFragment,
         }],
@@ -1222,6 +1321,7 @@ fn mod_pack_indirect_draw_with_a_count_buffer_draws_only_the_counted_commands() 
             depth_target: None,
             depth_write: true,
             depth_compare: wgpu::CompareFunction::LessEqual,
+            depth_bias: Default::default(),
             cull: false,
             program_mode: Default::default(),
         }],

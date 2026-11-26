@@ -194,6 +194,8 @@ pub struct ModPipelinePackSpec {
     pub depth_compare: wgpu::CompareFunction,
     /// Whether the pipeline requested depth writes and its target and slot allow them.
     pub depth_write: bool,
+    /// Declared depth bias lowered to the pack's standard-Z depth plane.
+    pub depth_bias: wgpu::DepthBiasState,
     /// Whether back faces are culled (`PipelineState::cull`).
     pub cull: bool,
     /// Which stages come from the pack.
