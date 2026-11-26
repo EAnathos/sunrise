@@ -1392,18 +1392,6 @@ fn compiled_mut_in<'a>(
     }
 }
 
-fn align_up_usize(value: usize, align: usize) -> usize {
-    if align <= 1 {
-        return value;
-    }
-    let rem = value % align;
-    if rem == 0 {
-        value
-    } else {
-        value + (align - rem)
-    }
-}
-
 impl ModPipelines {
     /// Storage for pipelines drawing into `(color_format, linear_light)` over a reversed
     /// Depth32Float depth.
@@ -3070,9 +3058,9 @@ impl ModPipelines {
                             ok = false;
                             break;
                         };
-                        let start = align_up_usize(inline_staging.len(), ubo_align);
+                        let start = inline_staging.len().next_multiple_of(ubo_align);
                         inline_staging.resize(start, 0);
-                        let padded_len = align_up_usize(slice.len().max(min_size as usize), 16);
+                        let padded_len = slice.len().max(min_size as usize).next_multiple_of(16);
                         inline_staging.extend_from_slice(slice);
                         inline_staging.resize(start + padded_len, 0);
                         inline_spans.push((start as u32, padded_len as u64));
@@ -3089,7 +3077,7 @@ impl ModPipelines {
                             ok = false;
                             break;
                         }
-                        let start = align_up_usize(texel_staging.len(), storage_align);
+                        let start = texel_staging.len().next_multiple_of(storage_align);
                         texel_staging.resize(start, 0);
                         texel_staging.extend_from_slice(slice);
                         texel_spans.push((start as u64, slice.len() as u64));
@@ -3101,9 +3089,9 @@ impl ModPipelines {
                 if let Some(ref pc_range) = bindings.push_constants
                     && let Some(slice) = data.inline_uniforms.get(pc_range.clone())
                 {
-                    let start = align_up_usize(inline_staging.len(), ubo_align);
+                    let start = inline_staging.len().next_multiple_of(ubo_align);
                     inline_staging.resize(start, 0);
-                    let padded_len = align_up_usize(slice.len().max(pc_size as usize), 16);
+                    let padded_len = slice.len().max(pc_size as usize).next_multiple_of(16);
                     inline_staging.extend_from_slice(slice);
                     inline_staging.resize(start + padded_len, 0);
                     inline_spans.push((start as u32, padded_len as u64));
@@ -3667,9 +3655,12 @@ impl ModPipelines {
                                 ok = false;
                                 break;
                             };
-                            let start =
-                                align_up_usize(self.inline_uniform_staging.len(), ubo_align);
-                            let padded_len = align_up_usize(slice.len().max(min_size as usize), 16);
+                            let start = self
+                                .inline_uniform_staging
+                                .len()
+                                .next_multiple_of(ubo_align);
+                            let padded_len =
+                                slice.len().max(min_size as usize).next_multiple_of(16);
                             if padded_len as u64 > max_uniform
                                 || (start + padded_len) as u64 > max_buffer
                             {
@@ -3693,7 +3684,7 @@ impl ModPipelines {
                                 ok = false;
                                 break;
                             }
-                            let start = align_up_usize(self.texel_staging.len(), storage_align);
+                            let start = self.texel_staging.len().next_multiple_of(storage_align);
                             if slice.len() as u64 > max_texel
                                 || (start + slice.len()) as u64 > max_buffer
                             {
@@ -3711,8 +3702,11 @@ impl ModPipelines {
                     if let Some(ref pc_range) = bindings.push_constants
                         && let Some(slice) = inline_pool.get(pc_range.clone())
                     {
-                        let start = align_up_usize(self.inline_uniform_staging.len(), ubo_align);
-                        let padded_len = align_up_usize(slice.len().max(pc_size as usize), 16);
+                        let start = self
+                            .inline_uniform_staging
+                            .len()
+                            .next_multiple_of(ubo_align);
+                        let padded_len = slice.len().max(pc_size as usize).next_multiple_of(16);
                         if padded_len as u64 > max_uniform
                             || (start + padded_len) as u64 > max_buffer
                         {
