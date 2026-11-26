@@ -524,7 +524,9 @@ anything is queued: a refused call returns a `PipelineDrawError` and queues noth
   copied per frame. Free the GPU buffers with `MeshRef::release(host)`; the handle is stale
   (`MeshError::Handle(HandleError::Stale)`) afterwards; a handle made by another mod is
   `HandleError::NotOwned`, in `BufferError::Handle` for uniform and storage buffers too. A mesh
-  is also retired when its mod is disabled, the world closes, or resources reload.
+  is also retired when its mod is disabled, the world closes, or resources reload. A
+  misaligned or out-of-range write is the same `BufferRangeError` for a mesh
+  (`MeshError::Range`) and for uniform and storage buffers (`BufferError::Range`).
 - **Transient bytes.** `draw.draw_vertices(pipeline, &[vertex_bytes, instance_bytes],
   Some((IndexFormat::Uint16, index_bytes)), draw, &DrawBindings::EMPTY)` uploads this frame's
   slices and draws them. There is one slice per binding, in binding order.

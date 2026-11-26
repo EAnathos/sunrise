@@ -11,7 +11,8 @@
 use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
 use mod_api::{
-    BufferError, HandleError, StorageBufferDescriptor, StorageBufferRef, StorageBufferSlice,
+    BufferError, BufferRangeError, HandleError, StorageBufferDescriptor, StorageBufferRef,
+    StorageBufferSlice,
 };
 use std::collections::BTreeSet;
 
@@ -58,7 +59,7 @@ impl ModStorageBuffers {
             return Err(BufferError::Empty);
         }
         if !desc.size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
-            return Err(BufferError::InvalidAlignment);
+            return Err(BufferError::Range(BufferRangeError::InvalidAlignment));
         }
         if desc.size > device.limits().max_buffer_size {
             return Err(BufferError::ExceedsDeviceLimit);
@@ -112,13 +113,13 @@ impl ModStorageBuffers {
         if !offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
             || !(data.len() as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
         {
-            return Err(BufferError::InvalidAlignment);
+            return Err(BufferError::Range(BufferRangeError::InvalidAlignment));
         }
         let end = offset
             .checked_add(data.len() as u64)
-            .ok_or(BufferError::OutOfRange)?;
+            .ok_or(BufferError::Range(BufferRangeError::OutOfRange))?;
         if end > buf.byte_len {
-            return Err(BufferError::OutOfRange);
+            return Err(BufferError::Range(BufferRangeError::OutOfRange));
         }
         if !data.is_empty() {
             let fields = handle.fields();
@@ -204,7 +205,7 @@ impl ModStorageBuffers {
                 .offset
                 .is_multiple_of(u64::from(device_limits.min_storage_buffer_offset_alignment))
         {
-            return Err(BufferError::InvalidAlignment);
+            return Err(BufferError::Range(BufferRangeError::InvalidAlignment));
         }
         if slice.length < u64::from(min_size) {
             return Err(BufferError::BelowMinSize);
@@ -215,9 +216,9 @@ impl ModStorageBuffers {
         let end = slice
             .offset
             .checked_add(slice.length)
-            .ok_or(BufferError::OutOfRange)?;
+            .ok_or(BufferError::Range(BufferRangeError::OutOfRange))?;
         if end > buf.byte_len {
-            return Err(BufferError::OutOfRange);
+            return Err(BufferError::Range(BufferRangeError::OutOfRange));
         }
         Ok(ResolvedStorageRange {
             id: slice.buffer.fields().generation,
@@ -379,7 +380,7 @@ mod tests {
         );
         assert_eq!(
             store.create(&device, None, &StorageBufferDescriptor::new(6)),
-            Err(BufferError::InvalidAlignment)
+            Err(BufferError::Range(BufferRangeError::InvalidAlignment))
         );
         assert_eq!(
             store.create(
@@ -392,19 +393,19 @@ mod tests {
         // write_range: alignment, range, then queued in order and dropped by release.
         assert_eq!(
             store.write_range(None, handle, 2, &[0; 4]),
-            Err(BufferError::InvalidAlignment)
+            Err(BufferError::Range(BufferRangeError::InvalidAlignment))
         );
         assert_eq!(
             store.write_range(None, handle, 0, &[0; 6]),
-            Err(BufferError::InvalidAlignment)
+            Err(BufferError::Range(BufferRangeError::InvalidAlignment))
         );
         assert_eq!(
             store.write_range(None, handle, 4092, &[0; 8]),
-            Err(BufferError::OutOfRange)
+            Err(BufferError::Range(BufferRangeError::OutOfRange))
         );
         assert_eq!(
             store.write_range(None, handle, u64::MAX - 3, &[0; 8]),
-            Err(BufferError::OutOfRange)
+            Err(BufferError::Range(BufferRangeError::OutOfRange))
         );
         assert_eq!(
             store.write_range(Some("other"), handle, 0, &[0; 4]),
@@ -432,13 +433,13 @@ mod tests {
             store
                 .resolve(&limits, None, handle.slice(128, 16), 16)
                 .err(),
-            Some(BufferError::InvalidAlignment)
+            Some(BufferError::Range(BufferRangeError::InvalidAlignment))
         );
         assert_eq!(
             store
                 .resolve(&limits, None, handle.slice(3840, 512), 16)
                 .err(),
-            Some(BufferError::OutOfRange)
+            Some(BufferError::Range(BufferRangeError::OutOfRange))
         );
         assert_eq!(
             store.resolve(&limits, None, handle.slice(0, 0), 16).err(),

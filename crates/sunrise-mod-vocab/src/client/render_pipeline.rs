@@ -2005,6 +2005,34 @@ impl std::fmt::Display for HandleError {
 
 impl std::error::Error for HandleError {}
 
+/// Why a byte range of a retained GPU buffer was refused: the check [`MeshError::Range`] and
+/// [`BufferError::Range`] share, since a mesh's vertex and index data are buffers like a
+/// uniform or storage buffer (vanilla's `GpuBuffer`, which `RenderPass.setVertexBuffer` and
+/// `setIndexBuffer` bind).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: refusal of a local client retained GPU buffer range.
+pub enum BufferRangeError {
+    /// A byte offset, size or write length violates 4-byte alignment, or the alignment of a
+    /// vertex stride, an index, or a storage buffer range's offset (the device's
+    /// `min_storage_buffer_offset_alignment`).
+    InvalidAlignment,
+    /// A mesh buffer's length is zero, or `byte_offset + data.len()` exceeds the buffer's
+    /// capacity.
+    OutOfRange,
+}
+
+impl std::fmt::Display for BufferRangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidAlignment => "buffer offset, size, or data length is misaligned",
+            Self::OutOfRange => "buffer write or size is out of range",
+        })
+    }
+}
+
+impl std::error::Error for BufferRangeError {}
+
 /// Why a retained GPU [`MeshRef`] operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -2020,10 +2048,8 @@ pub enum MeshError {
     NoIndexBuffer,
     /// A vertex buffer stride is zero or not a multiple of 4.
     InvalidStride,
-    /// Byte offset, buffer size, or write length violates 4-byte, stride, or index alignment.
-    InvalidAlignment,
-    /// Buffer length is zero, or `byte_offset + data.len()` exceeds the buffer capacity.
-    OutOfRange,
+    /// A mesh buffer's offset, size or write length is misaligned, or out of range.
+    Range(BufferRangeError),
     /// Requested buffer size exceeds `device.limits().max_buffer_size`.
     ExceedsDeviceLimit,
 }
@@ -2036,8 +2062,7 @@ impl std::fmt::Display for MeshError {
             Self::InvalidBinding => "invalid vertex buffer binding",
             Self::NoIndexBuffer => "mesh has no index buffer",
             Self::InvalidStride => "vertex buffer stride must be non-zero and a multiple of 4",
-            Self::InvalidAlignment => "mesh buffer size, offset, or data length is misaligned",
-            Self::OutOfRange => "mesh buffer write or size is out of range",
+            Self::Range(error) => return std::fmt::Display::fmt(error, f),
             Self::ExceedsDeviceLimit => "mesh buffer size exceeds device max_buffer_size",
         })
     }
@@ -2656,12 +2681,10 @@ pub enum BufferError {
     Handle(HandleError),
     /// Buffer byte length was zero.
     Empty,
-    /// Byte offset or byte length is not 4-byte aligned (`wgpu::COPY_BUFFER_ALIGNMENT`), or a
-    /// storage buffer range's offset is not a multiple of the device's
-    /// `min_storage_buffer_offset_alignment`.
-    InvalidAlignment,
+    /// A byte offset or length is misaligned (`wgpu::COPY_BUFFER_ALIGNMENT`, or a storage
+    /// buffer range's offset against the device's `min_storage_buffer_offset_alignment`), or
     /// `byte_offset + bytes.len()` exceeds the buffer's capacity.
-    OutOfRange,
+    Range(BufferRangeError),
     /// Requested buffer size exceeds the active device's uniform/buffer binding limit.
     ExceedsDeviceLimit,
     /// A storage buffer range is longer than the device's `max_storage_buffer_binding_size`.
@@ -2677,8 +2700,7 @@ impl std::fmt::Display for BufferError {
             Self::Unavailable => "GPU renderer is unavailable",
             Self::Handle(error) => return std::fmt::Display::fmt(error, f),
             Self::Empty => "buffer size must be non-zero",
-            Self::InvalidAlignment => "buffer offset and byte length must be 4-byte aligned",
-            Self::OutOfRange => "buffer write exceeds buffer capacity",
+            Self::Range(error) => return std::fmt::Display::fmt(error, f),
             Self::ExceedsDeviceLimit => "buffer size exceeds active device limit",
             Self::ExceedsBindingLimit => "buffer range exceeds the device's storage binding limit",
             Self::BelowMinSize => "buffer range is shorter than the binding's min_size",

@@ -1,0 +1,13 @@
+ids = [
+    "type:BufferRangeError",
+    "type:BufferRangeError.InvalidAlignment",
+    "type:BufferRangeError.OutOfRange",
+    "type:MeshError.InvalidAlignment",
+    "type:MeshError.OutOfRange",
+    "type:MeshError.Range",
+    "type:BufferError.InvalidAlignment",
+    "type:BufferError.OutOfRange",
+    "type:BufferError.Range",
+]
+why = """A mesh's vertex and index data are retained GPU buffers, like uniform and storage buffers (vanilla's GpuBuffer, which RenderPass.setVertexBuffer and setIndexBuffer bind), so MeshError and BufferError no longer each carry their own InvalidAlignment and OutOfRange (#6001). Both gain Range(BufferRangeError) with BufferRangeError { InvalidAlignment, OutOfRange }, as they share HandleError."""
+migrate = """Match MeshError::Range(BufferRangeError::InvalidAlignment) where you matched MeshError::InvalidAlignment or BufferError::InvalidAlignment, and Range(BufferRangeError::OutOfRange) where you matched OutOfRange. A match on BufferRangeError needs a wildcard arm: it is non-exhaustive."""

@@ -8,7 +8,7 @@
 
 use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
-use mod_api::{BufferError, Identifier, PipelineDrawError, UniformBufferRef};
+use mod_api::{BufferError, BufferRangeError, Identifier, PipelineDrawError, UniformBufferRef};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Reserved view IDs for engine-owned textures (never issued to cached standalone views).
@@ -61,7 +61,7 @@ impl ModUniformBuffers {
             return Err(BufferError::Empty);
         }
         if !bytes.len().is_multiple_of(4) {
-            return Err(BufferError::InvalidAlignment);
+            return Err(BufferError::Range(BufferRangeError::InvalidAlignment));
         }
         let byte_len = bytes.len() as u64;
         let limit = device
@@ -98,13 +98,13 @@ impl ModUniformBuffers {
     ) -> Result<(), BufferError> {
         let buf = self.get_owned(owner, handle)?;
         if !byte_offset.is_multiple_of(4) || !bytes.len().is_multiple_of(4) {
-            return Err(BufferError::InvalidAlignment);
+            return Err(BufferError::Range(BufferRangeError::InvalidAlignment));
         }
         let end = u64::from(byte_offset)
             .checked_add(bytes.len() as u64)
-            .ok_or(BufferError::OutOfRange)?;
+            .ok_or(BufferError::Range(BufferRangeError::OutOfRange))?;
         if end > buf.byte_len {
-            return Err(BufferError::OutOfRange);
+            return Err(BufferError::Range(BufferRangeError::OutOfRange));
         }
         if !bytes.is_empty() {
             queue.write_buffer(&buf.buffer, u64::from(byte_offset), bytes);

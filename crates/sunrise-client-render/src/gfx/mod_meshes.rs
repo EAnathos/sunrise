@@ -9,8 +9,9 @@
 use super::handle_table::HandleTable;
 use mod_api::__private::game::Fields;
 use mod_api::{
-    DrawRange, IndexFormat, MAX_VERTEX_BINDINGS, MeshDescriptor, MeshDraw, MeshError, MeshRef,
-    PipelineDrawError, PrimitiveTopology, VERTEX_ALIGNMENT, VertexFormat, VertexStepMode,
+    BufferRangeError, DrawRange, IndexFormat, MAX_VERTEX_BINDINGS, MeshDescriptor, MeshDraw,
+    MeshError, MeshRef, PipelineDrawError, PrimitiveTopology, VERTEX_ALIGNMENT, VertexFormat,
+    VertexStepMode,
 };
 use std::collections::BTreeSet;
 
@@ -291,13 +292,13 @@ pub(crate) fn wgpu_index_format(format: IndexFormat) -> wgpu::IndexFormat {
 
 fn validate_write_range(byte_offset: u64, data_len: usize, byte_len: u64) -> Result<(), MeshError> {
     if !byte_offset.is_multiple_of(4) || !data_len.is_multiple_of(4) {
-        return Err(MeshError::InvalidAlignment);
+        return Err(MeshError::Range(BufferRangeError::InvalidAlignment));
     }
     let end = byte_offset
         .checked_add(data_len as u64)
-        .ok_or(MeshError::OutOfRange)?;
+        .ok_or(MeshError::Range(BufferRangeError::OutOfRange))?;
     if end > byte_len {
-        return Err(MeshError::OutOfRange);
+        return Err(MeshError::Range(BufferRangeError::OutOfRange));
     }
     Ok(())
 }
@@ -317,10 +318,10 @@ fn build_buffers(
             return Err(MeshError::InvalidStride);
         }
         if vb.byte_len == 0 {
-            return Err(MeshError::OutOfRange);
+            return Err(MeshError::Range(BufferRangeError::OutOfRange));
         }
         if vb.byte_len % u64::from(vb.stride) != 0 || vb.byte_len % 4 != 0 {
-            return Err(MeshError::InvalidAlignment);
+            return Err(MeshError::Range(BufferRangeError::InvalidAlignment));
         }
         if vb.byte_len > limit {
             return Err(MeshError::ExceedsDeviceLimit);
@@ -331,11 +332,11 @@ fn build_buffers(
     }
     if let Some(idx) = &desc.indices {
         if idx.byte_len == 0 {
-            return Err(MeshError::OutOfRange);
+            return Err(MeshError::Range(BufferRangeError::OutOfRange));
         }
         let elem = u64::from(idx.format.byte_size());
         if idx.byte_len % elem != 0 || idx.byte_len % 4 != 0 {
-            return Err(MeshError::InvalidAlignment);
+            return Err(MeshError::Range(BufferRangeError::InvalidAlignment));
         }
         if idx.byte_len > limit {
             return Err(MeshError::ExceedsDeviceLimit);
