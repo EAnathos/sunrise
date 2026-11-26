@@ -1,3 +1,4 @@
 sunrise-client game::mount_menu::tests::vetoed_local_mount_open_keeps_the_chest_receiver lib daily child-process
 sunrise-client game::remote::tests::menu_packets_tests::a_new_window_opens_and_closes_even_with_inventory_already_showing lib daily child-process
 sunrise-client game::remote::tests::menu_packets_tests::redirect_to_pause_dismisses_the_received_container_once lib daily child-process
+sunrise-client game::remote::tests::menu_packets_tests::redirect_to_pause_dismisses_the_received_lectern_before_init lib daily child-process

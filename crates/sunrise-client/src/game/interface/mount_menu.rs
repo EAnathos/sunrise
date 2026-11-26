@@ -616,7 +616,10 @@ mod tests {
             in_own_process,
             native_entity_refs::tests::{fixture_root, with_game_role},
         };
-        use mod_api::{ClientHost, Hooks, ModEntry, ScreenOpening, ScreenOpeningEvent};
+        use mod_api::{
+            ClientHost, Hooks, ModEntry, ScreenClosingEvent, ScreenInitPostEvent, ScreenOpening,
+            ScreenOpeningEvent, client::widgets::TextField,
+        };
         use std::sync::{Arc, Mutex};
         use sunrise_client::{
             chunk::Chunk,
@@ -625,16 +628,22 @@ mod tests {
         };
         use sunrise_core::geometry::Vec3;
 
-        struct VetoMount(Arc<Mutex<Option<[f32; 4]>>>);
+        struct ObserveMount {
+            vetoed_chest: Arc<Mutex<Option<[f32; 4]>>>,
+            phases: Arc<Mutex<Vec<&'static str>>>,
+        }
         #[mod_api::__subscriptions]
-        impl Hooks for VetoMount {
+        impl Hooks for ObserveMount {
             fn screen_opening(
                 &self,
                 _: &dyn ClientHost,
                 event: &mut ScreenOpeningEvent<'_>,
             ) -> Option<ScreenOpening> {
-                // Chested donkey: 36 player slots, saddle, and 5x3 chest slots.
-                if event.new.id != "inventory" || event.new.slots != 52 {
+                self.phases.lock().unwrap().push("opening");
+                let mut vetoed_chest = self.vetoed_chest.lock().unwrap();
+                // Veto the first attempt to open the chested donkey: 36 player slots,
+                // saddle, and 5x3 chest slots.
+                if vetoed_chest.is_some() || event.new.id != "inventory" || event.new.slots != 52 {
                     return None;
                 }
                 assert_eq!(event.current.id, "inventory");
@@ -643,8 +652,22 @@ mod tests {
                 assert!(event.new.menu.is_none());
                 assert!(event.new.title.is_none());
                 assert_eq!(event.new.rect[2..], [176.0, 166.0]);
-                *self.0.lock().unwrap() = Some(event.current.rect);
+                *vetoed_chest = Some(event.current.rect);
                 Some(ScreenOpening::Cancel)
+            }
+
+            fn screen_closing(&self, _: &dyn ClientHost, _: &mut ScreenClosingEvent<'_>) {
+                self.phases.lock().unwrap().push("closing");
+            }
+
+            fn screen_init_post(&self, _: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+                self.phases.lock().unwrap().push("init");
+                if event.screen.id == "inventory" && event.screen.slots == 52 {
+                    let field = event
+                        .widgets
+                        .add_text_field(TextField::new([10.0, 20.0, 80.0, 20.0], 32));
+                    assert!(event.widgets.set_initial_focus(field));
+                }
             }
         }
 
@@ -652,9 +675,13 @@ mod tests {
             "game::mount_menu::tests::vetoed_local_mount_open_keeps_the_chest_receiver",
             || {
                 let looked_at = Arc::new(Mutex::new(None));
+                let phases = Arc::new(Mutex::new(Vec::new()));
                 let mods = vec![ModEntry::new(
-                    "veto_mount",
-                    Box::new(VetoMount(looked_at.clone())),
+                    "observe_mount",
+                    Box::new(ObserveMount {
+                        vetoed_chest: looked_at.clone(),
+                        phases: phases.clone(),
+                    }),
                 )];
                 mod_platform::testing::with_mods(mods.into(), || {
                     with_game_role(fixture_root(), ExecutionRole::Client, |game| {
@@ -717,6 +744,25 @@ mod tests {
                         assert_eq!(game.carried, carried);
                         assert_eq!(game.craft_size, craft_size);
                         assert_eq!(game.craft_grid, craft);
+
+                        phases.lock().unwrap().clear();
+                        game.station_command(&["mount-menu"]).unwrap();
+                        assert_eq!(game.mount_menu.opened_mob(), Some(41));
+                        assert_eq!(*phases.lock().unwrap(), ["opening", "closing", "init"]);
+                        let instance = game.screen_state.screen_instance;
+                        let widget = game.screen_state.widgets.focused_id().unwrap();
+                        let focus = game.pad.menu.focus.unwrap();
+                        assert!(game.mount_slot(CHEST).is_none());
+                        let stack = ItemStack::new("minecraft:stone", 1);
+                        game.mobs[0].extra.items = vec![Some(stack.clone())];
+
+                        phases.lock().unwrap().clear();
+                        game.station_command(&["mount-menu"]).unwrap();
+                        assert!(phases.lock().unwrap().is_empty());
+                        assert_eq!(game.screen_state.screen_instance, instance);
+                        assert_eq!(game.screen_state.widgets.focused_id(), Some(widget));
+                        assert_eq!(game.pad.menu.focus, Some(focus));
+                        assert_eq!(game.mount_slot(CHEST).as_ref(), Some(&stack));
                     });
                 });
             },

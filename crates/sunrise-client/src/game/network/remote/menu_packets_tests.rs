@@ -155,6 +155,90 @@ fn redirect_to_pause_dismisses_the_received_container_once() {
 
 #[test]
 #[ignore = "daily"]
+fn redirect_to_pause_dismisses_the_received_lectern_before_init() {
+    use mod_api::{
+        ClientHost, Hooks, ModEntry, ScreenInitPostEvent, ScreenOpening, ScreenOpeningEvent,
+        ScreenTarget,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct RedirectLectern(Arc<Mutex<Vec<Option<usize>>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for RedirectLectern {
+        fn screen_opening(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            if event.new.id != "lectern" {
+                return None;
+            }
+            let menu = host.local_player().unwrap().container_menu(host).unwrap();
+            assert_eq!(menu.slot(host, 0).unwrap().unwrap().count(), 2);
+            Some(ScreenOpening::Vanilla(ScreenTarget::Pause))
+        }
+
+        fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            if event.screen.id == "paused" {
+                let slots = host
+                    .local_player()
+                    .and_then(|player| player.container_menu(host))
+                    .and_then(|menu| menu.slot_count(host));
+                self.0.lock().unwrap().push(slots);
+            }
+        }
+    }
+
+    in_own_process(
+        "game::remote::tests::menu_packets_tests::redirect_to_pause_dismisses_the_received_lectern_before_init",
+        || {
+            let pause_banks = Arc::new(Mutex::new(Vec::new()));
+            let mods = vec![ModEntry::new(
+                "redirect_lectern",
+                Box::new(RedirectLectern(pause_banks.clone())),
+            )];
+            mod_platform::testing::with_mods(mods.into(), || {
+                with_client_game(|game| {
+                    let mut reader = logged_in(game);
+                    game.remote.as_mut().unwrap().level_load.finish();
+                    open_packet(game, 7, "minecraft:generic_9x3");
+                    let copy = game.container.unwrap();
+                    let stone = game.item_id("minecraft:stone");
+                    assert_ne!(stone, 0);
+                    game.handle_packet(C::ContainerSetSlot(ContainerSetSlot {
+                        container: 7,
+                        slot: 0,
+                        state: 1,
+                        item: Some(Stack::new(stone, 2)),
+                    }))
+                    .unwrap();
+
+                    let lectern = 8;
+                    open_packet(game, lectern, "minecraft:lectern");
+                    // The listener sees the restored player bank, not the old chest or
+                    // an installed lectern (whose menu isn't exposed by ClientHost).
+                    assert_eq!(*pause_banks.lock().unwrap(), [Some(46)]);
+                    assert_eq!(game.screen, Screen::Paused);
+                    assert_eq!(game.remote_menu_id(), 0);
+                    assert!(game.book.is_none());
+                    assert!(game.container.is_none());
+                    assert!(game.world.block_entities[&copy].slots()[0].is_none());
+                    let closes: Vec<_> = packets_through_pong(game, &mut reader)
+                        .into_iter()
+                        .filter_map(|packet| match packet {
+                            S::ContainerClose(close) => Some(close.container),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(closes, [lectern]);
+                });
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn a_new_window_opens_and_closes_even_with_inventory_already_showing() {
     use mod_api::{
         ClientHost, Hooks, ModEntry, ScreenClosingEvent, ScreenInitPostEvent, ScreenOpening,
