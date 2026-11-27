@@ -68,10 +68,8 @@ impl<'a, 'w> Resolver<'a, 'w> {
                 let targets = self.resolve(target);
                 self.resolve(dye)
                     .iter()
-                    // getOrDefault(DYE, WHITE)
-                    .map(|stack| {
+                    .filter_map(|stack| {
                         sunrise_client::crafting::preview_dye(stack, items.get(&stack.item))
-                            .unwrap_or(0)
                     })
                     .flat_map(|dye| targets.iter().map(move |stack| dye_stack(stack, dye)))
                     // SlotDisplay.applyDemoTransformation cycles targets fastest,
