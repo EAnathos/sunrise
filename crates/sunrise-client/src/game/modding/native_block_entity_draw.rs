@@ -1955,8 +1955,10 @@ impl Game<'_> {
     }
     /// Keeps what this call drew, with neither `native_block_entity_submit` nor
     /// `native_block_entity_render_bounding_box` called until its state, block entity,
-    /// light or resource packs change. Parts marked with `spin` keep turning on the
-    /// animation clock; other geometry stays as submitted. Do not bake frame-dependent
+    /// light or resource packs change, or the font's glyph atlas is reset. A kept draw that is
+    /// not shown for 100 game ticks is dropped, and one that leaves no room for one more quad in
+    /// the entity batch, an exactly full one included, is not kept. Parts marked with `spin`
+    /// keep turning on the animation clock; other geometry stays as submitted. Do not bake frame-dependent
     /// values into kept vertices: item glint and time-dependent item models stop
     /// where they were, and neighboring blocks do not invalidate the cache.
     pub(super) fn native_draw_keep(&self, draw: &mut BlockEntityDraw) {
@@ -2193,7 +2195,8 @@ impl Game<'_> {
     /// lowers an API `BlockState` to `BlockStateId` before calling here). A
     /// moving part that is not a block is a standalone model
     /// (`native_draw_model`). Returns `false` without emitting vertices when
-    /// `state` is not in the active block registry.
+    /// `state` is not in the active block registry. Faces past the draw scope's quad budget
+    /// are left out, as `native_draw_model`'s are.
     pub(super) fn native_draw_block(
         &self,
         draw: &mut BlockEntityDraw,
@@ -2204,13 +2207,15 @@ impl Game<'_> {
         };
         let start = draw.vertices.len();
         let light = draw.element_ambient();
+        let room = draw.quad_scope().remaining_quads();
         super::minecarts::emit_model_faces(
-            model.prepared.iter().map(|&face| (face, light)),
+            model.prepared.iter().take(room).map(|&face| (face, light)),
             draw.pose(),
             true,
             |index| model.tints.get(&index).copied(),
             &mut draw.vertices,
         );
+        draw.quad_scope().retain_valid_since(start);
         draw.drawn_since(start, BlockEntityDraw::cell_centre, draw.light & 0xffff);
         draw.crumbling_since(start);
         true

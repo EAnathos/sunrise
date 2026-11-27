@@ -268,7 +268,12 @@ pub trait BlockEntityDrawContext {
     }
     /// Keeps what this call drew, with neither `block_entity_submit` nor
     /// `block_entity_render_bounding_box` called until its state, block entity,
-    /// light or resource packs change. Parts marked with `spin` keep turning on the
+    /// light or resource packs change, or the font's glyph atlas is reset (text drawn with
+    /// `text` is submitted again then). A kept draw that is not shown for 100 game ticks is
+    /// dropped (checked once every 100 ticks) and submitted again when it next draws. A draw
+    /// that leaves no room for one more quad in the frame's combined entity batch, one that
+    /// exactly fills it included, is not kept: it may have been cut short, so it is submitted
+    /// again each frame until it leaves room. Parts marked with `spin` keep turning on the
     /// animation clock (`animation_time`); other geometry stays as submitted. Do not bake frame-dependent
     /// values into kept vertices: item glint and time-dependent item models stop
     /// where they were, and neighboring blocks do not invalidate the cache.
