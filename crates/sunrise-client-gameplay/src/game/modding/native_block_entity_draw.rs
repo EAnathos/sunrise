@@ -2050,8 +2050,10 @@ impl crate::game::ClientGame<'_> {
     }
     /// Keeps what this call drew, with neither `native_block_entity_submit` nor
     /// `native_block_entity_render_bounding_box` called until its state, block entity,
-    /// light or resource packs change. Parts marked with `spin` keep turning on the
-    /// animation clock; other geometry stays as submitted. Do not bake frame-dependent
+    /// light or resource packs change, or the font's glyph atlas is reset. A kept draw that is
+    /// not shown for 100 game ticks is dropped, and one that leaves no room for one more quad in
+    /// the entity batch, an exactly full one included, is not kept. Parts marked with `spin`
+    /// keep turning on the animation clock; other geometry stays as submitted. Do not bake frame-dependent
     /// values into kept vertices: item glint and time-dependent item models stop
     /// where they were, and neighboring blocks do not invalidate the cache.
     pub(in crate::game) fn native_draw_keep(&self, draw: &mut BlockEntityDraw) {
@@ -2304,7 +2306,8 @@ impl crate::game::ClientGame<'_> {
     /// lowers an API `BlockState` to `BlockStateId` before calling here). A
     /// moving part that is not a block is a standalone model
     /// (`native_draw_model`). Returns `false` without emitting vertices when
-    /// `state` is not in the active block registry.
+    /// `state` is not in the active block registry. Faces past the draw scope's quad budget
+    /// are left out, as `native_draw_model`'s are.
     pub(in crate::game) fn native_draw_block(
         &self,
         draw: &mut BlockEntityDraw,
@@ -2315,13 +2318,15 @@ impl crate::game::ClientGame<'_> {
         };
         let start = draw.vertices.len();
         let light = draw.element_ambient();
+        let room = draw.quad_scope().remaining_quads();
         crate::game::client_side::minecarts_client::emit_model_faces(
-            model.prepared.iter().map(|&face| (face, light)),
+            model.prepared.iter().take(room).map(|&face| (face, light)),
             draw.pose(),
             true,
             |index| model.tints.get(&index).copied(),
             &mut draw.vertices,
         );
+        draw.quad_scope().retain_valid_since(start);
         draw.drawn_since(start, BlockEntityDraw::cell_centre, draw.light & 0xffff);
         draw.crumbling_since(start);
         true
@@ -4293,6 +4298,53 @@ pub mod tests {
             faces[0] = Some(mod_api::CubeFace::new("mymod:block/missing"));
             assert!(!drawn.cube([0.0; 3], [16.0; 3], faces, 0xFFFFFF));
             assert_eq!(surface.vertices.len(), 4, "the casing face alone");
+        });
+    }
+
+    /// `ClientGame::native_draw_block` is admitted by the draw's quad scope as `native_draw_model`
+    /// is: a scope at its budget takes none of the block's faces and records nothing, and one
+    /// with room for part of it takes the faces that fit, whole quads only.
+    #[cfg(test)]
+    #[test]
+    #[ignore = "daily"]
+    fn draw_block_stays_within_the_scopes_quad_budget() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::native_block_entity_draw::tests::draw_block_stays_within_the_scopes_quad_budget",
+            "SUNRISE_BLOCK_DRAW_BUDGET_CHILD",
+            &["case"],
+        ) {
+            return;
+        }
+        use mod_api::{BlockState, HostBlockStates, StateConstraint};
+        use sunrise_client::gfx::EntityQuadCapacity;
+        use sunrise_gameplay_common::game::api_values::TryIntoEngine;
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let log_key = game.block_key("minecraft:oak_log").expect("oak_log key");
+            let log = BlockState::of(
+                &game.block_states(),
+                log_key,
+                &[StateConstraint::new("axis", "y")],
+            )
+            .expect("oak_log[axis=y]");
+            let log: BlockStateId = log.try_into_engine(&()).expect("engine id");
+            let capacity =
+                EntityQuadCapacity::from_max_buffer_size(EntityQuadCapacity::VERTEX_QUAD_BYTES * 8);
+
+            let mut roomy = draw().with_quad_budget(capacity, 0);
+            assert!(game.native_draw_block(&mut roomy, log));
+            assert_eq!(roomy.vertices.len(), 24, "an upright oak_log has 6 faces");
+
+            let mut full = draw().with_quad_budget(capacity, 8);
+            assert!(game.native_draw_block(&mut full, log));
+            assert!(
+                full.vertices.is_empty(),
+                "a scope at its budget records nothing"
+            );
+
+            let mut two = draw().with_quad_budget(capacity, 6);
+            assert!(game.native_draw_block(&mut two, log));
+            assert_eq!(two.vertices.len(), 8, "the two faces that fit");
         });
     }
 

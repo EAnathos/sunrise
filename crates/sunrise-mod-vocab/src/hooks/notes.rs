@@ -1700,7 +1700,7 @@ game `Host`, handle constructors or transactions. Declarations still go on each 
   `glowing` (a nixie tube), ringed with `outline` when given; `text_width` measures it, styles included, to centre it).   Parts drawn after `spin` turn on the client's animation clock (`animation_time`) and are lit where they turn to. Sprites are the atlas's:
   `<ns>:block/...` and `block/...`, and a content mod's `assets/<ns>/textures/entity/` as `<ns>:entity/...`. Culling uses the bounds
   `block_entity_render_bounding_box` gives (NeoForge's `getRenderBoundingBox`): the block with a block of margin
-  unless the mod widens them, or never culled when a bound is infinite. Both run every frame for every one in view: keep
+  unless the mod widens them, or never frustum-culled when a bound is infinite (the view distance still applies). Both run every frame for every one in view: keep
   them cheap.
 
 - Bone meal on a mod block, the `BonemealableBlock` three questions a block nothing in Sunrise knows one for
