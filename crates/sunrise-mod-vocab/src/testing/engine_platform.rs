@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 pub type RegisterGameKeys =
     fn(Vec<String>, &[&str], &RuleSchema<'_>, fn(&DimensionSettings) -> bool);
 
+// exhaustive: the platform test support supplies every callback when it installs the socket.
+// hidden: platform-owned instrumentation plumbing, not a mod authoring surface.
+#[doc(hidden)]
 pub struct EngineTestPlatform {
     pub register_game_keys: RegisterGameKeys,
     pub install_parts_fixture: fn(&[ModEntry]) -> Result<(), Vec<String>>,

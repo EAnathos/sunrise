@@ -19,7 +19,6 @@ GUARDED = (
     "crates/sunrise-client-gameplay/src/game/host/draw.rs",
     "crates/sunrise-client-gameplay/src/game/host/draw_client.rs",
     "crates/sunrise-client-gameplay/src/game/modding/native_block_entity_draw.rs",
-    "crates/sunrise-gameplay-common/src/game/modding/native_block_entity_draw.rs",
 )
 ACCESS = re.compile(r"\bself\s*\.\s*(?:game\s*\.\s*)?(?:client\s*\.\s*)?renderer\b")
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)

@@ -34,6 +34,7 @@ CRATES = ('sunrise-mod-api', 'sunrise-mod-vocab')
 PLATFORM_SOCKET_FILES = frozenset(
     'crates/sunrise-mod-vocab/src/' + file for file in (
         '__private/platform.rs',
+        'testing/engine_platform.rs',
         'dispatch_scope.rs',
         'parts/registration_access.rs',
         'content/crash.rs',

@@ -40,7 +40,7 @@ def main():
                lab.ROOT / 'crates/sunrise-client-gameplay/src/game/interface/debug_options.rs',
                lab.ROOT / 'crates/sunrise-client-gameplay/src/game/interface/debug_keys.rs',
                lab.ROOT / 'crates/sunrise-client-gameplay/src/game/interface/ime.rs',
-               lab.ROOT / 'crates/sunrise-gameplay-common/src/game/interface/screen_backgrounds.rs']
+               lab.ROOT / 'crates/sunrise-client-gameplay/src/game/interface/screen_backgrounds.rs']
     hashes = base.source_hashes(sources)
 
     def run(command, label, **kwargs):
