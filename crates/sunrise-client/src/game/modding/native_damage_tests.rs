@@ -2521,6 +2521,18 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
             direct: 912,
             direct_type: None,
         });
+        for (index, (got, want)) in heard.sources.iter().zip(&expected).enumerate() {
+            eprintln!(
+                "DIAG[native_damage] target={target:?} owner={owner:?} gone={gone} hook#{index} {}: got={got:?} want={want:?} equal={}",
+                want.phase,
+                got == want,
+            );
+        }
+        eprintln!(
+            "DIAG[native_damage] target={target:?} owner={owner:?}: heard {} source(s), expected {}",
+            heard.sources.len(),
+            expected.len()
+        );
         assert_eq!(
             heard.sources, expected,
             "target {target:?}, owner {owner:?}"
