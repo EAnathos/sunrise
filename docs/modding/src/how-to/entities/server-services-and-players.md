@@ -31,6 +31,12 @@ the local chat HUD and history. It sends no packet and does not fire
 `client_chat_received`. Handle its `Result<(), mod_api::TextFormError>`: text
 exceeding the boundary's size or nesting limits is refused before reaching the HUD.
 
+To keep one status line current instead of adding a new line each time, use
+`host.chat_line_tagged(tag, text)?`: the mod's line under `tag` takes the text in place, and
+`host.chat_remove_tagged(tag)` removes it from the chat and its history, returning how many lines
+went. Tags are scoped to the calling mod, so another mod's equal tag is another line. Their
+rustdoc on `NetworkClientHost` has the details (position, scrolled readers, the control socket).
+
 ## Running a command as an entity
 
 `host.commands().run_command` runs as the console. To run a line as a player or another entity instead, at a level
