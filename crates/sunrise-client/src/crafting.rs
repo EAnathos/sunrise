@@ -494,31 +494,34 @@ impl Special {
                 result,
             } => {
                 // DyedSlotDemo: the targets cycle fastest, 16 stacks at most.
+                // Only a stack with the dye component is shown as a dye and dyes.
                 let targets = &target.order;
-                // getOrDefault(DYE, WHITE)
-                let colors: Vec<u32> = dye
+                let dyes: Vec<(ItemStack, u32)> = dye
                     .resolved_stacks()
-                    .iter()
-                    .map(|stack| {
-                        let index = preview_dye(stack, items.get(&stack.item)).unwrap_or(0);
-                        crate::block_entity_render::DYES[index].1
+                    .into_iter()
+                    .filter_map(|stack| {
+                        let index = preview_dye(&stack, items.get(&stack.item))?;
+                        Some((stack, crate::block_entity_render::DYES[index].1))
                     })
                     .collect();
-                let all: Vec<ItemStack> = (0..targets.len() * colors.len())
+                let all: Vec<ItemStack> = (0..targets.len() * dyes.len())
                     .map(|i| {
                         let mut made = result.create();
                         made.item = Arc::from(targets[i % targets.len()].as_str());
-                        made.data_mut().dyed_color = Some(colors[i / targets.len()] as i32);
+                        made.data_mut().dyed_color = Some(dyes[i / targets.len()].1 as i32);
                         made
                     })
                     .take(16)
                     .collect();
                 let first = result.create();
-                vec![shown(
-                    Display::Shapeless(vec![target.clone(), dye.clone()]),
-                    first_of(&all, first),
-                    all,
-                )]
+                vec![BookDisplay {
+                    stacks: vec![(1, dyes.into_iter().map(|(stack, _)| stack).collect())],
+                    ..shown(
+                        Display::Shapeless(vec![target.clone(), dye.clone()]),
+                        first_of(&all, first),
+                        all,
+                    )
+                }]
             }
             Self::Imbue {
                 source,
