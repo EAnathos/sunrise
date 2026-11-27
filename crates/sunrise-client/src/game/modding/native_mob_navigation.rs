@@ -443,75 +443,97 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_supplied_path_refusal_names_its_cause() {
-        with_game(|game| {
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:zombie")
-                .unwrap()
-                .clone();
-            game.mobs
-                .push(Mob::new(99, kind, Vec3::new(3.5, 65.0, 3.5), 0.0));
-            let entity = game.entity(99).unwrap();
-            let mob = game.mob(entity).unwrap();
-            let node = |x: f64, y: f64, z: f64| PathNode { x, y, z };
-            assert_eq!(
-                mob.move_to_path(game, vec![node(f64::NAN, 65.0, 3.5)], 1.0),
-                Err(MoveToPathError::NotFinite)
-            );
-            assert_eq!(
-                mob.move_to_path(game, Vec::new(), 1.0),
-                Err(MoveToPathError::Empty),
-                "an empty path has no node left to follow"
-            );
-            assert_eq!(
-                mob.move_to_path(game, vec![node(3.5, 65.0, 3.5), node(4.5, 65.0, 3.5)], 1.0),
-                Ok(()),
-                "a path the navigation took answers Ok"
-            );
-            assert_eq!(mob.is_done(game), Some(false));
-            let stale = MobRef::new(EntityRef::new(
-                WorldEpoch::new(entity.epoch().get() + 1),
-                99,
-            ));
-            assert_eq!(
-                stale.move_to_path(game, vec![node(3.5, 65.0, 3.5)], 1.0),
-                Err(MoveToPathError::Unavailable)
-            );
-        });
+        crate::game::in_own_process(
+            "game::native_mob_navigation::tests::a_supplied_path_refusal_names_its_cause",
+            || {
+                with_game(|game| {
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let kind = game
+                        .res
+                        .mob_types()
+                        .get("minecraft:zombie")
+                        .unwrap()
+                        .clone();
+                    game.mobs
+                        .push(Mob::new(99, kind, Vec3::new(3.5, 65.0, 3.5), 0.0));
+                    let entity = game.entity(99).unwrap();
+                    let mob = game.mob(entity).unwrap();
+                    let node = |x: f64, y: f64, z: f64| PathNode { x, y, z };
+                    assert_eq!(
+                        mob.move_to_path(game, vec![node(f64::NAN, 65.0, 3.5)], 1.0),
+                        Err(MoveToPathError::NotFinite)
+                    );
+                    assert_eq!(
+                        mob.move_to_path(game, Vec::new(), 1.0),
+                        Err(MoveToPathError::Empty),
+                        "an empty path has no node left to follow"
+                    );
+                    assert_eq!(
+                        mob.move_to_path(
+                            game,
+                            vec![node(3.5, 65.0, 3.5), node(4.5, 65.0, 3.5)],
+                            1.0
+                        ),
+                        Ok(()),
+                        "a path the navigation took answers Ok"
+                    );
+                    assert_eq!(mob.is_done(game), Some(false));
+                    let stale = MobRef::new(EntityRef::new(
+                        WorldEpoch::new(entity.epoch().get() + 1),
+                        99,
+                    ));
+                    assert_eq!(
+                        stale.move_to_path(game, vec![node(3.5, 65.0, 3.5)], 1.0),
+                        Err(MoveToPathError::Unavailable)
+                    );
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn navigation_speed_is_the_paths_speed_modifier() {
-        with_game(|game| {
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:zombie")
-                .unwrap()
-                .clone();
-            game.mobs
-                .push(Mob::new(99, kind, Vec3::new(3.5, 65.0, 3.5), 0.0));
-            let entity = game.entity(99).unwrap();
-            let mob = game.mob(entity).unwrap();
-            // A fresh navigation has no path, so no speed was set for one.
-            assert_eq!(mob.navigation_speed(game), Some(0.0));
-            assert!(mob.set_navigation_speed(game, 1.25));
-            assert_eq!(mob.navigation_speed(game), Some(1.25));
-            assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
-            assert!(!mob.set_navigation_speed(game, f64::NAN));
-            assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
-            // Not the movement-speed attribute.
-            let attribute = game.mobs[0].movement_speed();
-            assert_ne!(attribute, 1.25);
-            let stale = MobRef::new(EntityRef::new(
-                WorldEpoch::new(entity.epoch().get() + 1),
-                99,
-            ));
-            assert_eq!(stale.navigation_speed(game), None);
-            assert!(!stale.set_navigation_speed(game, 1.0));
-            assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
-        });
+        crate::game::in_own_process(
+            "game::native_mob_navigation::tests::navigation_speed_is_the_paths_speed_modifier",
+            || {
+                with_game(|game| {
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let kind = game
+                        .res
+                        .mob_types()
+                        .get("minecraft:zombie")
+                        .unwrap()
+                        .clone();
+                    game.mobs
+                        .push(Mob::new(99, kind, Vec3::new(3.5, 65.0, 3.5), 0.0));
+                    let entity = game.entity(99).unwrap();
+                    let mob = game.mob(entity).unwrap();
+                    // A fresh navigation has no path, so no speed was set for one.
+                    assert_eq!(mob.navigation_speed(game), Some(0.0));
+                    assert!(mob.set_navigation_speed(game, 1.25));
+                    assert_eq!(mob.navigation_speed(game), Some(1.25));
+                    assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
+                    assert!(!mob.set_navigation_speed(game, f64::NAN));
+                    assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
+                    // Not the movement-speed attribute.
+                    let attribute = game.mobs[0].movement_speed();
+                    assert_ne!(attribute, 1.25);
+                    let stale = MobRef::new(EntityRef::new(
+                        WorldEpoch::new(entity.epoch().get() + 1),
+                        99,
+                    ));
+                    assert_eq!(stale.navigation_speed(game), None);
+                    assert!(!stale.set_navigation_speed(game, 1.0));
+                    assert_eq!(game.mobs[0].ai.nav.speed_modifier, 1.25);
+                });
+            },
+        );
     }
 }

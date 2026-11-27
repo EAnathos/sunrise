@@ -309,6 +309,10 @@ mod tests {
                 super::super::native_entity_refs::tests::with_game(|game| {
                     // `entity_mount` is heard on a server thread.
                     game.options.dedicated = Some(Vec::new());
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
                     let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
                     game.mobs.push(Mob::new(80, pig, Vec3::ZERO, 0.0));
                     let player = super::super::native_player_death::tests::add_guest(game).entity();
@@ -345,25 +349,40 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_save_ejects_a_mob_riding_a_player() {
-        ejected(|game, _| {
-            let _ = game.save_entities(false);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_save_ejects_a_mob_riding_a_player",
+            || {
+                ejected(|game, _| {
+                    let _ = game.save_entities(false);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_level_save_ejects_a_mob_riding_a_player() {
-        ejected(|game, _| {
-            let _ = game.save_level(true);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_level_save_ejects_a_mob_riding_a_player",
+            || {
+                ejected(|game, _| {
+                    let _ = game.save_level(true);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_autosave_ejects_a_mob_riding_a_player() {
-        ejected(|game, _| {
-            let _ = game.save_game_with(false);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::an_autosave_ejects_a_mob_riding_a_player",
+            || {
+                ejected(|game, _| {
+                    let _ = game.save_game_with(false);
+                });
+            },
+        );
     }
 
     /// `save-all` from the control channel: the save staged across event-loop turns,
@@ -371,70 +390,90 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_staged_save_ejects_a_mob_riding_a_player() {
-        ejected(|game, _| {
-            // The entity stage runs once per loaded chunk, as the unload save's fixture has one.
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(sunrise_client::chunk::Chunk::empty(0, 0)),
-            );
-            let (reply, _answer) = std::sync::mpsc::channel();
-            game.begin_control_save(true, reply).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while game.pending_save.is_some() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the save did not finish"
-                );
-                let _ = game.poll_closing_save();
-            }
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_staged_save_ejects_a_mob_riding_a_player",
+            || {
+                ejected(|game, _| {
+                    let (reply, _answer) = std::sync::mpsc::channel();
+                    game.begin_control_save(true, reply).unwrap();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    while game.pending_save.is_some() {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "the save did not finish"
+                        );
+                        let _ = game.poll_closing_save();
+                    }
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_unload_save_ejects_a_mob_riding_a_player() {
-        ejected(|game, _| {
-            let keys = [(0, 0)].into_iter().collect();
-            let (records, _) = game.unloading_entity_snapshots(&keys);
-            game.save.save_entities_later(records).unwrap();
-            game.remove_unloading_entities(&keys);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::an_unload_save_ejects_a_mob_riding_a_player",
+            || {
+                ejected(|game, _| {
+                    let keys = [(0, 0)].into_iter().collect();
+                    let (records, _) = game.unloading_entity_snapshots(&keys);
+                    game.save.save_entities_later(records).unwrap();
+                    game.remove_unloading_entities(&keys);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_logout_ejects_a_mob_riding_the_player() {
-        ejected(|game, _| {
-            let host = game.lan.as_mut().unwrap();
-            host.hub.guests.update(0, |g| g.placed = true);
-            // The hub takes a guest out of its list before it reports the leave.
-            let guest = host.hub.guests.remove(0);
-            let event = sunrise_client::lan::hub::HostEvent::Left(Box::new(guest));
-            let host = game.lan.take().unwrap();
-            game.lan = game.lan_process_events(host, [event], &[], [0.5, 64.0, 0.5]);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_logout_ejects_a_mob_riding_the_player",
+            || {
+                ejected(|game, _| {
+                    let host = game.lan.as_mut().unwrap();
+                    host.hub.guests.update(0, |g| g.placed = true);
+                    // The hub takes a guest out of its list before it reports the leave.
+                    let guest = host.hub.guests.remove(0);
+                    let event = sunrise_client::lan::hub::HostEvent::Left(Box::new(guest));
+                    let host = game.lan.take().unwrap();
+                    game.lan = game.lan_process_events(host, [event], &[], [0.5, 64.0, 0.5]);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_death_ejects_a_mob_riding_the_player() {
-        ejected(|game, conn| {
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(0, |g| g.health = 0.0);
-            game.guest_die(0, conn);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_death_ejects_a_mob_riding_the_player",
+            || {
+                ejected(|game, conn| {
+                    game.lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .update(0, |g| g.health = 0.0);
+                    game.guest_die(0, conn);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_dimension_change_ejects_a_mob_riding_the_player() {
-        ejected(|game, conn| {
-            game.start_server_trip(conn, super::super::Dim::Nether, None);
-        });
+        crate::game::in_own_process(
+            "game::native_ride_player::tests::a_dimension_change_ejects_a_mob_riding_the_player",
+            || {
+                ejected(|game, conn| {
+                    game.start_server_trip(conn, super::super::Dim::Nether, None);
+                });
+            },
+        );
     }
 
     /// The piggyback pack's cases on a guest: the refusals, the seat on top of

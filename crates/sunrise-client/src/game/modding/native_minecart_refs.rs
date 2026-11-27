@@ -272,64 +272,83 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_furnace_carts_push_is_read_and_set_through_its_handle() {
-        with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            let furnace = spawn(game, 50, CartKind::Furnace);
-            let chest = spawn(game, 51, CartKind::Chest);
-            assert_eq!(game.minecart_push(furnace), Some([0.0, 0.0, 0.0]));
-            assert!(game.minecart_set_push(furnace, [0.5, 0.0, -0.5]));
-            assert_eq!(game.minecart_push(furnace), Some([0.5, 0.0, -0.5]));
-            assert_eq!(game.carts[0].push, Vec3::new(0.5, 0.0, -0.5));
-            // Not a furnace cart, or a push that isn't finite: refused.
-            assert_eq!(game.minecart_push(chest), None);
-            assert!(!game.minecart_set_push(chest, [0.5, 0.0, 0.0]));
-            assert!(!game.minecart_set_push(furnace, [f64::NAN, 0.0, 0.0]));
-            assert_eq!(game.minecart_push(furnace), Some([0.5, 0.0, -0.5]));
-        });
+        crate::game::in_own_process(
+            "game::native_minecart_refs::tests::a_furnace_carts_push_is_read_and_set_through_its_handle",
+            || {
+                with_game(|game| {
+                    game.options.dedicated = Some(Vec::new());
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let furnace = spawn(game, 50, CartKind::Furnace);
+                    let chest = spawn(game, 51, CartKind::Chest);
+                    assert_eq!(game.minecart_push(furnace), Some([0.0, 0.0, 0.0]));
+                    assert!(game.minecart_set_push(furnace, [0.5, 0.0, -0.5]));
+                    assert_eq!(game.minecart_push(furnace), Some([0.5, 0.0, -0.5]));
+                    assert_eq!(game.carts[0].push, Vec3::new(0.5, 0.0, -0.5));
+                    // Not a furnace cart, or a push that isn't finite: refused.
+                    assert_eq!(game.minecart_push(chest), None);
+                    assert!(!game.minecart_set_push(chest, [0.5, 0.0, 0.0]));
+                    assert!(!game.minecart_set_push(furnace, [f64::NAN, 0.0, 0.0]));
+                    assert_eq!(game.minecart_push(furnace), Some([0.5, 0.0, -0.5]));
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_carts_display_block_and_offset_round_trip_through_its_handle() {
-        with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            let cart = spawn(game, 60, CartKind::Chest);
-            assert_eq!(cart.custom_display_block(game), Some(None));
-            assert_eq!(cart.display_offset(game), Some(8));
-            let lit = game
-                .block_state_id("minecraft:furnace[facing=east,lit=true]")
-                .unwrap()
-                .try_into_api()
-                .unwrap();
-            assert!(cart.set_custom_display_block(game, Some(lit)));
-            assert!(cart.set_display_offset(game, 3));
-            assert_eq!(cart.custom_display_block(game), Some(Some(lit)));
-            assert_eq!(cart.display_offset(game), Some(3));
+        crate::game::in_own_process(
+            "game::native_minecart_refs::tests::a_carts_display_block_and_offset_round_trip_through_its_handle",
+            || {
+                with_game(|game| {
+                    game.options.dedicated = Some(Vec::new());
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let cart = spawn(game, 60, CartKind::Chest);
+                    assert_eq!(cart.custom_display_block(game), Some(None));
+                    assert_eq!(cart.display_offset(game), Some(8));
+                    let lit = game
+                        .block_state_id("minecraft:furnace[facing=east,lit=true]")
+                        .unwrap()
+                        .try_into_api()
+                        .unwrap();
+                    assert!(cart.set_custom_display_block(game, Some(lit)));
+                    assert!(cart.set_display_offset(game, 3));
+                    assert_eq!(cart.custom_display_block(game), Some(Some(lit)));
+                    assert_eq!(cart.display_offset(game), Some(3));
 
-            // Saved and loaded back as the same state and offset.
-            let saved = game.carts[0].to_nbt([0; 4], None, game.res.items());
-            let mut loaded = Minecart::from_nbt(&saved, 61, CartKind::Chest).unwrap();
-            super::super::minecarts::forget_unreadable_display(&mut loaded, |t| {
-                game.state_from_nbt(t).is_some()
-            });
-            game.carts.push(loaded);
-            let loaded = game.minecart(game.entity(61).unwrap()).unwrap();
-            assert_eq!(loaded.custom_display_block(game), Some(Some(lit)));
-            assert_eq!(loaded.display_offset(game), Some(3));
+                    // Saved and loaded back as the same state and offset.
+                    let saved = game.carts[0].to_nbt([0; 4], None, game.res.items());
+                    let mut loaded = Minecart::from_nbt(&saved, 61, CartKind::Chest).unwrap();
+                    super::super::minecarts::forget_unreadable_display(&mut loaded, |t| {
+                        game.state_from_nbt(t).is_some()
+                    });
+                    game.carts.push(loaded);
+                    let loaded = game.minecart(game.entity(61).unwrap()).unwrap();
+                    assert_eq!(loaded.custom_display_block(game), Some(Some(lit)));
+                    assert_eq!(loaded.display_offset(game), Some(3));
 
-            // A state the registry doesn't know is refused; None clears.
-            let invalid = mod_api::__private::block_state_from_ordinal(lit.block(), u16::MAX);
-            assert!(!cart.set_custom_display_block(game, Some(invalid)));
-            assert_eq!(cart.custom_display_block(game), Some(Some(lit)));
-            assert!(cart.set_custom_display_block(game, None));
-            assert_eq!(cart.custom_display_block(game), Some(None));
-            assert!(
-                game.carts[0]
-                    .to_nbt([0; 4], None, game.res.items())
-                    .get("DisplayState")
-                    .is_none()
-            );
-        });
+                    // A state the registry doesn't know is refused; None clears.
+                    let invalid =
+                        mod_api::__private::block_state_from_ordinal(lit.block(), u16::MAX);
+                    assert!(!cart.set_custom_display_block(game, Some(invalid)));
+                    assert_eq!(cart.custom_display_block(game), Some(Some(lit)));
+                    assert!(cart.set_custom_display_block(game, None));
+                    assert_eq!(cart.custom_display_block(game), Some(None));
+                    assert!(
+                        game.carts[0]
+                            .to_nbt([0; 4], None, game.res.items())
+                            .get("DisplayState")
+                            .is_none()
+                    );
+                });
+            },
+        );
     }
 
     #[test]
@@ -344,6 +363,10 @@ mod tests {
         }
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            crate::game::native_entity_refs::tests::fixture_resident_column(
+                &mut game.world,
+                (0, 0),
+            );
             let kinds = [
                 (CartKind::Rideable, MinecartKind::Rideable),
                 (CartKind::Chest, MinecartKind::Chest),

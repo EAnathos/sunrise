@@ -72,161 +72,174 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn reach_runs_from_the_eyes_to_the_closest_point_and_flight_follows_the_ability() {
-        with_guests(|game| {
-            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            let eye_y = 64.0 + 1.62;
-            let half = 0.44999998807907104;
-            let pig_at = |game: &mut crate::game::Game<'_>, id: u32, face: f64| {
-                let feet = Vec3::new(3.0 + face + half, eye_y - 0.45, 5.0);
-                game.mobs.push(Mob::new(id, kind.clone(), feet, 0.0));
-                let pig = game.entity(id).unwrap();
-                let [lo, _] = game.entity_bounding_box(pig).unwrap();
-                assert_eq!(lo[0], 3.0 + face, "pig {id}'s near face");
-                pig
-            };
-            // The fixture leaves the guest without a body, and a player's attributes live on
-            // it: give one, as a joined player's record keeps.
-            let body =
-                sunrise_client::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0))
+        crate::game::in_own_process(
+            "game::native_player_reach::tests::reach_runs_from_the_eyes_to_the_closest_point_and_flight_follows_the_ability",
+            || {
+                with_guests(|game| {
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                    let eye_y = 64.0 + 1.62;
+                    let half = 0.44999998807907104;
+                    let pig_at = |game: &mut crate::game::Game<'_>, id: u32, face: f64| {
+                        let feet = Vec3::new(3.0 + face + half, eye_y - 0.45, 5.0);
+                        game.mobs.push(Mob::new(id, kind.clone(), feet, 0.0));
+                        let pig = game.entity(id).unwrap();
+                        let [lo, _] = game.entity_bounding_box(pig).unwrap();
+                        assert_eq!(lo[0], 3.0 + face, "pig {id}'s near face");
+                        pig
+                    };
+                    // The fixture leaves the guest without a body, and a player's attributes live on
+                    // it: give one, as a joined player's record keeps.
+                    let body = sunrise_client::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(3.0, 64.0, 5.0),
+                    )
                     .unwrap();
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |guest| guest.motion = Some(Box::new(body)))
-                .unwrap();
-            let player = game.player(12).unwrap();
-            let reach = |game: &crate::game::Game<'_>, pig, rule| {
-                game.player_within_entity_reach(player, pig, rule)
-            };
-            let inside = pig_at(game, 900, -half);
-            let short = pig_at(game, 901, 5.5);
-            let six = pig_at(game, 902, 6.0);
-            let beyond = pig_at(game, 903, 6.5);
-            let seven = pig_at(game, 904, 7.0);
+                    game.lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .update_guest(12, |guest| guest.motion = Some(Box::new(body)))
+                        .unwrap();
+                    let player = game.player(12).unwrap();
+                    let reach = |game: &crate::game::Game<'_>, pig, rule| {
+                        game.player_within_entity_reach(player, pig, rule)
+                    };
+                    let inside = pig_at(game, 900, -half);
+                    let short = pig_at(game, 901, 5.5);
+                    let six = pig_at(game, 902, 6.0);
+                    let beyond = pig_at(game, 903, 6.5);
+                    let seven = pig_at(game, 904, 7.0);
 
-            assert_eq!(reach(game, short, EntityReach::Interact), Some(true));
-            assert_eq!(reach(game, six, EntityReach::Interact), Some(false));
-            assert_eq!(reach(game, beyond, EntityReach::Container), Some(true));
-            assert_eq!(reach(game, seven, EntityReach::Container), Some(false));
-            assert_eq!(reach(game, six, EntityReach::Attack), Some(true));
-            assert_eq!(reach(game, beyond, EntityReach::Attack), Some(false));
-            for rule in [
-                EntityReach::Interact,
-                EntityReach::Container,
-                EntityReach::Attack,
-            ] {
-                assert_eq!(
-                    reach(game, inside, rule),
-                    Some(true),
-                    "{rule:?}, eyes inside"
-                );
-            }
-            // Creative's +2 modifier gives range 5.0 to a real guest, including when
-            // read outside that guest's turn. The server adds the creative reach bonus in
-            // the player's tick step, not when the mode changes, so each mode change is
-            // followed by that tick step. These distances are literal box faces.
-            let tick_attributes = |game: &mut crate::game::Game<'_>| {
-                assert!(game.native_as_player_handle(player, |g| g.update_player_attributes()));
-            };
-            assert!(game.player_set_game_mode(player, GameMode::Creative));
-            tick_attributes(game);
-            let living = LivingRef::new(player.entity());
-            assert_eq!(
-                game.living_attribute_value(living, "minecraft:entity_interaction_range"),
-                Some(5.0)
-            );
-            let almost_eight = pig_at(game, 905, 7.5);
-            let eight = pig_at(game, 906, 8.0);
-            let beyond_eight = pig_at(game, 907, 8.5);
-            let nine = pig_at(game, 908, 9.0);
-            assert_eq!(reach(game, almost_eight, EntityReach::Interact), Some(true));
-            assert_eq!(reach(game, eight, EntityReach::Interact), Some(false));
-            assert_eq!(
-                reach(game, beyond_eight, EntityReach::Container),
-                Some(true)
-            );
-            assert_eq!(reach(game, nine, EntityReach::Container), Some(false));
-            assert_eq!(reach(game, eight, EntityReach::Attack), Some(true));
-            assert_eq!(reach(game, beyond_eight, EntityReach::Attack), Some(false));
-            assert!(game.player_set_game_mode(player, GameMode::Survival));
-            tick_attributes(game);
+                    assert_eq!(reach(game, short, EntityReach::Interact), Some(true));
+                    assert_eq!(reach(game, six, EntityReach::Interact), Some(false));
+                    assert_eq!(reach(game, beyond, EntityReach::Container), Some(true));
+                    assert_eq!(reach(game, seven, EntityReach::Container), Some(false));
+                    assert_eq!(reach(game, six, EntityReach::Attack), Some(true));
+                    assert_eq!(reach(game, beyond, EntityReach::Attack), Some(false));
+                    for rule in [
+                        EntityReach::Interact,
+                        EntityReach::Container,
+                        EntityReach::Attack,
+                    ] {
+                        assert_eq!(
+                            reach(game, inside, rule),
+                            Some(true),
+                            "{rule:?}, eyes inside"
+                        );
+                    }
+                    // Creative's +2 modifier gives range 5.0 to a real guest, including when
+                    // read outside that guest's turn. The server adds the creative reach bonus in
+                    // the player's tick step, not when the mode changes, so each mode change is
+                    // followed by that tick step. These distances are literal box faces.
+                    let tick_attributes = |game: &mut crate::game::Game<'_>| {
+                        assert!(
+                            game.native_as_player_handle(player, |g| g.update_player_attributes())
+                        );
+                    };
+                    assert!(game.player_set_game_mode(player, GameMode::Creative));
+                    tick_attributes(game);
+                    let living = LivingRef::new(player.entity());
+                    assert_eq!(
+                        game.living_attribute_value(living, "minecraft:entity_interaction_range"),
+                        Some(5.0)
+                    );
+                    let almost_eight = pig_at(game, 905, 7.5);
+                    let eight = pig_at(game, 906, 8.0);
+                    let beyond_eight = pig_at(game, 907, 8.5);
+                    let nine = pig_at(game, 908, 9.0);
+                    assert_eq!(reach(game, almost_eight, EntityReach::Interact), Some(true));
+                    assert_eq!(reach(game, eight, EntityReach::Interact), Some(false));
+                    assert_eq!(
+                        reach(game, beyond_eight, EntityReach::Container),
+                        Some(true)
+                    );
+                    assert_eq!(reach(game, nine, EntityReach::Container), Some(false));
+                    assert_eq!(reach(game, eight, EntityReach::Attack), Some(true));
+                    assert_eq!(reach(game, beyond_eight, EntityReach::Attack), Some(false));
+                    assert!(game.player_set_game_mode(player, GameMode::Survival));
+                    tick_attributes(game);
 
-            // A held component replaces the attribute: min 5, max 6, default margin
-            // 0.3. Float subtraction/addition before widening gives inclusive server
-            // limits 1.6999998092651367 and 9.300000190734863. Literal expectations
-            // pin both ends, inclusion, and the margin; no range helper supplies them.
-            let mut weapon = ItemStack::new("minecraft:stick", 1);
-            weapon.data_mut().set_other(
-                "minecraft:attack_range",
-                Some(Tag::Compound(
-                    [
-                        ("min_reach".into(), Tag::Float(5.0_f32.to_bits())),
-                        ("max_reach".into(), Tag::Float(6.0_f32.to_bits())),
-                    ]
-                    .into_iter()
-                    .collect(),
-                )),
-            );
-            assert!(game.living_set_hand_item(living, Hand::Main, Some(weapon)));
-            for (id, distance, expected) in [
-                (909, 1.5, false),
-                (910, 1.6999998092651367, true),
-                (911, 1.75, true),
-                (912, 9.25, true),
-                (913, 9.300000190734863, true),
-                (914, 9.5, false),
-            ] {
-                let pig = pig_at(game, id, distance);
-                assert_eq!(
-                    reach(game, pig, EntityReach::Attack),
-                    Some(expected),
-                    "distance {distance}"
-                );
-            }
-            // Interact still uses the attribute, not the main hand's attack range.
-            assert_eq!(reach(game, six, EntityReach::Interact), Some(false));
-            assert!(game.living_set_hand_item(living, Hand::Main, None));
+                    // A held component replaces the attribute: min 5, max 6, default margin
+                    // 0.3. Float subtraction/addition before widening gives inclusive server
+                    // limits 1.6999998092651367 and 9.300000190734863. Literal expectations
+                    // pin both ends, inclusion, and the margin; no range helper supplies them.
+                    let mut weapon = ItemStack::new("minecraft:stick", 1);
+                    weapon.data_mut().set_other(
+                        "minecraft:attack_range",
+                        Some(Tag::Compound(
+                            [
+                                ("min_reach".into(), Tag::Float(5.0_f32.to_bits())),
+                                ("max_reach".into(), Tag::Float(6.0_f32.to_bits())),
+                            ]
+                            .into_iter()
+                            .collect(),
+                        )),
+                    );
+                    assert!(game.living_set_hand_item(living, Hand::Main, Some(weapon)));
+                    for (id, distance, expected) in [
+                        (909, 1.5, false),
+                        (910, 1.6999998092651367, true),
+                        (911, 1.75, true),
+                        (912, 9.25, true),
+                        (913, 9.300000190734863, true),
+                        (914, 9.5, false),
+                    ] {
+                        let pig = pig_at(game, id, distance);
+                        assert_eq!(
+                            reach(game, pig, EntityReach::Attack),
+                            Some(expected),
+                            "distance {distance}"
+                        );
+                    }
+                    // Interact still uses the attribute, not the main hand's attack range.
+                    assert_eq!(reach(game, six, EntityReach::Interact), Some(false));
+                    assert!(game.living_set_hand_item(living, Hand::Main, None));
 
-            // A handle that names nothing real: None.
-            let stale = EntityRef::new(short.epoch(), 424242);
-            assert_eq!(reach(game, stale, EntityReach::Interact), None);
+                    // A handle that names nothing real: None.
+                    let stale = EntityRef::new(short.epoch(), 424242);
+                    assert_eq!(reach(game, stale, EntityReach::Interact), None);
 
-            // A guest of the hub whose level is the nether: another level, None.
-            use sunrise_client::lan::{Joined, PlayerSender, guest::Guest};
-            use sunrise_protocol::packets::configuration::ClientInformation;
-            let (tx, _rx) = std::sync::mpsc::channel();
-            use std::sync::atomic::{AtomicI32, AtomicUsize};
-            let mut guest = Guest::new(
-                Joined {
-                    conn: 9,
-                    uuid: 7777,
-                    name: "NetherGuest".to_owned(),
-                    properties: Vec::new(),
-                    info: ClientInformation::new(8),
-                    brand: String::new(),
-                    sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
-                    latency: Arc::new(AtomicI32::new(0)),
-                    address: "127.0.0.1:1".parse().unwrap(),
-                    expected: false,
-                },
-                777,
-                [0.0, 64.0, 0.0],
-                10,
-            );
-            guest.placed = true;
-            guest.dimension = "minecraft:the_nether".to_owned();
-            game.lan.as_mut().unwrap().hub.guests.push(guest);
-            game.reset_entity_residency();
-            let nether = game.entity(777).unwrap();
-            assert_eq!(reach(game, nether, EntityReach::Interact), None);
+                    // A guest of the hub whose level is the nether: another level, None.
+                    use sunrise_client::lan::{Joined, PlayerSender, guest::Guest};
+                    use sunrise_protocol::packets::configuration::ClientInformation;
+                    let (tx, _rx) = std::sync::mpsc::channel();
+                    use std::sync::atomic::{AtomicI32, AtomicUsize};
+                    let mut guest = Guest::new(
+                        Joined {
+                            conn: 9,
+                            uuid: 7777,
+                            name: "NetherGuest".to_owned(),
+                            properties: Vec::new(),
+                            info: ClientInformation::new(8),
+                            brand: String::new(),
+                            sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
+                            latency: Arc::new(AtomicI32::new(0)),
+                            address: "127.0.0.1:1".parse().unwrap(),
+                            expected: false,
+                        },
+                        777,
+                        [0.0, 64.0, 0.0],
+                        10,
+                    );
+                    guest.placed = true;
+                    guest.dimension = "minecraft:the_nether".to_owned();
+                    game.lan.as_mut().unwrap().hub.guests.push(guest);
+                    game.reset_entity_residency();
+                    let nether = game.entity(777).unwrap();
+                    assert_eq!(reach(game, nether, EntityReach::Interact), None);
 
-            assert_eq!(game.player_may_fly(player), Some(false));
-            let mut abilities = game.player_abilities(player).unwrap();
-            abilities.may_fly = true;
-            assert!(game.player_set_abilities(player, abilities));
-            assert_eq!(game.player_may_fly(player), Some(true));
-        });
+                    assert_eq!(game.player_may_fly(player), Some(false));
+                    let mut abilities = game.player_abilities(player).unwrap();
+                    abilities.may_fly = true;
+                    assert!(game.player_set_abilities(player, abilities));
+                    assert_eq!(game.player_may_fly(player), Some(true));
+                });
+            },
+        );
     }
 
     #[test]
