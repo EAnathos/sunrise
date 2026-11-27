@@ -83,67 +83,72 @@ fn wanted_position_moves_and_navigation_replaces_the_wish() {
 #[test]
 #[ignore = "daily"]
 fn wanted_position_names_invalid_inputs_and_refuses_unavailable_mobs() {
-    with_game(|game| {
-        sunrise_gameplay_common::game::test_fixtures::fixture_resident_column(
-            &mut game.world,
-            (0, 0),
-        );
-        let kind = game
-            .res
-            .mob_types()
-            .get("minecraft:zombie")
-            .unwrap()
-            .clone();
-        game.mobs.push(Mob::new(12, kind, Vec3::ZERO, 0.0));
-        let mob = game.mob(game.entity(12).unwrap()).unwrap();
-        assert_eq!(
-            mob.set_wanted_position(game, [10000.0, 80.0, -10000.0], -1.0),
-            Ok(true)
-        );
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            for axis in 0..3 {
-                let mut at = [0.0; 3];
-                at[axis] = bad;
-                assert_eq!(
-                    mob.set_wanted_position(game, at, 1.0),
-                    Err(WantedPositionError::NonFinitePosition)
+    sunrise_gameplay_common::game::in_own_process(
+        "cut_layout::game::server_side::native_mob_wanted_position_tests::wanted_position_names_invalid_inputs_and_refuses_unavailable_mobs",
+        || {
+            with_game(|game| {
+                sunrise_gameplay_common::game::test_fixtures::fixture_resident_column(
+                    &mut game.world,
+                    (0, 0),
                 );
-            }
-            assert_eq!(
-                mob.set_wanted_position(game, [0.0; 3], bad),
-                Err(WantedPositionError::NonFiniteSpeed)
-            );
-        }
-        assert_eq!(mob.wanted_position(game), Some([10000.0, 80.0, -10000.0]));
-        assert_eq!(mob.speed_modifier(game), Some(-1.0));
-        let stale = MobRef::new(EntityRef::new(
-            WorldEpoch::new(mob.entity().epoch().get() + 1),
-            12,
-        ));
-        assert_eq!(stale.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
-        assert_eq!(stale.wanted_position(game), None);
-        game.server.held_out.push(12);
-        assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
-        assert_eq!(mob.wanted_position(game), None);
-        game.server.held_out.retain(|id| *id != 12);
-        let taken = game.mobs.lift();
-        assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
-        assert_eq!(mob.wanted_position(game), None);
-        game.mobs
-            .restore(taken, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
-        let mut dragon =
-            sunrise_gameplay_common::game::dragon_common::Dragon::new(Vec3::ZERO, 0.0, 0);
-        dragon.id = 15;
-        game.dragon.replace(dragon);
-        let dragon = game.mob(game.entity(15).unwrap()).unwrap();
-        assert_eq!(dragon.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
-        assert_eq!(dragon.wanted_position(game), None);
-        game.options.execution_role =
-            sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
-        assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
-        assert_eq!(mob.wanted_position(game), None);
-        assert_eq!(mob.speed_modifier(game), None);
-    });
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:zombie")
+                    .unwrap()
+                    .clone();
+                game.mobs.push(Mob::new(12, kind, Vec3::ZERO, 0.0));
+                let mob = game.mob(game.entity(12).unwrap()).unwrap();
+                assert_eq!(
+                    mob.set_wanted_position(game, [10000.0, 80.0, -10000.0], -1.0),
+                    Ok(true)
+                );
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    for axis in 0..3 {
+                        let mut at = [0.0; 3];
+                        at[axis] = bad;
+                        assert_eq!(
+                            mob.set_wanted_position(game, at, 1.0),
+                            Err(WantedPositionError::NonFinitePosition)
+                        );
+                    }
+                    assert_eq!(
+                        mob.set_wanted_position(game, [0.0; 3], bad),
+                        Err(WantedPositionError::NonFiniteSpeed)
+                    );
+                }
+                assert_eq!(mob.wanted_position(game), Some([10000.0, 80.0, -10000.0]));
+                assert_eq!(mob.speed_modifier(game), Some(-1.0));
+                let stale = MobRef::new(EntityRef::new(
+                    WorldEpoch::new(mob.entity().epoch().get() + 1),
+                    12,
+                ));
+                assert_eq!(stale.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
+                assert_eq!(stale.wanted_position(game), None);
+                game.server.held_out.push(12);
+                assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
+                assert_eq!(mob.wanted_position(game), None);
+                game.server.held_out.retain(|id| *id != 12);
+                let taken = game.mobs.lift();
+                assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
+                assert_eq!(mob.wanted_position(game), None);
+                game.mobs
+                    .restore(taken, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+                let mut dragon =
+                    sunrise_gameplay_common::game::dragon_common::Dragon::new(Vec3::ZERO, 0.0, 0);
+                dragon.id = 15;
+                game.dragon.replace(dragon);
+                let dragon = game.mob(game.entity(15).unwrap()).unwrap();
+                assert_eq!(dragon.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
+                assert_eq!(dragon.wanted_position(game), None);
+                game.options.execution_role =
+                    sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
+                assert_eq!(mob.set_wanted_position(game, [0.0; 3], 1.0), Ok(false));
+                assert_eq!(mob.wanted_position(game), None);
+                assert_eq!(mob.speed_modifier(game), None);
+            });
+        },
+    );
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
