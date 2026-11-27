@@ -3665,6 +3665,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn each_stage_is_asked_in_frame_order_and_its_lines_draw_there() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::each_stage_is_asked_in_frame_order_and_its_lines_draw_there",
+            "SUNRISE_WORLD_STAGE_REPLAY_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         super::super::native_entity_refs::tests::with_client_game(|game| {
             mod_platform::__private::install(
                 vec![ModEntry::new(
@@ -4094,6 +4101,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn fill_world_geometry_commits_an_accepted_batch() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::fill_world_geometry_commits_an_accepted_batch",
+            "SUNRISE_WORLD_REPLAY_BATCH_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
@@ -4359,6 +4373,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn render_panics_use_the_shared_boundary_without_rolling_back_draws() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::render_panics_use_the_shared_boundary_without_rolling_back_draws",
+            "SUNRISE_WORLD_RENDER_PANICS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use mod_api::__private::{HookPanicReport, take_hook_panics};
         use sunrise_client::gfx::world_primitives::FrameHooks;
 
