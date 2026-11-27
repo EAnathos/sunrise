@@ -25,20 +25,23 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[macro_use]
+#[path = "fixtures/child_test.rs"]
+mod child_test;
 #[path = "fixtures/flat_draws.rs"]
 mod flat_draws;
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals() {
-    run_daily("pack_terrain_normals", &[], fixture);
+    run_daily(this_test!(), &[], fixture);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_without_flat_draws() {
     run_daily(
-        "pack_terrain_normals_without_flat_draws",
+        this_test!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_without_flat,
     );
@@ -48,7 +51,7 @@ fn pack_terrain_normals_without_flat_draws() {
 #[ignore = "daily"]
 fn pack_terrain_normals_without_vertex_storage() {
     run_daily(
-        "pack_terrain_normals_without_vertex_storage",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -61,7 +64,7 @@ fn pack_terrain_normals_without_vertex_storage() {
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_from_start() {
     run_daily(
-        "pack_terrain_normals_stream_from_start",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -73,24 +76,20 @@ fn pack_terrain_normals_stream_from_start() {
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_flat_from_start() {
-    run_daily("pack_terrain_normals_flat_from_start", &[], fixture_pending);
+    run_daily(this_test!(), &[], fixture_pending);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_packed() {
-    run_daily(
-        "pack_terrain_normals_pending_packed",
-        &[],
-        fixture_pending_packed,
-    );
+    run_daily(this_test!(), &[], fixture_pending_packed);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_post_only() {
     run_daily(
-        "pack_terrain_normals_pending_post_only",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -103,7 +102,7 @@ fn pack_terrain_normals_pending_post_only() {
 #[ignore = "daily"]
 fn pack_terrain_normals_water_only() {
     run_daily(
-        "pack_terrain_normals_water_only",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -116,7 +115,7 @@ fn pack_terrain_normals_water_only() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_refused() {
     run_daily(
-        "pack_terrain_normals_pending_refused",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -129,7 +128,7 @@ fn pack_terrain_normals_pending_refused() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pages_from_start() {
     run_daily(
-        "pack_terrain_normals_pages_from_start",
+        this_test!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_pending,
     );
@@ -139,7 +138,7 @@ fn pack_terrain_normals_pages_from_start() {
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_in_the_shadow_pass() {
     run_daily(
-        "pack_terrain_normals_stream_in_the_shadow_pass",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -151,18 +150,14 @@ fn pack_terrain_normals_stream_in_the_shadow_pass() {
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_after_flat_draws() {
-    run_daily(
-        "pack_terrain_normals_stream_after_flat_draws",
-        &[],
-        fixture_stream_after_flat,
-    );
+    run_daily(this_test!(), &[], fixture_stream_after_flat);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_where_pages_dont_fit() {
     run_daily(
-        "pack_terrain_normals_stream_where_pages_dont_fit",
+        this_test!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_pages_dont_fit,
     );
@@ -1179,38 +1174,34 @@ fn run_daily(test: &str, env: &[(&str, &str)], fixture: Fixture) {
 
     // Keep the event loop and every writable home in a fresh process.
     let scratch = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--ignored", "--nocapture"])
-        .current_dir(scratch.path())
-        .env(OUTPUT, scratch.path().join("output"))
-        .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("SUNRISE_NO_AUDIO", "1")
-        .env("SUNRISE_TELEMETRY_URL", "off")
-        .envs(env.iter().copied());
-    for name in [
-        "SUNRISE_HOME",
-        "SUNRISE_LAUNCHER_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "SUNRISE_LAUNCHER_TRASH",
-        "SUNRISE_LAUNCHER_CLIPBOARD",
-        "SUNRISE_LAUNCHER_DESKTOP",
-    ] {
-        let home = scratch.path().join(name);
-        std::fs::create_dir(&home).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    child_test::run_ignored(test, |command| {
+        command
+            .current_dir(scratch.path())
+            .env(OUTPUT, scratch.path().join("output"))
+            .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("SUNRISE_NO_AUDIO", "1")
+            .env("SUNRISE_TELEMETRY_URL", "off")
+            .envs(env.iter().copied());
+        for name in [
+            "SUNRISE_HOME",
+            "SUNRISE_LAUNCHER_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "SUNRISE_LAUNCHER_TRASH",
+            "SUNRISE_LAUNCHER_CLIPBOARD",
+            "SUNRISE_LAUNCHER_DESKTOP",
+        ] {
+            let home = scratch.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            command.env(name, home);
         }
-        command.env(name, home);
-    }
-    assert!(
-        command.status().unwrap().success(),
-        "terrain normal fixture {test} failed"
-    );
+    });
 }
 
 fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
