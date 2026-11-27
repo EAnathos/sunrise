@@ -50,14 +50,17 @@ fn bound_recursive_providers_and_registry_lists_before_sampling() {
     // collects every member): content mods' blocks join shared tags.
     let tags = BTreeMap::from([("sunrise:large".into(), vec!["stone".into(); 8193])]);
     assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_ok());
-    let mut members: Vec<String> = vec!["stone".into(); (1 << 20) + 1];
-    let tags = BTreeMap::from([("sunrise:oversized".into(), members.clone())]);
+    // Members need not be unique and an empty name is no block, so one repeated
+    // name is the smallest input that crosses the old 2^20 count.
+    let tags = BTreeMap::from([(
+        "sunrise:oversized".into(),
+        vec!["stone".into(); (1 << 20) + 1],
+    )]);
     let oversized = StateProviderBindings::new(&registry, BTreeSet::new(), &tags).unwrap();
     let source = r##"{"type":"random_block","blocks":"#sunrise:oversized"}"##;
     assert!(BlockStateProvider::from_json(source, &oversized).is_ok());
-    // A missing member past the old size boundary is still the holder error.
-    members.push("sunrise:missing".into());
-    let tags = BTreeMap::from([("sunrise:oversized".into(), members)]);
+    // A missing member is still the holder error; it needs no large input.
+    let tags = BTreeMap::from([("sunrise:missing".into(), vec!["sunrise:missing".into()])]);
     assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_err());
     // A named empty set stays a valid tag.
     let tags = BTreeMap::from([("sunrise:empty".into(), vec![])]);
