@@ -28,7 +28,16 @@ if [ -z "$LEASE" ]; then
   # A run's run_started_at is its latest attempt's start; GitHub keeps created_at from the first attempt.
   [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ] 2>/dev/null && FIELD=.run_started_at || FIELD=.created_at
   CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -q "$FIELD" 2>/dev/null || true)
-  [ -z "$CREATED_AT" ] || CREATED=$(date -d "$CREATED_AT" +%s 2>/dev/null || true)
+  if [ -n "$CREATED_AT" ]; then
+    CREATED=$(date -d "$CREATED_AT" +%s 2>/dev/null || true)
+    # BSD date (macOS) has no GNU's -d: read the UTC ISO-8601 stamp with Python, which prints nothing for a malformed
+    # or zoneless one, as an unreadable stamp does here (the runner script then rejects the snapshot).
+    [ -n "$CREATED" ] || CREATED=$(python3 -c 'import sys
+from datetime import datetime
+stamp = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+if stamp.tzinfo is not None:
+    print(int(stamp.timestamp()))' "$CREATED_AT" 2>/dev/null || true)
+  fi
 fi
 ENABLED=${ENABLED:-${VARS_ENABLED:-}} LEASE=${LEASE:-${VARS_LEASE:-}} LEASE_SOURCE=$SOURCE CREATED=$CREATED \
   exec bash "$(dirname "${BASH_SOURCE[0]}")/dyna_ci_runner.sh"
