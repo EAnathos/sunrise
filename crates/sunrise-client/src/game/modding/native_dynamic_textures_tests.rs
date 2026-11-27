@@ -38,6 +38,16 @@ fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
         .unwrap()
 }
 
+/// Runs the test `name` of this module in a child process of its own, and false there: winit
+/// allows one event loop per process, and each of these tests makes the window of its own.
+fn isolated(name: &str) -> bool {
+    crate::game::native_entity_refs::tests::run_fresh_cases(
+        &format!("game::native_dynamic_textures_tests::{name}"),
+        "SUNRISE_DYNAMIC_TEXTURES_CHILD",
+        &["run"],
+    )
+}
+
 /// A hidden offscreen window and renderer on `game`, so the dynamic textures have a device.
 fn attach_renderer(game: &mut Game<'_>) -> winit::event_loop::EventLoop<()> {
     let (event_loop, window) = crate::game::native_entity_refs::tests::test_window([640, 480]);
@@ -79,6 +89,9 @@ fn frame(game: &mut Game<'_>, draws: &[(&Identifier, [f32; 4], [i32; 2])]) -> Hu
 #[test]
 #[ignore = "daily"]
 fn a_dynamic_texture_draws_through_the_gui_texture_path_and_takes_a_region_update() {
+    if isolated("a_dynamic_texture_draws_through_the_gui_texture_path_and_takes_a_region_update") {
+        return;
+    }
     let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
     with_mods(mods.into(), || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
@@ -132,6 +145,9 @@ fn a_dynamic_texture_draws_through_the_gui_texture_path_and_takes_a_region_updat
 #[test]
 #[ignore = "daily"]
 fn a_texture_released_after_its_draw_was_submitted_draws_the_missing_texture() {
+    if isolated("a_texture_released_after_its_draw_was_submitted_draws_the_missing_texture") {
+        return;
+    }
     let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
     with_mods(mods.into(), || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
@@ -160,6 +176,9 @@ fn a_texture_released_after_its_draw_was_submitted_draws_the_missing_texture() {
 #[test]
 #[ignore = "daily"]
 fn a_foreign_id_is_not_owned_before_the_resource_stack_is_asked() {
+    if isolated("a_foreign_id_is_not_owned_before_the_resource_stack_is_asked") {
+        return;
+    }
     let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
     with_mods(mods.into(), || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
@@ -186,6 +205,9 @@ fn a_foreign_id_is_not_owned_before_the_resource_stack_is_asked() {
 #[test]
 #[ignore = "daily"]
 fn a_create_the_device_refuses_draws_the_missing_texture() {
+    if isolated("a_create_the_device_refuses_draws_the_missing_texture") {
+        return;
+    }
     let mods = vec![ModEntry::new("api-only", Box::new(ApiOnly))];
     with_mods(mods.into(), || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
