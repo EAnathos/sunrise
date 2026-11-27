@@ -7704,7 +7704,7 @@ void main() {
     #[ignore = "daily"]
     fn set1_dynamic_and_standalone_textures_sample_with_repeat_addressing() {
         let _guard = crate::gfx::test_gpu::lock();
-        let Some((device, queue)) = device() else {
+        let Some(gpu) = device() else {
             return;
         };
         let id = Identifier::parse("mod_c3:repeat_tex").unwrap();
@@ -7755,15 +7755,45 @@ void main() {
         })
         .expect("textured set-1 pipeline must translate");
 
+        // The dynamic route: a texture the HUD registry owns, its view id carrying the dynamic bit.
         let rgba: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255];
-        let (_texture, view) = crate::gfx::mod_uniforms::create_rgba_texture(
-            &device,
-            &queue,
+        let (_texture, dynamic_view) = crate::gfx::mod_uniforms::create_rgba_texture(
+            &gpu.0,
+            &gpu.1,
             "Mod dynamic texture",
             [2, 1],
             &rgba,
         );
-        let view_id = crate::gfx::mod_uniforms::DYNAMIC_VIEW_ID_BIT | 1;
+        let dynamic_id = crate::gfx::mod_uniforms::DYNAMIC_VIEW_ID_BIT | 1;
+        // The standalone route: a PNG the resource stack holds, decoded and cached by
+        // `resolve_standalone_texture` (what `resolve_mod_standalone_texture` locks and calls
+        // for a `TextureSource::StandaloneTexture`). Green then yellow, so no pixel of it can
+        // pass for the dynamic texture's red then blue.
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[0, 255, 0, 255, 255, 255, 0, 255])
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let mut uniforms = crate::gfx::mod_uniforms::ModUniformBuffers::default();
+        let (standalone_id, standalone_view) = uniforms
+            .resolve_standalone_texture(
+                &gpu.0,
+                &gpu.1,
+                &Identifier::parse("mod_c3:repeat_png").unwrap(),
+                || Some(png),
+            )
+            .unwrap();
+        assert_eq!(
+            standalone_id & crate::gfx::mod_uniforms::DYNAMIC_VIEW_ID_BIT,
+            0,
+            "a standalone texture's view id is not a dynamic one"
+        );
 
         let quad = [
             PipelineVertex {
@@ -7788,41 +7818,76 @@ void main() {
             },
         ];
         let vbytes = bytemuck::cast_slice(&quad);
-        let draw_cmd = PipelineDraw {
-            slot: 0,
-            stage: 4,
-            modifier_stack: 0,
-            draw: MeshDraw::vertices(0..4),
-            source: PipelineDrawSource::Transient {
-                vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
-                index_range: None,
-            },
-            bindings: Some(ResolvedDrawBindings {
-                sampler_layout: SamplerLayout::EMPTY,
-                entries: vec![ResolvedSet1Entry::Texture {
-                    view_id,
-                    view,
-                    mips: None,
-                }],
-                push_constants: None,
-            }),
-        };
-
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let mut primitives = WorldPrimitives::new(&device, (format, false));
-        let gpu = (device, queue);
-        let batch = Batch {
-            set: Some(&set),
-            draws: std::slice::from_ref(&draw_cmd),
-            transient_vertices: vbytes,
-            time: 0.0,
-            ..Default::default()
-        };
-        let at = render(&gpu, &mut primitives, format, batch, STAGES - 1);
-        assert_near(at(8, 32), [255.0, 0.0, 0.0, 255.0], 1.0, "repeat 0 red");
-        assert_near(at(24, 32), [0.0, 0.0, 255.0, 255.0], 1.0, "repeat 0 blue");
-        assert_near(at(40, 32), [255.0, 0.0, 0.0, 255.0], 1.0, "repeat 1 red");
-        assert_near(at(56, 32), [0.0, 0.0, 255.0, 255.0], 1.0, "repeat 1 blue");
+        // The quad's u runs 0 to 2 over 64 pixels: x = 8 and 24 sample the two texels, and
+        // x = 40 and 56 the same two again when the sampler repeats.
+        let draw_over =
+            |view_id, view: wgpu::TextureView, [first, second]: [[f32; 4]; 2], route| {
+                let draw_cmd = PipelineDraw {
+                    slot: 0,
+                    stage: 4,
+                    modifier_stack: 0,
+                    draw: MeshDraw::vertices(0..4),
+                    source: PipelineDrawSource::Transient {
+                        vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
+                        index_range: None,
+                    },
+                    bindings: Some(ResolvedDrawBindings {
+                        sampler_layout: SamplerLayout::EMPTY,
+                        entries: vec![ResolvedSet1Entry::Texture {
+                            view_id,
+                            view,
+                            mips: None,
+                        }],
+                        push_constants: None,
+                    }),
+                };
+                let mut primitives = WorldPrimitives::new(&gpu.0, (format, false));
+                let batch = Batch {
+                    set: Some(&set),
+                    draws: std::slice::from_ref(&draw_cmd),
+                    transient_vertices: vbytes,
+                    time: 0.0,
+                    ..Default::default()
+                };
+                let at = render(&gpu, &mut primitives, format, batch, STAGES - 1);
+                assert_near(
+                    at(8, 32),
+                    first,
+                    1.0,
+                    &format!("{route}: repeat 0, first texel"),
+                );
+                assert_near(
+                    at(24, 32),
+                    second,
+                    1.0,
+                    &format!("{route}: repeat 0, second texel"),
+                );
+                assert_near(
+                    at(40, 32),
+                    first,
+                    1.0,
+                    &format!("{route}: repeat 1, first texel"),
+                );
+                assert_near(
+                    at(56, 32),
+                    second,
+                    1.0,
+                    &format!("{route}: repeat 1, second texel"),
+                );
+            };
+        draw_over(
+            dynamic_id,
+            dynamic_view,
+            [[255.0, 0.0, 0.0, 255.0], [0.0, 0.0, 255.0, 255.0]],
+            "dynamic",
+        );
+        draw_over(
+            standalone_id,
+            standalone_view,
+            [[0.0, 255.0, 0.0, 255.0], [255.0, 255.0, 0.0, 255.0]],
+            "standalone",
+        );
     }
 
     /// Clears the depth texture `attachment` (a view of every aspect) to a quarter, the way a
