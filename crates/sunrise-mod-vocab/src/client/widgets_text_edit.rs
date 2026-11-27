@@ -437,6 +437,21 @@ mod tests {
         assert_eq!(word_position("a b c", isize::MIN, 5), 0);
     }
 
+    /// `EditBox.insertText` does nothing when the maximum length leaves no room, which a value
+    /// set longer than the maximum with a selection reaches.
+    #[test]
+    fn insert_text_with_no_room_leaves_the_field_alone() {
+        let mut edit = TextEdit::new(3);
+        edit.value = "hello".into();
+        edit.cursor = 3;
+        edit.highlight = 1;
+        edit.insert_text("x");
+        assert_eq!(
+            (edit.value.as_str(), edit.cursor, edit.highlight),
+            ("hello", 3, 1)
+        );
+    }
+
     /// A double click's word, and the multi-line word rule that any whitespace splits.
     #[test]
     fn words_split_at_spaces_or_at_any_whitespace_when_multiline() {
