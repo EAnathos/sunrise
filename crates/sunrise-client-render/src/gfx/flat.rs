@@ -185,7 +185,7 @@ pub const MIN_SECTIONS: usize = 1600;
 /// frames without one draw flat only where `for_vanilla` says.
 /// `SUNRISE_FLAT_DRAWS=1` draws every frame flat, `0` none.
 pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
-    unavailable(adapter, device).is_none()
+    device_missing(adapter, device).is_none()
 }
 
 /// The first condition that keeps flat draws from existing (`wanted` is its absence).
@@ -222,8 +222,12 @@ impl std::fmt::Display for Missing {
     }
 }
 
-/// Why this device has no flat draws, as the text `wanted` refuses with; `None` where it has them.
+/// The first reason `wanted` refuses flat draws, as text; `None` when it allows them.
 pub(crate) fn unavailable(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<String> {
+    device_missing(adapter, device).map(|m| m.to_string())
+}
+
+fn device_missing(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Missing> {
     let limits = device.limits();
     missing(
         std::env::var("SUNRISE_FLAT_DRAWS").as_deref() == Ok("0"),
@@ -231,7 +235,6 @@ pub(crate) fn unavailable(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Opt
         limits.max_storage_buffers_per_shader_stage,
         limits.max_storage_buffer_binding_size,
     )
-    .map(|m| m.to_string())
 }
 
 fn missing(
