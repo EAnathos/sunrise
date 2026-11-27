@@ -141,10 +141,22 @@ impl BlockPart for StorageFacing {
         level: LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
+        let side = match level {
+            LevelSide::Client(_) => "client",
+            LevelSide::Server(_) => "server",
+        };
         let level = match level {
             LevelSide::Client(level) | LevelSide::Server(level) => level,
         };
         let pos = event.context.pos;
+        let probe = [pos.x + 1, pos.y, pos.z];
+        eprintln!(
+            "DIAG[placement] StorageFacing side={} pos={probe:?} has_item_capability={:?} is_loaded={} block_entity={}",
+            side,
+            level.has_item_capability(probe, None),
+            level.is_loaded(probe),
+            level.block_entity(probe).is_some(),
+        );
         let present = level.has_item_capability([pos.x + 1, pos.y, pos.z], None)?;
         level
             .state_with_property(event.state, "axis", if present { "x" } else { "z" })
@@ -201,6 +213,11 @@ impl Hooks for PlacementStorageMod {
         r.block_part(log, StorageFacing);
         let fire = r.block_entity_type_key("minecraft:campfire");
         r.block_entity_capability(&mod_api::ITEMS, &fire, |level, at, state, _, offer| {
+            eprintln!(
+                "DIAG[placement] provider asked at={:?} state={state:?} lit_matches={}",
+                at,
+                level.state_with_property(state, "lit", "true") == Some(state),
+            );
             if at.side.is_none() && level.state_with_property(state, "lit", "true") == Some(state) {
                 offer.offer(|| Box::new(StoragePort));
             }
@@ -284,6 +301,28 @@ fn placement_and_prediction_choose_from_their_local_item_providers() {
                 .insert((0, 0), Arc::new(sunrise_client::chunk::Chunk::empty(0, 0)));
             game.sync_tick_chunks();
             setup(game, true);
+            let port = BlockPos::new(PORT[0], PORT[1], PORT[2]);
+            eprintln!(
+                "DIAG[placement] server before place: is_loaded_at={} chunk_valid={} block_not_air={} entity_in_table={} game_level_ref={}",
+                game.world.is_loaded_at(PORT[0], PORT[1], PORT[2]),
+                sunrise_client::streaming::chunk_pos_is_valid((PORT[0] >> 4, PORT[2] >> 4)),
+                game.world.block(PORT[0], PORT[1], PORT[2]).0 != game.world.air.0,
+                game.world
+                    .block_entities
+                    .get(&(PORT[0], PORT[1], PORT[2]))
+                    .is_some(),
+                game.level(game.dim.id()).is_some(),
+            );
+            game.with_level(|_, level, ticks| {
+                // GameLevel.api_level is the authoritative level only when native_authoritative.
+                eprintln!("DIAG[placement] GameLevel.api_level_set={}", level.api_level.is_some());
+                let view = level.view(ticks);
+                eprintln!(
+                    "DIAG[placement] server view of {port:?}: has_item_capability={:?} block_entity={}",
+                    view.has_item_capability(PORT, None),
+                    view.block_entity(PORT).is_some(),
+                );
+            });
             let context = PlaceContext {
                 clicked_pos: BlockPos::new(4, 64, 4),
                 face: Direction::Up,
