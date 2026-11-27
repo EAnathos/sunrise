@@ -224,14 +224,17 @@ pub fn build_with_conditions(
                 }
             }
             for file in layer.data.list("data/") {
-                if let Some((namespace, _)) = file
+                let Some((namespace, relative)) = file
                     .strip_prefix("data/")
                     .and_then(|rest| rest.split_once('/'))
-                {
-                    namespaces.insert(namespace.to_owned());
-                }
-                let is_tag = file.contains("/tags/") && file.ends_with(".json");
-                if !is_tag {
+                else {
+                    continue;
+                };
+                namespaces.insert(namespace.to_owned());
+                // A tag file sits under the namespace's own `tags/` folder
+                // (`Registries.tagsDirPath`), not under any `tags` segment of
+                // a registry id's path.
+                if !(relative.starts_with("tags/") && relative.ends_with(".json")) {
                     if file.starts_with(&declarations) {
                         continue;
                     }
@@ -269,8 +272,7 @@ pub fn build_with_conditions(
                     return Err(format!("{}: {file}: no values", m.id).into());
                 };
                 let replace = doc.get("replace") == Some(&J::Bool(true));
-                let ns = file.split('/').nth(1).unwrap_or_default();
-                let shared = !m.content.namespaces.iter().any(|n| n == ns);
+                let shared = !m.content.namespaces.iter().any(|n| n == namespace);
                 let merge = tags.entry(file.clone()).or_default();
                 warnings.extend(merge.add(&m.id, &file, replace, shared, values));
                 if let Some((_, remove)) = merge.layers.last_mut() {
