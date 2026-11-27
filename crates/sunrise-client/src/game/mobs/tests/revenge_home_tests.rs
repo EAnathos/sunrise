@@ -18,6 +18,7 @@ const CASES: [(&str, &str); 3] = [
 fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'a> {
     let mut game = crate::game::game_tests::tests::server_game(resources);
     game.build_registries();
+    game.install_root_timelines();
     game.set_allow_commands(true);
     for x in 0..9 {
         game.world

@@ -475,6 +475,18 @@ fn every_started_server_stops_and_saves_even_when_startup_or_ticks_fail() {
                                     r#"{"enabled":["vanilla","file/pocket"],"disabled":[]}"#,
                                 )
                                 .unwrap();
+                                // The merged view of the packs, as a world open or `/reload`
+                                // publishes it: a level opens from it, not from the folder.
+                                let stack = crate::game::functions::pack_stack(
+                                    &root,
+                                    &game.options.resources,
+                                    &game.pack.data_source,
+                                    &game.pack.data_changes,
+                                    false,
+                                    &[],
+                                    &[],
+                                );
+                                game.fns.data = Arc::new(stack.data_packs(Vec::new()));
                                 Dim::add_extra("test:pocket");
                                 let pocket = Dim::extra("test:pocket").unwrap();
                                 let parked = game.open_level(pocket).unwrap();

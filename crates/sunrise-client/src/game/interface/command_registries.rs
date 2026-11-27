@@ -1,6 +1,9 @@
 //! The command registries the game keeps in step with what the world's content and data
 //! packs define, outside the one-time build in `chat.rs`.
-use super::{Game, chat::TimeMarker};
+use super::{
+    Game,
+    chat::{TimeMarker, UiState},
+};
 use std::collections::BTreeMap;
 
 /// Extracts every timeline's `(clock, period)` and every clock's time markers from the world's
@@ -30,6 +33,29 @@ pub(super) fn timelines_and_markers(
     (timelines, markers)
 }
 
+/// Binds `table`'s timelines and time markers for `/time` and its completions.
+fn bind_timelines(ui: &mut UiState, table: &sunrise_client::environment::TimelineTable) {
+    let (timelines, markers) = timelines_and_markers(table);
+    ui.timelines = timelines;
+    ui.markers = markers;
+    let reg = &mut ui.registries;
+    let timeline_ids: Vec<String> = ui.timelines.keys().cloned().collect();
+    reg.timelines.clone_from(&timeline_ids);
+    reg.by_registry
+        .entry("minecraft:timeline".into())
+        .or_default()
+        .ids = timeline_ids;
+    let mut command_markers: Vec<String> = ui
+        .markers
+        .iter()
+        .filter(|(_, m)| m.show)
+        .map(|((_, marker), _)| marker.clone())
+        .collect();
+    command_markers.sort();
+    command_markers.dedup();
+    reg.time_markers = command_markers;
+}
+
 impl Game<'_> {
     /// Active `minecraft:timeline` and `minecraft:world_clock` snapshot for `/time` commands
     /// and `wake_time` (`ServerClockManager.init`, `TimeCommand`).
@@ -49,26 +75,8 @@ impl Game<'_> {
                 &synced
             }
         };
-        let (timelines, markers) = timelines_and_markers(table);
-        self.ui.timelines = timelines;
-        self.ui.markers = markers;
+        bind_timelines(&mut self.ui, table);
         let reg = &mut self.ui.registries;
-        let timeline_ids: Vec<String> = self.ui.timelines.keys().cloned().collect();
-        reg.timelines.clone_from(&timeline_ids);
-        reg.by_registry
-            .entry("minecraft:timeline".into())
-            .or_default()
-            .ids = timeline_ids;
-        let mut command_markers: Vec<String> = self
-            .ui
-            .markers
-            .iter()
-            .filter(|(_, m)| m.show)
-            .map(|((_, marker), _)| marker.clone())
-            .collect();
-        command_markers.sort();
-        command_markers.dedup();
-        reg.time_markers = command_markers;
         let mut clocks: Vec<String> = if let Some(tables) = &self.world_tables {
             tables
                 .packed_registries
@@ -95,6 +103,20 @@ impl Game<'_> {
             .or_default()
             .ids
             .clone_from(&reg.clocks);
+    }
+
+    /// The resource root's own timelines as the world's, for tests that boot a game without
+    /// opening a world (as `install_root_block_transformers`). Run it after `build_registries`,
+    /// which binds the empty tables of a game with no world.
+    #[cfg(test)]
+    pub(in crate::game) fn install_root_timelines(&mut self) {
+        let root = sunrise_assets::resource_source::ResourceSource::directory(
+            self.options.resources.clone(),
+        );
+        bind_timelines(
+            &mut self.ui,
+            &sunrise_client::environment::TimelineTable::from_source(&root),
+        );
     }
 
     /// Active enchantment registry snapshot for command codecs and completions.

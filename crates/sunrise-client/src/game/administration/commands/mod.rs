@@ -5011,6 +5011,7 @@ mod query_feedback_tests {
         )
         .unwrap();
         game.build_registries();
+        game.install_root_timelines();
         game.set_allow_commands(true);
         assert!(game.run_command("time set 1234"));
         assert!(game.run_command("scoreboard objectives add q dummy"));

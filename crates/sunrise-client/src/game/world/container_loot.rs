@@ -153,11 +153,13 @@ impl Game<'_> {
             0.0
         };
         let Some(mut slots) = (match target {
-            LootTarget::Block(key) => self
-                .world
-                .block_entities
-                .get(&key)
-                .map(|e| e.slots().to_vec()),
+            LootTarget::Block(key) => self.world.block_entities.get(&key).map(|e| {
+                fill_slots(
+                    e,
+                    self.pack.assets.registry,
+                    self.world.block(key.0, key.1, key.2),
+                )
+            }),
             LootTarget::Cart(id) => self
                 .carts
                 .iter()
@@ -286,6 +288,23 @@ pub(super) fn take_block_pending(
     world.with_chunk_extras(key, |extras| pending = extras.pending_loot.remove(&key));
     world.modified.insert((key.0 >> 4, key.2 >> 4));
     pending
+}
+
+/// The slots a block container's loot fills. A mod container keeps its stacks only up to its
+/// last occupied slot, so its size is the one its block declares (`LootTable.fill` fills the
+/// container's whole size).
+fn fill_slots(
+    entity: &BlockEntity,
+    registry: &sunrise_world::registry::BlockRegistry,
+    state: sunrise_world::registry::BlockStateId,
+) -> Vec<Option<sunrise_client::items::ItemStack>> {
+    let mut slots = entity.slots().to_vec();
+    if matches!(entity, BlockEntity::Mod(_)) {
+        let block = registry.state(state).map_or("", |s| s.name.as_str());
+        let declared = sunrise_client::save::block_mod_item_slots(block);
+        slots.resize(slots.len().max(declared), None);
+    }
+    slots
 }
 
 /// Keep the block-container rule: a vanilla container's table coexisting with items is
@@ -458,7 +477,7 @@ impl super::GameLevel<'_> {
         if mixed_state_dropped(entity) {
             return;
         }
-        let mut slots = entity.slots().to_vec();
+        let mut slots = fill_slots(entity, self.registry, self.world.block(key.0, key.1, key.2));
         let loot = loot.clone();
         let mut random = self.world.random.clone();
         let mut sequences = std::mem::take(self.rand_sequences);

@@ -190,13 +190,16 @@ fn check_layers(kind: &str, replace_allowed: bool, malformed_jar: bool) {
         overlay.root.data_changes().read(ordinary_path).unwrap(),
         higher_ordinary,
     );
+    // The merged view keeps each layer's file in pack order, and the last one wins
+    // (`PackOverlay::top`).
     assert_eq!(
         files
             .iter()
             .find(|(id, _)| id == "loot_table/alpha:ordinary")
             .unwrap()
-            .1,
-        [higher_ordinary],
+            .1
+            .last(),
+        Some(&higher_ordinary),
     );
     let context = LoadContext::new(
         DataLoadOrigin::ServerDataLoad,

@@ -244,7 +244,8 @@ fn a_saved_mod_container_loads_its_table_before_its_items() {
             .iter()
             .find(|(p, _)| *p == KEY)
             .unwrap();
-        assert_eq!(summary(entity.slots()), vec![None; SLOTS], "from a chunk");
+        // A loaded mod container keeps its stacks only up to its last occupied slot.
+        assert!(entity.slots().iter().all(Option::is_none), "from a chunk");
         let BlockEntity::Mod(loaded_entity) = entity else {
             panic!("the crate's block entity")
         };
@@ -262,9 +263,8 @@ fn a_saved_mod_container_loads_its_table_before_its_items() {
             sunrise_client::structure_blocks::generated_container("fixture:crate", &structure)
                 .unwrap();
         assert_eq!(pending.map(|p| p.table_id()), Some(TABLE.to_owned()));
-        assert_eq!(
-            summary(entity.slots()),
-            vec![None; SLOTS],
+        assert!(
+            entity.slots().iter().all(Option::is_none),
             "from a structure"
         );
     });
