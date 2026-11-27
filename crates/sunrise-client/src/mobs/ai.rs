@@ -5099,11 +5099,6 @@ fn finish_server_ai_step_from(
                 ));
             }
         }
-        // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
-        // only while it is a ghastling), then updateActivity.
-        if animal_brain_active {
-            super::animal_brain::tick(m, w, level, events);
-        }
     }
     if m.species() == Species::Villager {
         if let Some(player) = super::villager::ext_mut(m).last_traded_player.take() {
@@ -5118,8 +5113,11 @@ fn finish_server_ai_step_from(
         // WardenAi.updateActivity): `server_ai_step` is all of it.
         super::warden::server_ai_step(m, w, level, events);
     }
-    // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
-    // only while it is a ghastling), then updateActivity.
+    // Sniffer, baby HappyGhast, CopperGolem, Axolotl and Tadpole.customServerAiStep:
+    // `getBrain().tick`, then the activity update, once per step and only here, so
+    // that a live birth can pause it (`tick_until_birth`). The staged block above
+    // ends at the villager's `register_behaviors` pause, which these brains skip:
+    // theirs is `BeforeBrain`, before any tick.
     if animal_brain_active
         && let Some((event, resume)) =
             super::animal_brain::tick_until_birth(m, w, level, events, pause_birth)

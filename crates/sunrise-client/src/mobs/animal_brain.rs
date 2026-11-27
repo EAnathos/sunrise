@@ -3256,6 +3256,55 @@ mod axolotl_parity_tests {
 }
 
 #[cfg(test)]
+mod ticks_once_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `Sniffer.customServerAiStep` runs `getBrain().tick` once per step: a
+    /// memory with a time to live loses one tick a step, however the step's
+    /// stages are split (it lost two when the brain ticked twice).
+    #[test]
+    #[ignore = "daily"]
+    fn a_sniffer_brain_ticks_once_per_ai_step() {
+        let build = |world: &mut crate::world::World,
+                     registry: &sunrise_world::registry::BlockRegistry| {
+            world
+                .chunks
+                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for x in 0..=4 {
+                for z in 0..=4 {
+                    world.set(x, 0, z, stone).unwrap();
+                }
+            }
+        };
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, kinds| {
+            let mut m = Mob::new(
+                1,
+                Arc::new(kinds.types["minecraft:sniffer"].clone()),
+                Vec3::new(2.5, 1.0, 2.5),
+                0.0,
+            );
+            let mut fixture = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            // The first step builds the brain.
+            assert!(m.tick(w, &mut fixture.level(), &mut events));
+            assert!(m.extra.animal_brain.is_some());
+            mem(&mut m).hunting_cooldown.set_ttl(true, 10);
+            for step in 1..=4 {
+                assert!(m.tick(w, &mut fixture.level(), &mut events));
+                assert_eq!(
+                    mem(&mut m).hunting_cooldown.ttl(),
+                    10 - step,
+                    "after step {step}"
+                );
+            }
+        });
+        assert!(ran, "prepared actual MobWorld prerequisite must run");
+    }
+}
+
+#[cfg(test)]
 mod breeding_duration_tests {
     use super::*;
     #[test]
