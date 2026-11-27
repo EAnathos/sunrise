@@ -84,16 +84,17 @@ fn emitters() -> [Emitter; 5] {
     ]
 }
 
-/// Runs `f` over the stress scene's world (a stone floor at y 289 under the particles). Skipped
+/// Runs `f` over the stress scene's world (a stone floor at y 289 under the particles). Fails
 /// without prepared resources.
 fn with_scene(f: impl FnOnce(&ParticleLevel)) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/sunrise-client")
         .join(sunrise_core::VANILLA_VERSION);
-    if !root.join("cached-collision.nbt").exists() {
-        eprintln!("no prepared resources: skipped");
-        return;
-    }
+    assert!(
+        root.join("cached-collision.nbt").exists(),
+        "required prepared resources missing at {}",
+        root.display()
+    );
     let assets = crate::assets::Assets::load(&root).unwrap();
     let facts = BlockFacts::load(&root, assets.registry).unwrap();
     let collision = collisions::load(&root, assets.registry).unwrap();
@@ -145,6 +146,7 @@ fn state(engine: &ParticleEngine) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "daily"]
 fn parallel_tick_matches_serial_tick() {
     with_scene(|level| {
         let types = emitters();

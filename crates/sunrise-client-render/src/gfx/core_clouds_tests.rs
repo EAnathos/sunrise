@@ -324,11 +324,10 @@ fn vanillas_clouds_shaders_draw_a_cell_above_the_camera() {
     let root = crate::resource_source::ResourceSource::directory(resources());
     let shader = |name: &str| root.read_to_string(&format!("assets/minecraft/shaders/core/{name}"));
     let (Ok(vertex), Ok(fragment)) = (shader("clouds.vsh"), shader("clouds.fsh")) else {
-        eprintln!(
-            "skipped: no prepared resources at {}",
+        panic!(
+            "required prepared resources missing at {}",
             resources().display()
         );
-        return;
     };
     let include = |id: &str| {
         let (namespace, path) = id.split_once(':')?;
@@ -615,11 +614,10 @@ fn vanillas_clouds_fragment_shader_draws_each_improved_transparency_stage() {
     let _gpu = crate::gfx::test_gpu::lock();
     let root = crate::resource_source::ResourceSource::directory(resources());
     let Ok(fragment) = root.read_to_string("assets/minecraft/shaders/core/clouds.fsh") else {
-        eprintln!(
-            "skipped: no prepared resources at {}",
+        panic!(
+            "required prepared resources missing at {}",
             resources().display()
         );
-        return;
     };
     let include = |id: &str| {
         let (namespace, path) = id.split_once(':')?;
@@ -868,13 +866,11 @@ fn the_improved_transparency_groups_follow_new_targets_and_a_grown_faces_buffer(
         root.read_to_string(&format!("assets/{namespace}/{path}"))
             .ok()
     };
-    if include("minecraft:shaders/include/oit.glsl").is_none() {
-        eprintln!(
-            "skipped: no prepared resources at {}",
-            resources().display()
-        );
-        return;
-    }
+    assert!(
+        include("minecraft:shaders/include/oit.glsl").is_some(),
+        "required prepared resources missing at {}",
+        resources().display()
+    );
     let programs = oit_programs_of(FACES_VSH, fragment, &include);
     let Some((device, queue)) = crate::gfx::test_gpu::oit_device() else {
         return;
