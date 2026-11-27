@@ -8,6 +8,7 @@ use super::{
 };
 use sunrise_core::{position::BlockPos, ticks::TickArea};
 use sunrise_game_data::text::{self, Text};
+use sunrise_gameplay_common::game::game_mode_common::allows_game_master_blocks;
 use sunrise_level::{
     containers::BlockEntity,
     structure_block::rotation_from_ordinal,
@@ -162,9 +163,8 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// `ServerGamePacketListenerImpl.handleTestInstanceBlockAction` for a
-    /// guest: only a creative player with game master commands. A query or
-    /// the screen's first look answers with a status packet.
+    /// `ServerGamePacketListenerImpl.handleTestInstanceBlockAction` for a guest.
+    /// A query or the screen's first look answers with a status packet.
     pub(in crate::game::server_side) fn lan_test_instance_action(
         &mut self,
         conn: u32,
@@ -178,7 +178,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         let reply = self
             .as_guest_messaged(conn, |game| {
                 allowed

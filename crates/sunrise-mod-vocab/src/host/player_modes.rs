@@ -7,12 +7,14 @@ use crate::*;
 #[sunrise_mod_api_macros::host_area]
 pub trait PlayerModesBackend {
     /// Side: server.
-    /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
-    /// creative mode gives.
+    /// `Player.hasInfiniteMaterials`: the live `instabuild` ability. Creative mode sets it,
+    /// but `set_abilities` can change it without changing game mode. None for a stale or
+    /// unavailable player, including a displaced body.
     fn player_has_infinite_materials(&self, player: PlayerRef) -> Option<bool>;
     /// Side: server.
-    /// `Player.canUseGameMasterBlocks`: creative and a permission level of
-    /// at least 2, as command blocks, structure blocks and jigsaws ask.
+    /// `Player.canUseGameMasterBlocks`: live `instabuild` and game master permission
+    /// (level 2 or higher), as command blocks, structure blocks and jigsaws ask.
+    /// None for a stale or unavailable player, including a displaced body.
     fn player_can_use_game_master_blocks(&self, player: PlayerRef) -> Option<bool>;
     /// Side: server.
     /// `ServerPlayerGameMode.getPreviousGameModeForPlayer`: the mode the

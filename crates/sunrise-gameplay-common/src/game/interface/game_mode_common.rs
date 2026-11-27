@@ -1,13 +1,18 @@
 //! Common game-mode queries, adventure predicates, chat abilities, and player abilities.
 use super::Screen;
 use mod_api::{PlayerAbilities, PlayerRef};
-use sunrise_command::args::GameMode;
+use sunrise_command::{args::GameMode, vanilla::GAMEMASTERS};
 use sunrise_items::items::ItemStack;
 
 #[allow(unused_imports)]
 pub use sunrise_gameplay_common::game_modes::{
     loads_chunks, mode_from_id, projectile_predicate_supported,
 };
+
+/// `Player.canUseGameMasterBlocks`: live `instabuild` and `Permissions.COMMANDS_GAMEMASTER`.
+pub fn allows_game_master_blocks(instabuild: bool, permission: u8) -> bool {
+    instabuild && permission >= GAMEMASTERS
+}
 
 /// Reconciles an open player inventory with `Player.hasInfiniteMaterials`.
 pub fn inventory_after_infinite_materials(

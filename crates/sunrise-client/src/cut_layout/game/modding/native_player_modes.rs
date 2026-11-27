@@ -3,15 +3,17 @@
 #[cfg(test)]
 mod tests {
 
-    use super::super::native_guest_turn_tests::with_guests;
+    use super::super::native_guest_turn_tests::{with_guests, with_resident_guests};
     use mod_api::__private::game::*;
-    use mod_api::BlockFace;
+    use mod_api::{BlockFace, GameMode};
     use std::sync::Arc;
+    use sunrise_command::vanilla::GAMEMASTERS;
     use sunrise_core::nbt::Tag;
     use sunrise_gameplay_common::game::api_values::test_snapshot;
     use sunrise_gameplay_common::game::native_server::NativeServerGameExt1;
     use sunrise_items::items::ItemStack;
-    use sunrise_level::chunk::Chunk;
+    use sunrise_level::{chunk::Chunk, command_block::Mode, containers::BlockEntity};
+    use sunrise_protocol::packets::play::{Serverbound, SetCommandBlock};
 
     fn set_mode(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: u128, mode: i32) {
         game.server
@@ -26,6 +28,74 @@ mod tests {
                     g.abilities.update_for_mode(mode);
                 }
             });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn live_instabuild_controls_materials_and_game_master_block_edits() {
+        with_resident_guests(|game| {
+            let pos = (1, 64, 1);
+            let state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:command_block")
+                .unwrap();
+            game.world.set(pos.0, pos.1, pos.2, state).unwrap();
+            game.world
+                .block_entities
+                .insert(pos, BlockEntity::CommandBlock(Box::default()));
+            assert!(game.command_block(pos).unwrap().track_output);
+
+            for (conn, mode, instabuild, permission, allowed) in [
+                (12, GameMode::Survival, true, GAMEMASTERS, true),
+                (13, GameMode::Creative, false, GAMEMASTERS, false),
+                (12, GameMode::Survival, true, GAMEMASTERS - 1, false),
+            ] {
+                set_mode(game, u128::from(conn), mode.id());
+                game.server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(conn, |g| g.permission = permission)
+                    .unwrap();
+                let player = game.player(u128::from(conn)).unwrap();
+                let mut abilities = player.abilities(game).unwrap();
+                abilities.instabuild = instabuild;
+                assert!(player.set_abilities(game, abilities));
+
+                let check_handle = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+                    assert_eq!(player.game_mode(game), Some(mode));
+                    assert_eq!(player.abilities(game).unwrap().instabuild, instabuild);
+                    assert_eq!(player.permission_level(game), Some(permission));
+                    assert_eq!(player.has_infinite_materials(game), Some(instabuild));
+                    assert_eq!(player.can_use_game_master_blocks(game), Some(allowed));
+                };
+                check_handle(game);
+                game.as_guest(conn, |game| {
+                    check_handle(game);
+                    assert_eq!(game.can_use_game_master_blocks(), allowed);
+                })
+                .unwrap();
+
+                // The allowed edit turns off output tracking. Neither refused edit may
+                // turn it back on. Leave the command empty and use the existing block mode.
+                game.lan_guest_packet(
+                    conn,
+                    Serverbound::SetCommandBlock(SetCommandBlock {
+                        pos: [pos.0, pos.1, pos.2],
+                        command: String::new(),
+                        mode: Mode::Redstone.ordinal(),
+                        flags: i8::from(!allowed),
+                    }),
+                );
+                assert!(
+                    !game.command_block(pos).unwrap().track_output,
+                    "guest {conn}, permission {permission}"
+                );
+            }
+        });
     }
 
     /// A stack that, in adventure mode, places on `block` only.

@@ -1,4 +1,5 @@
 use crate::game::ServerGame;
+use sunrise_gameplay_common::game::game_mode_common::allows_game_master_blocks;
 use sunrise_gameplay_common::game::jigsaw_blocks::Pos;
 use sunrise_level::{
     containers::BlockEntity,
@@ -54,8 +55,7 @@ impl ServerGame<'_> {
         self.mark_block_entity_updated(pos);
     }
 
-    /// `handleSetJigsawBlock` for a guest: only a creative player with game
-    /// master commands edits the block.
+    /// `ServerGamePacketListenerImpl.handleSetJigsawBlock` for a guest.
     pub(in crate::game::server_side) fn lan_set_jigsaw_block(
         &mut self,
         conn: u32,
@@ -69,7 +69,7 @@ impl ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         self.as_guest(conn, |game| {
             if allowed {
                 game.apply_set_jigsaw_block(&p);
@@ -87,7 +87,7 @@ impl ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         self.as_guest(conn, |game| {
             if allowed {
                 game.generate_jigsaw_block(&p);

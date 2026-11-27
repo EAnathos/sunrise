@@ -1,6 +1,7 @@
 //! Server-side `MinecartCommandBlock` execution, synced output, and edit packet handling.
 use super::{commands::execute::Source, commands_common::Target};
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::game::game_mode_common::allows_game_master_blocks;
 use sunrise_protocol::packets::play;
 
 impl crate::game::ServerGame<'_> {
@@ -121,7 +122,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         self.as_guest_messaged(conn, |game| {
             if allowed {
                 game.apply_cart_command(p.entity as u32, p.command, p.track_output);

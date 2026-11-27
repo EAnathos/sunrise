@@ -2,6 +2,7 @@
 //! test block starts with.
 use crate::game::ServerGame;
 use sunrise_core::position::BlockPos;
+use sunrise_gameplay_common::game::game_mode_common::allows_game_master_blocks;
 use sunrise_level::{
     containers::BlockEntity,
     test_block::{Effects, TestBlock, TestBlockMode},
@@ -97,8 +98,7 @@ impl ServerGame<'_> {
         self.apply_test_block_effects(pos, effects);
     }
 
-    /// `handleSetTestBlock` for a guest: only a creative player with game
-    /// master commands edits the block.
+    /// `ServerGamePacketListenerImpl.handleSetTestBlock` for a guest.
     pub(in crate::game) fn lan_set_test_block(&mut self, conn: u32, p: play::SetTestBlock) {
         let Some(g) = self
             .server
@@ -108,7 +108,7 @@ impl ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         self.as_guest(conn, |game| {
             if allowed {
                 game.apply_set_test_block(&p);

@@ -6,6 +6,7 @@
 use crate::game::ServerGame;
 use mod_api::{BlockFace, GameMode, PlayerRef};
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
+use sunrise_gameplay_common::game::game_mode_common::allows_game_master_blocks;
 use sunrise_gameplay_common::game::native_server::PlayerRead;
 use sunrise_gameplay_common::game::native_world_read_common::block_face_direction;
 use sunrise_items::items::ItemStack;
@@ -31,19 +32,19 @@ impl ServerGame<'_> {
             },
         })
     }
-    /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
-    /// creative mode gives.
+    /// `Player.hasInfiniteMaterials`: the player's live `instabuild` ability.
     pub(in crate::game) fn player_has_infinite_materials(&self, player: PlayerRef) -> Option<bool> {
-        self.player_is_creative(player)
+        Some(self.player_abilities(player)?.instabuild)
     }
-    /// `Player.canUseGameMasterBlocks`: creative and a permission level of
-    /// at least 2, as command blocks, structure blocks and jigsaws ask.
+    /// `Player.canUseGameMasterBlocks`: live `instabuild` and game master permission.
     pub(in crate::game) fn player_can_use_game_master_blocks(
         &self,
         player: PlayerRef,
     ) -> Option<bool> {
-        let creative = self.player_is_creative(player)?;
-        Some(creative && self.player_permission_level(player)? >= 2)
+        Some(allows_game_master_blocks(
+            self.player_has_infinite_materials(player)?,
+            self.player_permission_level(player)?,
+        ))
     }
     /// `ServerPlayerGameMode.getPreviousGameModeForPlayer`: the mode the
     /// player last left (`previousPlayerGameType`, saved with the player), or

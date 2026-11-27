@@ -8,6 +8,7 @@ use sunrise_gameplay_common::command_blocks::{
     facing_yaw, mark_condition_met, offset, set_powered,
 };
 use sunrise_gameplay_common::game::{
+    game_mode_common::allows_game_master_blocks,
     journal_level_effects::PendingWrite,
     transactions::{After, SaveChunkScope, TransactionsGameExt as _},
 };
@@ -333,7 +334,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = allows_game_master_blocks(g.abilities.instabuild, g.permission);
         let edit = CommandBlockEdit {
             pos: (p.pos[0], p.pos[1], p.pos[2]),
             command: p.command,
@@ -360,7 +361,7 @@ impl crate::game::ServerGame<'_> {
         if !host
             .hub
             .guest(conn)
-            .is_some_and(|g| g.creative() && g.permission >= 2)
+            .is_some_and(|g| allows_game_master_blocks(g.abilities.instabuild, g.permission))
         {
             return;
         }
