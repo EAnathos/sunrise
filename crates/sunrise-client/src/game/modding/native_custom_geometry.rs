@@ -2041,6 +2041,7 @@ fn submit_material_model_copy(
         scope.submit_quad(quad)
     });
 }
+
 /// Validate inline draw ranges before the recorder touches bindings or upload pools.
 fn validate_inline_draw<'a>(
     vertex_bindings: &[(u8, mod_api::VertexFormat)],
