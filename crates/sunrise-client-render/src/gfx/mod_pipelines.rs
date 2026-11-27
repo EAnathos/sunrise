@@ -679,7 +679,14 @@ impl FanIndices {
     ) -> &wgpu::Buffer {
         let needed = vertex_count.max(3);
         if self.buffer.is_none() || needed > self.vertex_capacity {
-            let capacity = needed.next_power_of_two().max(64);
+            // Each extra vertex after the first two adds one triangle of u32 indices.
+            let limit = super::upload::legal_buffer_limit(device);
+            let max_vertices = limit / (3 * std::mem::size_of::<u32>() as u64) + 2;
+            let capacity = u64::from(needed)
+                .next_power_of_two()
+                .max(64)
+                .min(max_vertices)
+                .min(u64::from(u32::MAX)) as u32;
             let data = fan_indices_for(capacity);
             let bytes: &[u8] = bytemuck::cast_slice(&data);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -5655,15 +5662,8 @@ void main() {
         assert_near(pixel(8, 40), [255.0; 4], 1.0, "the untextured pipeline");
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn pipeline_quads_chunk_across_small_max_buffer_size_and_preserve_order() {
-        let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        let limit = 20 * 1024;
-        let gpu = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    fn small_buffer_device(adapter: &wgpu::Adapter, limit: u64) -> (wgpu::Device, wgpu::Queue) {
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits {
                 max_buffer_size: limit,
                 max_uniform_buffer_binding_size: limit,
@@ -5672,7 +5672,18 @@ void main() {
             },
             ..Default::default()
         }))
-        .expect("GPU device with small max_buffer_size");
+        .expect("GPU device with small max_buffer_size")
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pipeline_quads_chunk_across_small_max_buffer_size_and_preserve_order() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
+        let limit = 20 * 1024;
+        let gpu = small_buffer_device(&adapter, limit);
         let set = load(
             77,
             &[(PASS, PipelineBlend::Translucent, WorldDepth::Tested)],
@@ -6449,6 +6460,21 @@ void main() {
             eprintln!("no GPU adapter: skipped");
             return;
         };
+        assert_triangle_fan_draws_quad((device, queue), 4);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn triangle_fan_draws_when_only_exact_indices_fit_the_device_limit() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
+        // 20,472 index bytes fit; growing to 2,048 vertices would need 24,552 bytes.
+        assert_triangle_fan_draws_quad(small_buffer_device(&adapter, 20 * 1024), 1708);
+    }
+
+    fn assert_triangle_fan_draws_quad((device, queue): (wgpu::Device, wgpu::Queue), count: u32) {
         let vsh = "\
 #version 330
 in vec2 LocalPos;
@@ -6488,16 +6514,19 @@ void main() {
         })
         .unwrap();
 
-        // The fan's corners, as a quad in the top-left quarter of the 64 px target.
-        let corners: [[f32; 2]; 4] = [[0.0, 0.0], [32.0, 0.0], [32.0, 32.0], [0.0, 32.0]];
+        // Repeat the third corner so only the first and last triangles cover pixels.
+        let mut vertices = vec![[32.0f32, 32.0]; count as usize];
+        vertices[0] = [0.0, 0.0];
+        vertices[1] = [32.0, 0.0];
+        vertices[count as usize - 1] = [0.0, 32.0];
         let inits = [mod_api::MeshBufferInit::from_bytes(
             8,
-            bytemuck::cast_slice(&corners),
+            bytemuck::cast_slice(&vertices),
         )];
         let desc = mod_api::MeshDescriptor::new(&inits);
         let mut meshes = crate::gfx::mod_meshes::ModMeshes::default();
         let mesh = meshes.create_mesh(&device, &queue, None, &desc).unwrap();
-        let mesh_draw = MeshDraw::vertices(0..4);
+        let mesh_draw = MeshDraw::vertices(0..count);
         let resolved = meshes
             .resolve_draw(
                 None,
@@ -6530,24 +6559,9 @@ void main() {
             },
             STAGES - 1,
         );
-        assert_near(
-            at(24, 8),
-            [0.0, 255.0, 0.0, 255.0],
-            1.0,
-            "the fan's second triangle covers the quad's upper right",
-        );
-        assert_near(
-            at(8, 24),
-            [0.0, 255.0, 0.0, 255.0],
-            1.0,
-            "the fan's first triangle covers the quad's lower left",
-        );
-        assert_near(
-            at(48, 48),
-            [64.0, 64.0, 64.0, 255.0],
-            0.0,
-            "outside the fan keeps the clear colour",
-        );
+        assert_eq!(at(24, 8), [0.0, 255.0, 0.0, 255.0], "first triangle");
+        assert_eq!(at(8, 24), [0.0, 255.0, 0.0, 255.0], "last triangle");
+        assert_eq!(at(48, 48), [64.0, 64.0, 64.0, 255.0], "outside the fan");
     }
 
     /// Multi-binding vertex format with `VertexStepMode::Instance` draws 4 offset coloured
