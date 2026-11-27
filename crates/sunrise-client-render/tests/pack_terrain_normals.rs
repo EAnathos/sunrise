@@ -715,6 +715,11 @@ fn frames_keep(
 fn fixture_pending(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (true, true))?;
+    // The expected layout follows `flat`: where flat draws are not turned off, they must exist,
+    // or this would prove the pages case under the flat name.
+    if std::env::var("SUNRISE_FLAT_DRAWS").as_deref() != Ok("0") {
+        flat_draws::require_at_start(&renderer);
+    }
     let flat = renderer.flat_draws();
     let stream = std::env::var("SUNRISE_SHADER_PACK_WITHOUT").as_deref() == Ok("vertex-storage");
     let hud = HudBatch::scratch([320, 180]);
