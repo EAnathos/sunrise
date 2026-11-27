@@ -1556,4 +1556,21 @@ mod max_length_tests {
         field.insert_text(&m, "ab😀");
         assert_eq!(field.value, "ab😀", "four units, both of the emoji's");
     }
+
+    /// A huge `deleteChars` count deletes up to the end or the start of the text only, without
+    /// overflowing the cursor arithmetic.
+    #[test]
+    fn delete_chars_with_a_huge_count_stops_at_the_text_ends() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let mut field = TextField::new(0, 0, 200, 20);
+        field.set_value(&m, "hello world");
+        field.move_cursor_to(&m, 5, false);
+        assert!(field.delete_chars(&m, isize::MAX));
+        assert_eq!((field.value.as_str(), field.cursor), ("hello", 5));
+        field.set_value(&m, "hello world");
+        field.move_cursor_to(&m, 5, false);
+        assert!(field.delete_chars(&m, isize::MIN));
+        assert_eq!((field.value.as_str(), field.cursor), (" world", 0));
+    }
 }

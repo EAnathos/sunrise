@@ -412,6 +412,20 @@ mod tests {
         assert_eq!((all.cursor, all.highlight), (2, 2));
     }
 
+    /// A huge count deletes only up to the end (or the start) of the text, without overflowing
+    /// the cursor arithmetic.
+    #[test]
+    fn delete_chars_with_a_huge_count_stops_at_the_text_ends() {
+        let mut edit = field("hello world");
+        edit.set_cursor(5, false);
+        edit.delete_chars(isize::MAX);
+        assert_eq!((edit.value.as_str(), edit.cursor), ("hello", 5));
+        let mut edit = field("hello world");
+        edit.set_cursor(5, false);
+        edit.delete_chars(isize::MIN);
+        assert_eq!((edit.value.as_str(), edit.cursor), (" world", 0));
+    }
+
     /// A double click's word, and the multi-line word rule that any whitespace splits.
     #[test]
     fn words_split_at_spaces_or_at_any_whitespace_when_multiline() {
