@@ -220,105 +220,119 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    fn with_fixture_column(test: impl FnOnce(&mut crate::game::Game<'_>)) {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            crate::game::native_entity_refs::tests::fixture_resident_column(
+                &mut game.world,
+                (0, 0),
+            );
+            test(game);
+        });
+    }
+
     use super::*;
 
     #[test]
     #[ignore = "daily"]
     fn no_physics_reads_supported_entities_and_refuses_others() {
-        use super::super::native_entity_refs::tests::with_game;
-        use super::super::trident::ThrownTrident;
-        use mod_api::WorldEpoch;
-        use sunrise_client::mobs::Mob;
-        use sunrise_client::motion::PlayerMotion;
-        use sunrise_client::projectiles::{Projectile, ProjectileKind};
-        use sunrise_core::geometry::Vec3;
+        crate::game::in_own_process(
+            "game::native_entity_physics::tests::no_physics_reads_supported_entities_and_refuses_others",
+            || {
+                use super::super::trident::ThrownTrident;
+                use mod_api::WorldEpoch;
+                use sunrise_client::mobs::Mob;
+                use sunrise_client::motion::PlayerMotion;
+                use sunrise_client::projectiles::{Projectile, ProjectileKind};
+                use sunrise_core::geometry::Vec3;
 
-        with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
-            let player = game.entity(20).unwrap();
-            game.player.as_mut().unwrap().spectator = false;
-            game.player.as_mut().unwrap().local_spectator = false;
-            assert_eq!(player.no_physics(game), Some(false));
-            game.player.as_mut().unwrap().spectator = true;
-            game.player.as_mut().unwrap().local_spectator = true;
-            assert_eq!(player.no_physics(game), Some(true));
+                with_fixture_column(|game| {
+                    game.options.dedicated = Some(Vec::new());
+                    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+                    crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                    let player = game.entity(20).unwrap();
+                    game.player.as_mut().unwrap().spectator = false;
+                    game.player.as_mut().unwrap().local_spectator = false;
+                    assert_eq!(player.no_physics(game), Some(false));
+                    game.player.as_mut().unwrap().spectator = true;
+                    game.player.as_mut().unwrap().local_spectator = true;
+                    assert_eq!(player.no_physics(game), Some(true));
 
-            let kind = game.res.mob_types().get("minecraft:vex").unwrap().clone();
-            game.mobs.push(Mob::new(42, kind, Vec3::ZERO, 0.0));
-            let mob = game.entity(42).unwrap();
-            assert_eq!(mob.no_physics(game), Some(false));
+                    let kind = game.res.mob_types().get("minecraft:vex").unwrap().clone();
+                    game.mobs.push(Mob::new(42, kind, Vec3::ZERO, 0.0));
+                    let mob = game.entity(42).unwrap();
+                    assert_eq!(mob.no_physics(game), Some(false));
 
-            let mut arrow = Projectile::new(
-                ProjectileKind::Arrow {
-                    base_damage: 2.0,
-                    critical: false,
-                    effect: None,
-                },
-                Vec3::ZERO,
-                None,
-            );
-            arrow.id = game.take_entity_id();
-            let arrow_id = arrow.id;
-            game.creatures.projectiles.push(arrow);
-            let arrow = game.entity(arrow_id).unwrap();
-            assert_eq!(arrow.no_physics(game), Some(false));
-            game.creatures
-                .projectiles
-                .update(0, |p| p.arrow.as_mut().unwrap().no_physics = true);
-            assert_eq!(arrow.no_physics(game), Some(true));
+                    let mut arrow = Projectile::new(
+                        ProjectileKind::Arrow {
+                            base_damage: 2.0,
+                            critical: false,
+                            effect: None,
+                        },
+                        Vec3::ZERO,
+                        None,
+                    );
+                    arrow.id = game.take_entity_id();
+                    let arrow_id = arrow.id;
+                    game.creatures.projectiles.push(arrow);
+                    let arrow = game.entity(arrow_id).unwrap();
+                    assert_eq!(arrow.no_physics(game), Some(false));
+                    game.creatures
+                        .projectiles
+                        .update(0, |p| p.arrow.as_mut().unwrap().no_physics = true);
+                    assert_eq!(arrow.no_physics(game), Some(true));
 
-            let trident_id = game.take_entity_id();
-            game.tridents
-                .push(ThrownTrident::remote(trident_id, Vec3::ZERO, 0.0, 0.0));
-            let trident = game.entity(trident_id).unwrap();
-            assert_eq!(trident.no_physics(game), Some(false));
-            game.tridents[0].no_physics = true;
-            assert_eq!(trident.no_physics(game), Some(true));
+                    let trident_id = game.take_entity_id();
+                    game.tridents
+                        .push(ThrownTrident::remote(trident_id, Vec3::ZERO, 0.0, 0.0));
+                    let trident = game.entity(trident_id).unwrap();
+                    assert_eq!(trident.no_physics(game), Some(false));
+                    game.tridents[0].no_physics = true;
+                    assert_eq!(trident.no_physics(game), Some(true));
 
-            let mut snowball = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
-            snowball.id = game.take_entity_id();
-            let snowball_id = snowball.id;
-            game.creatures.projectiles.push(snowball);
-            let snowball = game.entity(snowball_id).unwrap();
-            assert_eq!(snowball.no_physics(game), None);
+                    let mut snowball = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
+                    snowball.id = game.take_entity_id();
+                    let snowball_id = snowball.id;
+                    game.creatures.projectiles.push(snowball);
+                    let snowball = game.entity(snowball_id).unwrap();
+                    assert_eq!(snowball.no_physics(game), None);
 
-            let mut bullet = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::ZERO,
-                None,
-            );
-            bullet.id = game.take_entity_id();
-            let bullet_id = bullet.id;
-            game.creatures.projectiles.push(bullet);
-            let bullet = game.entity(bullet_id).unwrap();
-            assert_eq!(bullet.no_physics(game), Some(true));
+                    let mut bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: None,
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        Vec3::ZERO,
+                        None,
+                    );
+                    bullet.id = game.take_entity_id();
+                    let bullet_id = bullet.id;
+                    game.creatures.projectiles.push(bullet);
+                    let bullet = game.entity(bullet_id).unwrap();
+                    assert_eq!(bullet.no_physics(game), Some(true));
 
-            let mut dragon = super::super::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
-            dragon.id = game.take_entity_id();
-            let dragon_id = dragon.id;
-            game.dragon.replace(dragon);
-            let dragon = game.entity(dragon_id).unwrap();
-            assert_eq!(dragon.no_physics(game), Some(true));
+                    let mut dragon = super::super::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
+                    dragon.id = game.take_entity_id();
+                    let dragon_id = dragon.id;
+                    game.dragon.replace(dragon);
+                    let dragon = game.entity(dragon_id).unwrap();
+                    assert_eq!(dragon.no_physics(game), Some(true));
 
-            game.boats.push(super::super::boats::Boat::new(
-                44,
-                "oak".into(),
-                Vec3::ZERO,
-                0.0,
-            ));
-            let boat = game.entity(44).unwrap();
-            assert_eq!(boat.no_physics(game), None);
-            let stale = EntityRef::new(WorldEpoch::new(mob.epoch().get() + 1), mob.id());
-            assert_eq!(stale.no_physics(game), None);
-        });
+                    game.boats.push(super::super::boats::Boat::new(
+                        44,
+                        "oak".into(),
+                        Vec3::ZERO,
+                        0.0,
+                    ));
+                    let boat = game.entity(44).unwrap();
+                    assert_eq!(boat.no_physics(game), None);
+                    let stale = EntityRef::new(WorldEpoch::new(mob.epoch().get() + 1), mob.id());
+                    assert_eq!(stale.no_physics(game), None);
+                });
+            },
+        );
     }
 
     #[test]
@@ -502,67 +516,71 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mod_cleared_no_physics_shulker_bullet_is_pushed_by_a_shulker_lid() {
-        use super::super::native_entity_refs::tests::with_game;
-        use crate::game::piston_push::Lid;
-        use sunrise_client::mobs::Mob;
-        use sunrise_client::projectiles::Projectile;
-        use sunrise_core::geometry::{Aabb, Vec3};
+        crate::game::in_own_process(
+            "game::native_entity_physics::tests::a_mod_cleared_no_physics_shulker_bullet_is_pushed_by_a_shulker_lid",
+            || {
+                use crate::game::piston_push::Lid;
+                use sunrise_client::mobs::Mob;
+                use sunrise_client::projectiles::Projectile;
+                use sunrise_core::geometry::{Aabb, Vec3};
 
-        let bullet = |game: &mut Game<'_>, at: Vec3| {
-            let mut bullet = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                at,
-                None,
-            );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
-            game.creatures.projectiles.push(bullet);
-            id
-        };
+                let bullet = |game: &mut Game<'_>, at: Vec3| {
+                    let mut bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: None,
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        at,
+                        None,
+                    );
+                    bullet.id = game.take_entity_id();
+                    let id = bullet.id;
+                    game.creatures.projectiles.push(bullet);
+                    id
+                };
 
-        with_game(|game| {
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:shulker")
-                .expect("the shulker type")
-                .clone();
-            game.mobs
-                .push(Mob::new(24, kind, Vec3::new(24.0, 200.0, 24.0), 0.0));
-            let cleared = bullet(game, Vec3::new(10.5, 200.0, 10.5));
-            let left_alone = bullet(game, Vec3::new(13.5, 200.0, 10.5));
-            let handle = game.entity(cleared).expect("the bullet handle");
-            assert!(handle.set_no_physics(game, false));
-            assert_eq!(handle.no_physics(game), Some(false));
+                with_fixture_column(|game| {
+                    let kind = game
+                        .res
+                        .mob_types()
+                        .get("minecraft:shulker")
+                        .expect("the shulker type")
+                        .clone();
+                    game.mobs
+                        .push(Mob::new(24, kind, Vec3::new(24.0, 200.0, 24.0), 0.0));
+                    let cleared = bullet(game, Vec3::new(10.5, 200.0, 10.5));
+                    let left_alone = bullet(game, Vec3::new(13.5, 200.0, 10.5));
+                    let handle = game.entity(cleared).expect("the bullet handle");
+                    assert!(handle.set_no_physics(game, false));
+                    assert_eq!(handle.no_physics(game), Some(false));
 
-            let area = Aabb::new(Vec3::new(9.0, 200.0, 9.0), Vec3::new(15.0, 201.0, 12.0));
-            game.lid_push(Lid::Shulker(24), area, Vec3::new(0.0, 0.25, 0.0));
-            let y = |id: u32| {
-                game.creatures
-                    .projectiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .expect("the bullet")
-                    .position
-                    .y
-            };
-            assert_eq!(
-                y(cleared),
-                200.25,
-                "a cleared flag lets a shulker's lid push the bullet"
-            );
-            assert_eq!(
-                y(left_alone),
-                200.0,
-                "a bullet left at its default noPhysics is spared"
-            );
-        });
+                    let area = Aabb::new(Vec3::new(9.0, 200.0, 9.0), Vec3::new(15.0, 201.0, 12.0));
+                    game.lid_push(Lid::Shulker(24), area, Vec3::new(0.0, 0.25, 0.0));
+                    let y = |id: u32| {
+                        game.creatures
+                            .projectiles
+                            .iter()
+                            .find(|p| p.id == id)
+                            .expect("the bullet")
+                            .position
+                            .y
+                    };
+                    assert_eq!(
+                        y(cleared),
+                        200.25,
+                        "a cleared flag lets a shulker's lid push the bullet"
+                    );
+                    assert_eq!(
+                        y(left_alone),
+                        200.0,
+                        "a bullet left at its default noPhysics is spared"
+                    );
+                });
+            },
+        );
     }
 
     /// The stored value leaves the world with its entity: a projectile unloaded
@@ -571,36 +589,40 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn no_physics_entry_is_cleared_when_the_bullet_leaves_with_its_chunk() {
-        use super::super::native_entity_refs::tests::with_game;
-        use std::collections::HashSet;
-        use sunrise_client::projectiles::Projectile;
-        use sunrise_core::geometry::Vec3;
+        crate::game::in_own_process(
+            "game::native_entity_physics::tests::no_physics_entry_is_cleared_when_the_bullet_leaves_with_its_chunk",
+            || {
+                use std::collections::HashSet;
+                use sunrise_client::projectiles::Projectile;
+                use sunrise_core::geometry::Vec3;
 
-        with_game(|game| {
-            let mut bullet = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(4.5, 200.0, 4.5),
-                None,
-            );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
-            game.creatures.projectiles.push(bullet);
-            let bullet = game.entity(id).expect("the bullet handle");
-            assert!(bullet.set_no_physics(game, false));
-            assert!(game.persist.no_physics.contains_key(&id));
+                with_fixture_column(|game| {
+                    let mut bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: None,
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        Vec3::new(4.5, 200.0, 4.5),
+                        None,
+                    );
+                    bullet.id = game.take_entity_id();
+                    let id = bullet.id;
+                    game.creatures.projectiles.push(bullet);
+                    let bullet = game.entity(id).expect("the bullet handle");
+                    assert!(bullet.set_no_physics(game, false));
+                    assert!(game.persist.no_physics.contains_key(&id));
 
-            let _ = game.entity_chunks(&HashSet::from([(0, 0)]), true);
-            assert!(
-                !game.persist.no_physics.contains_key(&id),
-                "the entry left with its entity"
-            );
-        });
+                    let _ = game.entity_chunks(&HashSet::from([(0, 0)]), true);
+                    assert!(
+                        !game.persist.no_physics.contains_key(&id),
+                        "the entry left with its entity"
+                    );
+                });
+            },
+        );
     }
 
     /// `/kill` (and the native discard that shares `kill_target_in_level`)
@@ -609,40 +631,44 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn no_physics_entry_is_cleared_when_a_command_kills_a_shulker_bullet() {
-        use super::super::native_entity_refs::tests::with_game;
-        use sunrise_client::projectiles::Projectile;
-        use sunrise_core::geometry::Vec3;
+        crate::game::in_own_process(
+            "game::native_entity_physics::tests::no_physics_entry_is_cleared_when_a_command_kills_a_shulker_bullet",
+            || {
+                use sunrise_client::projectiles::Projectile;
+                use sunrise_core::geometry::Vec3;
 
-        with_game(|game| {
-            let mut bullet = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(4.5, 200.0, 4.5),
-                None,
-            );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
-            game.creatures.projectiles.push(bullet);
-            let bullet = game.entity(id).expect("the bullet handle");
-            assert!(bullet.set_no_physics(game, false));
-            assert!(game.persist.no_physics.contains_key(&id));
+                with_fixture_column(|game| {
+                    let mut bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: None,
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        Vec3::new(4.5, 200.0, 4.5),
+                        None,
+                    );
+                    bullet.id = game.take_entity_id();
+                    let id = bullet.id;
+                    game.creatures.projectiles.push(bullet);
+                    let bullet = game.entity(id).expect("the bullet handle");
+                    assert!(bullet.set_no_physics(game, false));
+                    assert!(game.persist.no_physics.contains_key(&id));
 
-            game.set_allow_commands(true);
-            assert!(
-                game.run_command("kill @e[type=minecraft:shulker_bullet]"),
-                "the command found and removed the bullet"
-            );
-            assert!(!game.creatures.projectiles.iter().any(|p| p.id == id));
-            assert!(
-                !game.persist.no_physics.contains_key(&id),
-                "the entry left with the entity the command killed"
-            );
-        });
+                    game.set_allow_commands(true);
+                    assert!(
+                        game.run_command("kill @e[type=minecraft:shulker_bullet]"),
+                        "the command found and removed the bullet"
+                    );
+                    assert!(!game.creatures.projectiles.iter().any(|p| p.id == id));
+                    assert!(
+                        !game.persist.no_physics.contains_key(&id),
+                        "the entry left with the entity the command killed"
+                    );
+                });
+            },
+        );
     }
 
     /// A player's blow removes a shulker bullet (`hit_shulker_bullet`): the
@@ -650,36 +676,40 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn no_physics_entry_is_cleared_when_a_players_blow_removes_a_shulker_bullet() {
-        use super::super::native_entity_refs::tests::with_game;
-        use sunrise_client::projectiles::Projectile;
-        use sunrise_core::geometry::Vec3;
+        crate::game::in_own_process(
+            "game::native_entity_physics::tests::no_physics_entry_is_cleared_when_a_players_blow_removes_a_shulker_bullet",
+            || {
+                use sunrise_client::projectiles::Projectile;
+                use sunrise_core::geometry::Vec3;
 
-        with_game(|game| {
-            let mut bullet = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(4.5, 200.0, 4.5),
-                None,
-            );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
-            game.creatures.projectiles.push(bullet);
-            let bullet = game.entity(id).expect("the bullet handle");
-            assert!(bullet.set_no_physics(game, false));
-            assert!(game.persist.no_physics.contains_key(&id));
+                with_fixture_column(|game| {
+                    let mut bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: None,
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        Vec3::new(4.5, 200.0, 4.5),
+                        None,
+                    );
+                    bullet.id = game.take_entity_id();
+                    let id = bullet.id;
+                    game.creatures.projectiles.push(bullet);
+                    let bullet = game.entity(id).expect("the bullet handle");
+                    assert!(bullet.set_no_physics(game, false));
+                    assert!(game.persist.no_physics.contains_key(&id));
 
-            game.hit_shulker_bullet(0);
-            assert!(!game.creatures.projectiles.iter().any(|p| p.id == id));
-            assert!(
-                !game.persist.no_physics.contains_key(&id),
-                "the entry left with the bullet the player's blow removed"
-            );
-        });
+                    game.hit_shulker_bullet(0);
+                    assert!(!game.creatures.projectiles.iter().any(|p| p.id == id));
+                    assert!(
+                        !game.persist.no_physics.contains_key(&id),
+                        "the entry left with the bullet the player's blow removed"
+                    );
+                });
+            },
+        );
     }
 
     /// An ominous item spawner that finishes its countdown is taken away by
