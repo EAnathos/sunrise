@@ -40,7 +40,9 @@ fn retained_knockback_entries_apply_hook_edits_cancel_and_delegate_once() {
         modules.extend(quote!(mod #module { #file }));
     }
     // The real movement write both entries end in (`Knock::apply`), not a second copy of it.
-    let health = fs::read_to_string(root.join("crates/sunrise-client/src/health.rs")).unwrap();
+    // `health.rs` includes `health/damage.rs`, where `Knock` lives, to keep its private scope.
+    let health =
+        fs::read_to_string(root.join("crates/sunrise-client/src/health/damage.rs")).unwrap();
     let knock_apply = syn::parse_file(&health)
         .unwrap()
         .items
@@ -50,7 +52,7 @@ fn retained_knockback_entries_apply_hook_edits_cancel_and_delegate_once() {
                 if owner.trait_.is_none()
                     && matches!(&*owner.self_ty, syn::Type::Path(path) if path.path.is_ident("Knock")))
         })
-        .expect("health.rs has `impl Knock`");
+        .expect("health/damage.rs has `impl Knock`");
     modules.extend(quote!(mod knock_apply { use crate::health::Knock; #knock_apply }));
     let directory = tempfile::tempdir_in(root.join("target")).unwrap();
     let source = directory.path().join("main.rs");
