@@ -149,79 +149,88 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn piston_reaction_and_hanging_class_follow_server_and_client_entities() {
-        use mod_api::PushReaction::{IgnoreEntity, PushPull};
+        crate::game::in_own_process(
+            "game::native_entity_kind::tests::piston_reaction_and_hanging_class_follow_server_and_client_entities",
+            || {
+                use mod_api::PushReaction::{IgnoreEntity, PushPull};
 
-        let read = |game: &Game<'_>, id| {
-            let entity = game.entity(id).unwrap();
-            (
-                entity.piston_push_reaction(game).unwrap().unwrap(),
-                entity.is_hanging(game).unwrap().unwrap(),
-            )
-        };
-        with_game(|game| {
-            game.build_registries();
-            let pig_ty = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            game.mobs.push(Mob::new(10, pig_ty, Vec3::ZERO, 0.0));
-            let mut stand = ArmorStand::new(11, Vec3::ZERO, 0.0);
-            stand.marker = true;
-            game.armor_stands.push(stand);
-            assert!(game.as_console(|game| {
-                game.run_command("summon minecraft:item_frame 0 64 0 {Facing:2b,Fixed:1b}")
-            }));
-            assert_eq!(read(game, 10), (PushPull, false));
-            assert_eq!(read(game, 11), (IgnoreEntity, false));
-            assert_eq!(read(game, game.item_frames[0].id), (PushPull, true));
-        });
-        with_client_game(|game| {
-            let (client, _server) = sunrise_protocol::connection::Pipe::pair();
-            game.connect_local(client, "reaction").unwrap();
-            game.remote.as_mut().unwrap().logged_in = true;
-            use sunrise_protocol::packets::play::{self, Clientbound as C};
+                let read = |game: &Game<'_>, id| {
+                    let entity = game.entity(id).unwrap();
+                    (
+                        entity.piston_push_reaction(game).unwrap().unwrap(),
+                        entity.is_hanging(game).unwrap().unwrap(),
+                    )
+                };
+                with_game(|game| {
+                    game.build_registries();
+                    crate::game::native_entity_refs::tests::fixture_resident_column(
+                        &mut game.world,
+                        (0, 0),
+                    );
+                    let pig_ty = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                    game.mobs.push(Mob::new(10, pig_ty, Vec3::ZERO, 0.0));
+                    let mut stand = ArmorStand::new(11, Vec3::ZERO, 0.0);
+                    stand.marker = true;
+                    game.armor_stands.push(stand);
+                    assert!(game.as_console(|game| {
+                        game.run_command("summon minecraft:item_frame 0 64 0 {Facing:2b,Fixed:1b}")
+                    }));
+                    assert_eq!(read(game, 10), (PushPull, false));
+                    assert_eq!(read(game, 11), (IgnoreEntity, false));
+                    assert_eq!(read(game, game.item_frames[0].id), (PushPull, true));
+                });
+                with_client_game(|game| {
+                    let (client, _server) = sunrise_protocol::connection::Pipe::pair();
+                    game.connect_local(client, "reaction").unwrap();
+                    game.remote.as_mut().unwrap().logged_in = true;
+                    use sunrise_protocol::packets::play::{self, Clientbound as C};
 
-            for (id, key) in [
-                (10, "minecraft:pig"),
-                (11, "minecraft:armor_stand"),
-                (12, "minecraft:item_frame"),
-                (13, "minecraft:leash_knot"),
-                (14, "minecraft:block_display"),
-            ] {
-                let kind = game
-                    .remote
-                    .as_ref()
-                    .unwrap()
-                    .builtin
-                    .get("minecraft:entity_type")
-                    .unwrap()
-                    .id(key)
+                    for (id, key) in [
+                        (10, "minecraft:pig"),
+                        (11, "minecraft:armor_stand"),
+                        (12, "minecraft:item_frame"),
+                        (13, "minecraft:leash_knot"),
+                        (14, "minecraft:block_display"),
+                    ] {
+                        let kind = game
+                            .remote
+                            .as_ref()
+                            .unwrap()
+                            .builtin
+                            .get("minecraft:entity_type")
+                            .unwrap()
+                            .id(key)
+                            .unwrap();
+                        game.handle_packet(C::AddEntity(play::AddEntity {
+                            id,
+                            uuid: id as u128,
+                            kind,
+                            position: [0.0; 3],
+                            velocity: [0.0; 3],
+                            pitch: 0,
+                            yaw: 0,
+                            head_yaw: 0,
+                            data: 0,
+                        }))
+                        .unwrap();
+                    }
+                    assert_eq!(read(game, 11), (PushPull, false));
+                    game.handle_packet(C::SetEntityData(play::SetEntityData {
+                        id: 11,
+                        values: vec![(15, 0, sunrise_protocol::entity_data::Value::Byte(16))],
+                    }))
                     .unwrap();
-                game.handle_packet(C::AddEntity(play::AddEntity {
-                    id,
-                    uuid: id as u128,
-                    kind,
-                    position: [0.0; 3],
-                    velocity: [0.0; 3],
-                    pitch: 0,
-                    yaw: 0,
-                    head_yaw: 0,
-                    data: 0,
-                }))
-                .unwrap();
-            }
-            assert_eq!(read(game, 11), (PushPull, false));
-            game.handle_packet(C::SetEntityData(play::SetEntityData {
-                id: 11,
-                values: vec![(15, 0, sunrise_protocol::entity_data::Value::Byte(16))],
-            }))
-            .unwrap();
-            assert_eq!(read(game, 10), (PushPull, false));
-            assert_eq!(read(game, 11), (IgnoreEntity, false));
-            assert_eq!(read(game, 12), (PushPull, true));
-            assert_eq!(read(game, 13), (PushPull, false));
-            assert_eq!(read(game, 14), (IgnoreEntity, false));
+                    assert_eq!(read(game, 10), (PushPull, false));
+                    assert_eq!(read(game, 11), (IgnoreEntity, false));
+                    assert_eq!(read(game, 12), (PushPull, true));
+                    assert_eq!(read(game, 13), (PushPull, false));
+                    assert_eq!(read(game, 14), (IgnoreEntity, false));
 
-            let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 11);
-            assert_eq!(stale.piston_push_reaction(game), Ok(None));
-            assert_eq!(stale.is_hanging(game), Ok(None));
-        });
+                    let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 11);
+                    assert_eq!(stale.piston_push_reaction(game), Ok(None));
+                    assert_eq!(stale.is_hanging(game), Ok(None));
+                });
+            },
+        );
     }
 }
