@@ -5099,10 +5099,6 @@ fn finish_server_ai_step_from(
                 ));
             }
         }
-        if m.species() == Species::Warden {
-            // Warden.customServerAiStep: the brain and its bookkeeping.
-            super::warden::server_ai_step(m, w, level, events);
-        }
         // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
         // only while it is a ghastling), then updateActivity.
         if animal_brain_active {

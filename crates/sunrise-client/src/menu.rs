@@ -1732,14 +1732,22 @@ impl Menu {
         stack.item.ends_with("_banner")
     }
 
-    /// `Slot.mayPickup`: the slot's own answer, then, on a mod menu type and only for a stack
-    /// the slot holds, the parts' (`menu_slot_rules`).
+    /// `Slot.mayPickup`: the slot's own answer, then `menu_slot_rules` when a part
+    /// listens for this menu and the slot holds a stack.
     pub fn may_pickup(&self, env: &Env, s: usize) -> bool {
-        self.vanilla_may_pickup(env, s)
-            && match self.slot(s) {
-                Some(held) if self.asks_pickup(s) => self.slot_rules(env, s, held).1,
-                _ => true,
-            }
+        if !self.vanilla_may_pickup(env, s) {
+            return false;
+        }
+        // Only a listening menu part needs the slot's placement answer too. In
+        // particular, don't ask canEquip about armor that's already in the slot.
+        if let (Some(held), Some(menu), Some(rules)) =
+            (self.slot(s), self.registry_id(), env.slot_rules)
+            && self.asks_pickup(s)
+            && rules.listens(menu)
+        {
+            return self.slot_rules(env, s, held).1;
+        }
+        true
     }
 
     /// `canTakeItemForPickAll(carried, slot)` on a mod menu type: whether its parts

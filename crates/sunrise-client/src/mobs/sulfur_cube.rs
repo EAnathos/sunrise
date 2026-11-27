@@ -879,32 +879,49 @@ mod burning_arrow_tests {
         }
     }
 
-    /// the arrow's knock, then the fuse lit: the next tick plays
-    /// `entity.tnt.primed`, then the archetype's hit sound.
+    /// The knock emits its hit sound through the mob outbox; the fuse emits
+    /// its priming sound during the sulfur cube's AI step.
     #[test]
     #[ignore = "daily"]
     fn a_knock_and_a_lit_fuse_both_sound() {
+        const CHILD: &str = "SUNRISE_TEST_SULFUR_KNOCK_AND_FUSE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            crate::fresh_process::run_in_fresh_process(
+                "mobs::sulfur_cube::burning_arrow_tests::a_knock_and_a_lit_fuse_both_sound",
+                CHILD,
+                "1",
+            );
+            return;
+        }
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let mut events = Vec::new();
         let ran = crate::mobs::world::with_test_world(&[], |w, _| {
             let mut m = cube(Some("minecraft:tnt"));
             m.damage(level, 5.0, Damage::player([2.0, 0.0, 0.0]));
+            let sounds: Vec<_> = m
+                .outbox
+                .iter()
+                .filter_map(|e| match e {
+                    MobEvent::Sound(id, ..) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let hit = archetype_of("minecraft:tnt").unwrap().hit_sound;
+            assert_eq!(sounds, [hit]);
+
             assert!(burning_arrow_hit(&mut m));
+            let mut events = Vec::new();
             ai_step(&mut m, w, &mut events);
+            let sounds: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    MobEvent::Sound(id, ..) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sounds, ["entity.tnt.primed"]);
         });
-        if !ran {
-            return; // needs the prepared 26.3 data
-        }
-        let sounds: Vec<&str> = events
-            .iter()
-            .filter_map(|e| match e {
-                MobEvent::Sound(id, ..) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let hit = archetype_of("minecraft:tnt").unwrap().hit_sound;
-        assert_eq!(sounds, ["entity.tnt.primed", hit]);
+        assert!(ran, "prepared sulfur cube fixture must run");
     }
 
     /// `SulfurCube.ageBoundaryReached` runs only where `AgeableMob.setAge`
