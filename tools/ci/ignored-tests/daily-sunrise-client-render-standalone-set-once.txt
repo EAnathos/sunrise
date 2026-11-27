@@ -1,0 +1,1 @@
+sunrise-client-render models::tests::standalone_registration_is_set_once lib daily child-process
