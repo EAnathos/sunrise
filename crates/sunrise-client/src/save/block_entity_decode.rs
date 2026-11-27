@@ -115,7 +115,7 @@ pub fn decode_end_gateway(tag: &Tag) -> crate::containers::EndGateway {
 /// Slotless holders (`mod_item_slots == 0`) keep `Items` verbatim in `nbt`,
 /// and rows outside `0..mod_item_slots`, duplicates, invalid or noncanonical
 /// rows, and slotless entries stay verbatim in `nbt`.
-/// The game sizes the modeled vector to its container when it uses it.
+/// The modeled vector is compact until admitted at a known block.
 pub(super) fn decode_mod_block_entity(
     id: String,
     tag: &Tag,
@@ -243,9 +243,9 @@ pub fn decode_block_entity_replacing(
             if crate::block_entity_types::valid(block, m.id()) != Some(true) {
                 return None;
             }
-            // Missing saved stacks are empty slots, whatever the declared capacity: `items` holds
-            // the slots up to the last one occupied, and a slot past it reads as empty.
-            // Any saved stacks past the declared size stay out of the menu but on disk.
+            // ChestBlockEntity.loadAdditional gives ContainerHelper.loadAllItems the full
+            // inventory even when no stacks are read. Out-of-range rows stay in the mod payload.
+            m.items.resize(slots, None);
             true
         }
         _ => crate::block_entity_types::valid(block, &saved_id)
