@@ -40,55 +40,64 @@ fn live_mob_ids(game: &Game<'_>, expected: usize) -> HashSet<u32> {
 #[test]
 #[ignore = "daily"]
 fn runtime_id_allocator_remains_unique_across_loaded_levels_and_real_transfer() {
-    with_game(|game| {
-        game.native_lifecycle.world_open_ready().unwrap();
-        let mut spawned = Vec::new();
-        for _ in 0..3 {
-            for dimension in [Dim::Overworld, Dim::Nether, Dim::End] {
-                game.enter_level(dimension).unwrap();
-                let id = game
-                    .spawn_mob(
-                        "minecraft:cow",
-                        [0.5, 80.0, 0.5],
-                        true,
-                        SpawnSite::Finalizing(SpawnReason::Command),
-                    )
-                    .unwrap();
-                assert!(
-                    !spawned.contains(&id),
-                    "allocation cannot reuse any still-live ID"
+    crate::game::in_own_process(
+        "game::native_entity_index_parity_tests::runtime_id_allocator_remains_unique_across_loaded_levels_and_real_transfer",
+        || {
+            with_game(|game| {
+                game.native_lifecycle.world_open_ready().unwrap();
+                crate::game::native_entity_refs::tests::fixture_resident_column(
+                    &mut game.world,
+                    (0, 0),
                 );
-                spawned.push(id);
-                live_mob_ids(game, spawned.len());
-            }
-        }
-        game.enter_level(Dim::Overworld).unwrap();
-        let entity = game.entity(spawned[0]).unwrap();
-        assert!(game.entity_teleport_to_level(
-            entity,
-            "minecraft:the_nether",
-            [2.5, 80.0, 2.5],
-            None
-        ));
-        let live = live_mob_ids(game, spawned.len());
-        for dimension in [Dim::Overworld, Dim::Nether, Dim::End] {
-            game.enter_level(dimension).unwrap();
-            let id = game
-                .spawn_mob(
-                    "minecraft:cow",
-                    [4.5, 80.0, 4.5],
-                    true,
-                    SpawnSite::Finalizing(SpawnReason::Command),
-                )
-                .unwrap();
-            assert!(
-                !live.contains(&id),
-                "post-transfer allocation cannot reuse a live ID"
-            );
-            spawned.push(id);
-            live_mob_ids(game, spawned.len());
-        }
-    });
+                let mut spawned = Vec::new();
+                for _ in 0..3 {
+                    for dimension in [Dim::Overworld, Dim::Nether, Dim::End] {
+                        game.enter_level(dimension).unwrap();
+                        let id = game
+                            .spawn_mob(
+                                "minecraft:cow",
+                                [0.5, 80.0, 0.5],
+                                true,
+                                SpawnSite::Finalizing(SpawnReason::Command),
+                            )
+                            .unwrap();
+                        assert!(
+                            !spawned.contains(&id),
+                            "allocation cannot reuse any still-live ID"
+                        );
+                        spawned.push(id);
+                        live_mob_ids(game, spawned.len());
+                    }
+                }
+                game.enter_level(Dim::Overworld).unwrap();
+                let entity = game.entity(spawned[0]).unwrap();
+                assert!(game.entity_teleport_to_level(
+                    entity,
+                    "minecraft:the_nether",
+                    [2.5, 80.0, 2.5],
+                    None
+                ));
+                let live = live_mob_ids(game, spawned.len());
+                for dimension in [Dim::Overworld, Dim::Nether, Dim::End] {
+                    game.enter_level(dimension).unwrap();
+                    let id = game
+                        .spawn_mob(
+                            "minecraft:cow",
+                            [4.5, 80.0, 4.5],
+                            true,
+                            SpawnSite::Finalizing(SpawnReason::Command),
+                        )
+                        .unwrap();
+                    assert!(
+                        !live.contains(&id),
+                        "post-transfer allocation cannot reuse a live ID"
+                    );
+                    spawned.push(id);
+                    live_mob_ids(game, spawned.len());
+                }
+            });
+        },
+    );
 }
 
 #[test]
