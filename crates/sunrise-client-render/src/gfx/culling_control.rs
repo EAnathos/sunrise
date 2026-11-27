@@ -10,6 +10,11 @@ impl Renderer {
     pub fn flat_draws(&self) -> bool {
         self.flat_on
     }
+    /// Why this device has no flat draws (the first failing condition of `flat::wanted`, with
+    /// the device's value and the required one); `None` where it has them.
+    pub fn flat_draws_unavailable(&self) -> Option<String> {
+        super::flat::unavailable(&self.adapter, &self.device)
+    }
     /// Switches between flat and per-section draws, for A/B checks.
     pub fn set_flat_draws(&mut self, on: bool) -> Result<()> {
         if on && self.flat.is_none() {
