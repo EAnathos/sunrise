@@ -241,8 +241,13 @@ fn a_dye_recipes_overlay_cell_shows_the_dye_stacks_its_display_filters_to() {
     let recipe = crate::crafting::Special::Dye {
         target: crate::crafting::Ingredient::of(vec!["test:cloth".into()]),
         dye: crate::crafting::Ingredient::of(vec!["test:ruby".into(), "test:cloth".into()]),
-        result: crate::crafting::Template::parse(&serde_json::json!("minecraft:leather_boots"))
-            .unwrap(),
+        result: crate::crafting::Template {
+            item: Some("minecraft:leather_boots".into()),
+            count: 1,
+            damage: 0,
+            extra: None,
+            components: None,
+        },
     };
     let shown = recipe.book_displays(&items).remove(0);
     let entry = Entry {
