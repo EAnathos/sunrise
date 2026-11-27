@@ -2067,6 +2067,22 @@ mod tests {
             assert_eq!(chest.merge_data(game, compound(stick)), stale);
             assert_eq!(chest.set_name(game, Some("x")), stale);
             assert_eq!(chest.name(game), None);
+
+            // A mismatched resident row keeps the real chest ID when saved. The
+            // changed Items payload reaches decode, which refuses a chest at a detector.
+            game.world
+                .block_entities
+                .insert((2, 64, 0), BlockEntity::Chest(vec![None; 27]));
+            let mismatched = game.block_entity(level, [2, 64, 0]).unwrap();
+            let empty = game
+                .storage_transaction(|game, _| Ok::<_, ()>(game.journal_kept()))
+                .unwrap();
+            game.storage_transaction(|game, _| {
+                assert_eq!(mismatched.merge_data(game, compound(stick)), Ok(false));
+                assert_eq!(game.journal_kept(), empty);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
         });
     }
 
