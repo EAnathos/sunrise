@@ -1540,7 +1540,8 @@ impl Game<'_> {
         }
     }
     /// `BlockEntity.loadWithComponents` for the block entity at `key` from its full saved
-    /// `tag` (id and position included): false when the tag doesn't decode.
+    /// `tag` (id and position included): false when the tag doesn't decode. Journals the
+    /// existing state only after a successful decode, before applying the replacement.
     pub(in crate::game) fn load_block_entity_data(
         &mut self,
         key: (i32, i32, i32),
@@ -1552,6 +1553,7 @@ impl Game<'_> {
         let Some((_, mut new)) = save::decode_block_entity_replacing(tag, name, previous) else {
             return false;
         };
+        self.journal_block_entity(key);
         self.take_loot_table(key, tag, &mut new);
         self.load_block_name(key, &new, tag);
         self.world.block_entities.insert(key, new);
