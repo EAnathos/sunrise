@@ -261,25 +261,31 @@ pub fn char_len(s: &str) -> usize {
     s.chars().count()
 }
 
-/// `EditBox.getWordPosition(dir, from)`: the character index `dir` words away
-/// from `from`. Forward, past the rest of the word and its spaces; backward,
-/// over any spaces to the start of the word.
+/// `EditBox.getWordPosition(dir, from)`: the character index `dir.abs()` words away
+/// from `from`, and `from` itself for 0. Forward, past the rest of the word and its spaces;
+/// backward, over any spaces to the start of the word.
 pub fn word_position(value: &str, dir: isize, from: usize) -> usize {
     let chars: Vec<char> = value.chars().collect();
     let mut pos = from.min(chars.len());
-    if dir < 0 {
-        while pos > 0 && chars[pos - 1] == ' ' {
-            pos -= 1;
+    for _ in 0..dir.unsigned_abs() {
+        let before = pos;
+        if dir < 0 {
+            while pos > 0 && chars[pos - 1] == ' ' {
+                pos -= 1;
+            }
+            while pos > 0 && chars[pos - 1] != ' ' {
+                pos -= 1;
+            }
+        } else {
+            while pos < chars.len() && chars[pos] != ' ' {
+                pos += 1;
+            }
+            while pos < chars.len() && chars[pos] == ' ' {
+                pos += 1;
+            }
         }
-        while pos > 0 && chars[pos - 1] != ' ' {
-            pos -= 1;
-        }
-    } else {
-        while pos < chars.len() && chars[pos] != ' ' {
-            pos += 1;
-        }
-        while pos < chars.len() && chars[pos] == ' ' {
-            pos += 1;
+        if pos == before {
+            break;
         }
     }
     pos
