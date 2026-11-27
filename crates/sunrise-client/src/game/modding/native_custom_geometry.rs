@@ -1309,76 +1309,14 @@ impl Game<'_> {
             .topology(slot)
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
         let topology = draw.effective_topology(base_topology);
-        if mesh_draw.instances.start > mesh_draw.instances.end {
-            return Err(PipelineDrawError::InvalidRange);
-        }
-        if vertices.len() != vertex_bindings.len() {
-            return Err(PipelineDrawError::VertexFormatMismatch);
-        }
-        let mut bound_slices = Vec::with_capacity(vertices.len());
-        let mut vertex_records = Vec::with_capacity(vertices.len());
-        for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
-            let stride = fmt.stride as usize;
-            if slice.len() % 4 != 0 || slice.len() % stride != 0 {
-                return Err(PipelineDrawError::InvalidAlignment);
-            }
-            let record_count = slice.len() / stride;
-            match fmt.step_mode {
-                mod_api::VertexStepMode::Vertex => {
-                    if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
-                        && (range.start > range.end || (range.end as usize) > record_count)
-                    {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                mod_api::VertexStepMode::Instance => {
-                    if (mesh_draw.instances.end as usize) > record_count {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                _ => return Err(PipelineDrawError::VertexFormatMismatch),
-            }
-            vertex_records.push((fmt.step_mode, record_count));
-            bound_slices.push((u32::from(*binding_idx), slice));
-        }
-        check_generated_indices(
+        let bound_slices = validate_inline_draw(
+            vertex_bindings,
+            vertices,
+            indices,
             topology,
             &mesh_draw,
             self.mod_gpu().map_or(u64::MAX, |gpu| gpu.max_buffer_size()),
         )?;
-        match &mesh_draw.range {
-            mod_api::DrawRange::Vertices(range) => {
-                if range.start > range.end {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                let count = range.end - range.start;
-                if matches!(
-                    topology,
-                    mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
-                ) && count % 4 != 0
-                {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-            }
-            mod_api::DrawRange::Indexed {
-                indices: idx_range,
-                base_vertex,
-            } => {
-                let Some((fmt, idx_bytes)) = indices else {
-                    return Err(PipelineDrawError::MissingIndexBuffer);
-                };
-                let elem = fmt.byte_size() as usize;
-                if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
-                    return Err(PipelineDrawError::InvalidAlignment);
-                }
-                let idx_count = idx_bytes.len() / elem;
-                if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                check_indexed_vertices(&vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
-            }
-            _ => return Err(PipelineDrawError::InvalidRange),
-        }
         let resolved_bindings = self.resolve_draw_bindings(draw, slot, bindings)?;
         let empty = mesh_draw.instances.is_empty()
             || match &mesh_draw.range {
@@ -1650,71 +1588,14 @@ impl Game<'_> {
             .mod_pipelines
             .topology(slot)
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
-        if mesh_draw.instances.start > mesh_draw.instances.end {
-            return Err(PipelineDrawError::InvalidRange);
-        }
-        if vertices.len() != vertex_bindings.len() {
-            return Err(PipelineDrawError::VertexFormatMismatch);
-        }
-        let mut bound_slices = Vec::with_capacity(vertices.len());
-        let mut vertex_records = Vec::with_capacity(vertices.len());
-        for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
-            let stride = fmt.stride as usize;
-            if slice.len() % 4 != 0 || slice.len() % stride != 0 {
-                return Err(PipelineDrawError::InvalidAlignment);
-            }
-            let record_count = slice.len() / stride;
-            match fmt.step_mode {
-                mod_api::VertexStepMode::Vertex => {
-                    if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
-                        && (range.start > range.end || (range.end as usize) > record_count)
-                    {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                mod_api::VertexStepMode::Instance => {
-                    if (mesh_draw.instances.end as usize) > record_count {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                _ => return Err(PipelineDrawError::VertexFormatMismatch),
-            }
-            vertex_records.push((fmt.step_mode, record_count));
-            bound_slices.push((u32::from(*binding_idx), slice));
-        }
-        match &mesh_draw.range {
-            mod_api::DrawRange::Vertices(range) => {
-                if range.start > range.end {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                let count = range.end - range.start;
-                if matches!(
-                    topology,
-                    mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
-                ) && count % 4 != 0
-                {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-            }
-            mod_api::DrawRange::Indexed {
-                indices: idx_range,
-                base_vertex,
-            } => {
-                let Some((fmt, idx_bytes)) = indices else {
-                    return Err(PipelineDrawError::MissingIndexBuffer);
-                };
-                let elem = fmt.byte_size() as usize;
-                if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
-                    return Err(PipelineDrawError::InvalidAlignment);
-                }
-                let idx_count = idx_bytes.len() / elem;
-                if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                check_indexed_vertices(&vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
-            }
-            _ => return Err(PipelineDrawError::InvalidRange),
-        }
+        let bound_slices = validate_inline_draw(
+            vertex_bindings,
+            vertices,
+            indices,
+            topology,
+            &mesh_draw,
+            u64::MAX,
+        )?;
         let active_target = pass.target.map(|target| (target, 0));
         let resolved_bindings = self.resolve_draw_bindings_into(
             slot,
@@ -2157,6 +2038,84 @@ fn submit_material_model_copy(
         scope.submit_quad(quad)
     });
 }
+/// Validate inline draw ranges before the recorder touches bindings or upload pools.
+fn validate_inline_draw<'a>(
+    vertex_bindings: &[(u8, mod_api::VertexFormat)],
+    vertices: &[&'a [u8]],
+    indices: Option<(mod_api::IndexFormat, &[u8])>,
+    topology: mod_api::PrimitiveTopology,
+    mesh_draw: &mod_api::MeshDraw,
+    max_buffer_size: u64,
+) -> Result<Vec<(u32, &'a [u8])>, PipelineDrawError> {
+    if mesh_draw.instances.start > mesh_draw.instances.end {
+        return Err(PipelineDrawError::InvalidRange);
+    }
+    if vertices.len() != vertex_bindings.len() {
+        return Err(PipelineDrawError::VertexFormatMismatch);
+    }
+    let mut bound_slices = Vec::with_capacity(vertices.len());
+    let mut vertex_records = Vec::with_capacity(vertices.len());
+    for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
+        let stride = fmt.stride as usize;
+        if slice.len() % 4 != 0 || slice.len() % stride != 0 {
+            return Err(PipelineDrawError::InvalidAlignment);
+        }
+        let record_count = slice.len() / stride;
+        match fmt.step_mode {
+            mod_api::VertexStepMode::Vertex => {
+                if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
+                    && (range.start > range.end || (range.end as usize) > record_count)
+                {
+                    return Err(PipelineDrawError::InvalidRange);
+                }
+            }
+            mod_api::VertexStepMode::Instance => {
+                if (mesh_draw.instances.end as usize) > record_count {
+                    return Err(PipelineDrawError::InvalidRange);
+                }
+            }
+            _ => return Err(PipelineDrawError::VertexFormatMismatch),
+        }
+        vertex_records.push((fmt.step_mode, record_count));
+        bound_slices.push((u32::from(*binding_idx), slice));
+    }
+    check_generated_indices(topology, mesh_draw, max_buffer_size)?;
+    match &mesh_draw.range {
+        mod_api::DrawRange::Vertices(range) => {
+            if range.start > range.end {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+            let count = range.end - range.start;
+            if matches!(
+                topology,
+                mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
+            ) && count % 4 != 0
+            {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+        }
+        mod_api::DrawRange::Indexed {
+            indices: idx_range,
+            base_vertex,
+        } => {
+            let Some((fmt, idx_bytes)) = indices else {
+                return Err(PipelineDrawError::MissingIndexBuffer);
+            };
+            let elem = fmt.byte_size() as usize;
+            if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
+                return Err(PipelineDrawError::InvalidAlignment);
+            }
+            let idx_count = idx_bytes.len() / elem;
+            if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+            check_indexed_vertices(&vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
+        }
+        _ => return Err(PipelineDrawError::InvalidRange),
+    }
+    Ok(bound_slices)
+}
+
 /// Refuse a `Vertices` draw whose engine-generated indices (`Quads`, `Lines`, `TriangleFan`)
 /// would need a larger index buffer than the device allows, as a draw with no vertex-step
 /// buffer to bound it would otherwise ask for.
