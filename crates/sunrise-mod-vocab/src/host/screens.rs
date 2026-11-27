@@ -167,9 +167,11 @@ pub trait ScreensClientHost {
     /// context), with no container screen of a menu the server opened shown (the world, the
     /// player's own inventory, the creative screen), with a book, sign editor, dialog or prompt
     /// over it, or when `screen_opening` cancels the opening. A `Vanilla` answer returns `false`
-    /// too, but changes what shows: that screen opens in place of the container screen, which
-    /// hears `screen_closing`, and the menu closes with it (a container close goes to the
-    /// server), as when `mod_screen_open` is redirected.
+    /// too, but changes what shows: that screen opens in place of what is shown and the menu
+    /// closes with it (a container close goes to the server), as when `mod_screen_open` is
+    /// redirected. `screen_closing` fires for the container screen when the menu is directly
+    /// visible, and for the outgoing sub-screen when one already covers it (the container
+    /// screen, covered, was not closed by this call).
     fn mod_screen_open_over_menu(&mut self, mod_id: &str) -> bool;
     /// Side: client.
     /// Takes (`grab` true) or gives back (`grab` false) the pointer for the calling mod's own
