@@ -440,3 +440,42 @@ fn two_mods_scenes_of_the_same_id_keep_their_own_state() {
         assert!(game.scene_particles("ponder", 1).is_empty());
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_bad_scale_neither_changes_the_kept_scene_nor_spends_an_animation_slot() {
+    crate::game::in_own_process(
+        "game::native_scene_live_tests::a_bad_scale_neither_changes_the_kept_scene_nor_spends_an_animation_slot",
+        || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let blocks = vec![mod_api::SceneBlock::new([0, 0, 0], lit_furnace(game), None)];
+                let scene = |id, tick| {
+                    Scene::new(blocks.clone()).with_clock(SceneClock::new(id, tick, 0.0))
+                };
+                run(game, &scene(41, 0), 0..=30);
+                let particles = game.scene_particles("", 41);
+                assert!(!particles.is_empty());
+                game.frames += 1;
+                for scale in [0.0, f32::NAN] {
+                    let mut bad = view();
+                    bad.scale = scale;
+                    assert_eq!(
+                        draw(game, &scene(41, 31), bad),
+                        (Err(SceneError::BadView), 0)
+                    );
+                    assert_eq!(game.scene_tick("", 41), Some(30));
+                    assert_eq!(game.scene_particles("", 41), particles);
+                    assert_eq!(
+                        draw(game, &scene(42, 0), bad),
+                        (Err(SceneError::BadView), 0)
+                    );
+                    assert_eq!(game.scene_tick("", 42), None);
+                    assert_eq!(game.live_scenes.borrow().len(), 1);
+                }
+                for id in 0..4 {
+                    assert_eq!(draw(game, &scene(id, 0), view()).0, Ok(()), "scene {id}");
+                }
+            });
+        },
+    );
+}
