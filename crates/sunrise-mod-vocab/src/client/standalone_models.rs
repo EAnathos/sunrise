@@ -19,8 +19,9 @@ impl StandaloneModelsEvent<'_> {
     /// file loads. Like blockstate models, a missing or rejected parent uses the missing model
     /// at that link; it does not invalidate the loaded file. Capture owned data; the baker can
     /// run on a resource worker.
-    /// Returning an error or failing any append discards the whole result, even if the
-    /// callback ignores the append's error.
+    /// Returning an error discards the whole result. A failed append leaves the assembly
+    /// unchanged, so a callback that handles the append's error and returns `Ok(())` keeps the
+    /// appends that succeeded.
     pub fn register(
         &mut self,
         id: impl Into<String>,
