@@ -33,7 +33,9 @@ const SCENE: [&str; 6] = [
     "minecraft:skeleton_skull",
 ];
 
-/// `stack` resolved and submitted as a frame draws an item in the world, into `out`.
+/// `stack` resolved for the GUI display context and submitted unlit through the world's vertex
+/// sink (`submit_item_unlit`), into `out`: not a world item draw's display context or lighting.
+/// The scenes and the measurement below use this one path.
 fn draw(game: &Game<'_>, stack: &ItemStack, out: &mut Vec<Vertex>) -> ItemRenderState {
     let state = game.resolve_item(stack, DisplayContext::Gui, None, 0);
     game.submit_item_unlit(&state, glam::Mat4::IDENTITY, LIGHT, out);
@@ -164,8 +166,9 @@ impl SpecialModelRenderer for Stone {
 }
 
 /// Nanoseconds per resolve and submit of the stone cube: stone's own `minecraft:model` versus a
-/// registered special renderer submitting the same geometry directly. Prints median, p95 and p99
-/// after warm-up. Run by hand with an optimized build and `SUNRISE_TEST_RESOURCES`:
+/// registered special renderer submitting the same geometry directly. The preflight checks only
+/// that both draws emit the same number of vertices, not that their positions, UVs or transforms
+/// match. Prints median, p95 and p99 after warm-up. Run by hand with an optimized build and `SUNRISE_TEST_RESOURCES`:
 /// `cargo test --profile fast -p sunrise-client --lib -- --ignored --nocapture special_item_draw_cost`.
 #[test]
 #[ignore = "measurement; needs SUNRISE_TEST_RESOURCES"]
@@ -207,7 +210,11 @@ fn special_item_draw_cost() {
             std::mem::take(&mut out).len()
         };
         draw(game, &dirt, &mut out);
-        assert_eq!(out.len(), cube_vertices, "the special draws another shape");
+        assert_eq!(
+            out.len(),
+            cube_vertices,
+            "the special emits another vertex count"
+        );
         let mut measure = |what: &str, stack: &ItemStack| {
             let mut times = Vec::with_capacity(SAMPLES);
             for sample in 0..WARM + SAMPLES {
