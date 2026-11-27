@@ -435,6 +435,9 @@ pub trait BlockEntityDrawContext {
     /// moving part that is not a block is a standalone model ([`Self::model`]).
     /// The state's selected model parts, atlas coordinates and tints are bound to the active
     /// resources. Returns `false` for an unknown state; a valid empty model draws nothing.
+    /// Faces past the frame's entity quad budget (shared by everything drawn that frame) are left
+    /// out, whole faces only, and the call still returns `true`; a draw that was cut short is not
+    /// kept by [`Self::keep`]. [`Self::model`] drops its faces the same way.
     fn block(&mut self, state: BlockState) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_block")
     }
