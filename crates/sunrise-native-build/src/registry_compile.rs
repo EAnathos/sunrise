@@ -110,11 +110,13 @@ fn stage_library(
 
 /// `out` is the mods folder's staging folder, rewritten every build; `target_dir` is cargo's build
 /// folder, kept between builds of the same game build (see `prebuilt::compile`).
+/// `previous` is the checked sibling where the last staging is kept during the rewrite.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_and_cargo(
     rust: &dyn Toolchain,
     game: &Path,
     out: &Path,
+    previous: &Path,
     target_dir: &Path,
     projects: &[api::Project<'_>],
     declared: &[Vec<dependencies::Dependency>],
@@ -158,12 +160,11 @@ pub(super) fn stage_and_cargo(
         .map_err(|e| e.to_string())?;
     // The last build's staging, kept aside until this one's is written: a file whose bytes didn't
     // change gets its old modified time back, so cargo's fingerprints reuse what it built from it.
-    let previous = out.with_extension("old");
     if previous.exists() {
-        fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
+        fs::remove_dir_all(previous).map_err(|e| e.to_string())?;
     }
     if out.exists() {
-        fs::rename(out, &previous).map_err(|e| e.to_string())?;
+        fs::rename(out, previous).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let mut bindings = BTreeMap::new();
@@ -534,8 +535,8 @@ pub(super) fn stage_and_cargo(
         registry_rustc::Bindings { externs, link_args },
     );
     if previous.exists() {
-        keep_unchanged_times(out, &previous).map_err(|e| e.to_string())?;
-        fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
+        keep_unchanged_times(out, previous).map_err(|e| e.to_string())?;
+        fs::remove_dir_all(previous).map_err(|e| e.to_string())?;
     }
     let mut command = super::cargo(rust, out, if check_only { "check" } else { "build" });
     command
@@ -1204,6 +1205,7 @@ mod tests {
             &rust,
             &game,
             &out,
+            &out.with_extension("old"),
             &out.join("target"),
             &projects,
             &declared,

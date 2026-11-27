@@ -615,29 +615,41 @@ impl Route {
     }
 }
 
-/// Creates `out`, a build folder directly under `builds`, itself directly under the native work
-/// folder, refusing either when it is a link (a symlink or a Windows junction) or resolves outside
-/// its parent: the build clears folders inside `out`, and must never reach a folder elsewhere
-/// through it.
-fn own_folder(builds: &Path, out: &Path) -> Result<(), String> {
-    let work = builds
-        .parent()
-        .ok_or_else(|| format!("{}: no work folder above it", builds.display()))?;
-    for (parent, dir) in [(work, builds), (builds, out)] {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let meta = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let inside = || -> std::io::Result<bool> {
-            Ok(fs::canonicalize(dir)?.parent() == Some(fs::canonicalize(parent)?.as_path()))
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() || !inside().unwrap_or(false) {
-            return Err(format!(
-                "{}: not a folder of its own under {}; remove it and build again",
-                dir.display(),
-                parent.display()
-            ));
-        }
+/// Checks one direct child of a caller-controlled or already-checked parent. Returns whether
+/// the child exists, creating only that child if requested.
+fn own_folder(parent: &Path, dir: &Path, create: bool) -> Result<bool, String> {
+    let refuse = || {
+        format!(
+            "{}: not a folder of its own under {}; remove it and build again",
+            dir.display(),
+            parent.display()
+        )
+    };
+    if dir.parent() != Some(parent) || dir.file_name().is_none() {
+        return Err(refuse());
     }
-    Ok(())
+    let error_at = |e| format!("{}: {e}", dir.display());
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(false);
+            }
+            fs::create_dir(dir).map_err(error_at)?;
+            fs::symlink_metadata(dir).map_err(error_at)?
+        }
+        Err(e) => return Err(error_at(e)),
+    };
+    if !meta.is_dir() || super::crates::is_link_or_junction(&meta) {
+        return Err(refuse());
+    }
+    let actual = fs::canonicalize(dir).map_err(error_at)?;
+    let expected_parent =
+        fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if actual.parent() != Some(expected_parent.as_path()) {
+        return Err(refuse());
+    }
+    Ok(true)
 }
 
 /// The compiled outputs and the pinned catalog used to record the mods' internals.
@@ -698,10 +710,14 @@ pub fn compile(
         package,
         sdk.commit(),
     )?;
+    let work = builds
+        .parent()
+        .ok_or_else(|| format!("{}: no work folder above it", builds.display()))?;
     if route == Route::Api {
+        own_folder(work, builds, true)?;
         let out = &builds.join(format!("api-{key}"));
-        own_folder(builds, out)?;
-        own_folder(out, &out.join("staged"))?;
+        own_folder(builds, out, true)?;
+        own_folder(out, &out.join("staged"), true)?;
         let built = super::api_route::compile(
             rust,
             package,
@@ -722,25 +738,47 @@ pub fn compile(
             catalog,
         }));
     }
-    let game = &package.whole(&builds.with_file_name("prebuilt-package"))?;
+    let joined = builds.with_file_name("prebuilt-package");
     if route == Route::Registry {
         let kept = builds.join(&key);
-        own_folder(builds, &kept)?;
+        let builds_exists = own_folder(work, builds, false)?;
+        let kept_exists = own_folder(builds, &kept, false)?;
         let target = kept.join("target");
-        // Check an existing target before restaging. Cargo still creates an absent target
-        // itself, after consent. Inspect the directory entry so dangling links are refused too.
-        match fs::symlink_metadata(&target) {
-            Ok(_) => own_folder(&kept, &target)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("{}: {error}", target.display())),
+        own_folder(&kept, &target, false)?;
+        let stage = kept.join(format!("stage-{}", short_hash(&mods_key(mods)?)));
+        let previous = stage.with_extension("old");
+        own_folder(&kept, &stage, false)?;
+        own_folder(&kept, &previous, false)?;
+        own_folder(work, &joined, false)?;
+        // Cargo runs with its own working directory. Check the supplied root, not a
+        // relative path resolved in this process or the layout below the root.
+        let home = rust.cargo_home();
+        let parent = home
+            .parent()
+            .filter(|_| home.is_absolute())
+            .ok_or_else(|| {
+                format!(
+                    "{}: Cargo home must be an absolute directory below a parent",
+                    home.display()
+                )
+            })?;
+        own_folder(parent, &home, false)?;
+
+        // Nothing above creates, clears or stamps work. An absent target is still created
+        // by Cargo itself; staging and the joined package also keep their existing lifecycle.
+        for (dir, exists) in [(builds, builds_exists), (&kept, kept_exists)] {
+            if !exists {
+                fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
         }
+        let game = &package.whole(&joined)?;
         // Stamped before it fills, so a build that fails still leaves an aged unit.
         crate::host::mark_used(&kept)?;
-        let stage = kept.join(format!("stage-{}", short_hash(&mods_key(mods)?)));
         let built = super::registry_compile::stage_and_cargo(
             rust,
             game,
             &stage,
+            &previous,
             &target,
             projects,
             declared,
@@ -762,6 +800,7 @@ pub fn compile(
             catalog,
         }));
     }
+    let game = &package.whole(&joined)?;
     let out = &builds.join(format!("rustc-{key}"));
     let generated = catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
@@ -769,8 +808,9 @@ pub fn compile(
     for project in projects {
         catalog.log_mixins(&project.bundle.manifest)?;
     }
-    own_folder(builds, out)?;
-    own_folder(out, &out.join("staged"))?;
+    own_folder(work, builds, true)?;
+    own_folder(builds, out, true)?;
+    own_folder(out, &out.join("staged"), true)?;
     crate::host::mark_used(out)?;
     let deps = game.join("deps");
     let mut libraries = std::collections::HashMap::new();
@@ -1359,6 +1399,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_non_child_is_refused_before_creating_any_folders() {
+        let work = tempfile::tempdir().unwrap();
+        let builds = work.path().join("prebuilt-build");
+        fs::create_dir(&builds).unwrap();
+        for out in [builds.join("../escaped"), builds.join("nested/out")] {
+            let error = super::own_folder(&builds, &out, true).unwrap_err();
+            assert!(error.contains("not a folder of its own"), "{error}");
+        }
+        assert!(!work.path().join("escaped").exists());
+        assert!(!builds.join("nested").exists());
+    }
+
     /// A linked build directory is refused before the files in it are cleared.
     #[test]
     fn a_build_folder_linked_elsewhere_is_refused_and_the_other_folder_kept() {
@@ -1374,8 +1427,9 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let builds = work.path().join("prebuilt-build");
         let out = builds.join("rustc-key");
-        super::own_folder(&builds, &out).unwrap();
-        super::own_folder(&builds, &out).unwrap();
+        super::own_folder(work.path(), &builds, true).unwrap();
+        super::own_folder(&builds, &out, true).unwrap();
+        super::own_folder(&builds, &out, true).unwrap();
         for stale in [
             outside.path().join("patch-applied"),
             outside.path().join("rustc-key/patch-applied"),
@@ -1392,7 +1446,7 @@ mod tests {
         };
         fs::remove_dir(&out).unwrap();
         if made(link(outside.path(), &out)) {
-            let refused = super::own_folder(&builds, &out).unwrap_err();
+            let refused = super::own_folder(&builds, &out, true).unwrap_err();
             assert!(refused.contains("not a folder of its own"), "{refused}");
             fs::remove_file(&out)
                 .or_else(|_| fs::remove_dir(&out))
@@ -1400,7 +1454,7 @@ mod tests {
         }
         fs::remove_dir(&builds).unwrap();
         if made(link(outside.path(), &builds)) {
-            let refused = super::own_folder(&builds, &out).unwrap_err();
+            let refused = super::own_folder(work.path(), &builds, true).unwrap_err();
             assert!(
                 refused.contains("prebuilt-build: not a folder of its own"),
                 "{refused}"
@@ -1901,6 +1955,8 @@ mod tests {
         )
         .unwrap();
         let build = |builds: &Path| {
+            let mut rust = rust.clone();
+            rust.cargo_home = builds.with_file_name("cargo-home");
             compile(
                 &rust,
                 &package,
@@ -1918,54 +1974,85 @@ mod tests {
             .expect("the fixture has no SDK mod_api library to compile against")
         };
         let stage_name = format!("stage-{}", short_hash(&mods_key(&mods).unwrap()));
-        let check_links = |name: &str, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>| {
-            let builds = work.join(name);
-            let kept = builds.join(&key);
-            let outside = work.join(format!("{name}-outside"));
-            fs::create_dir(&builds).unwrap();
-            fs::create_dir_all(outside.join(&stage_name)).unwrap();
-            fs::write(outside.join(&stage_name).join("keep"), "outside").unwrap();
-            // As in the direct route's fixture, only a Windows privilege refusal may skip a
-            // symlink. The junction case below does not require that privilege.
-            match link(&outside, &kept) {
-                Ok(()) => (),
-                Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => return,
-                Err(error) => panic!("{error}"),
+        let check_roots = |name: &str, make_bad: &dyn Fn(&Path, &Path) -> std::io::Result<()>| {
+            for slot in ["builds", "key", "target", "stage", "old", "package", "home"] {
+                let case = work.join(format!("{name}-{slot}"));
+                let builds = case.join("prebuilt-build");
+                let kept = builds.join(&key);
+                let stage = kept.join(&stage_name);
+                let joined = case.join("prebuilt-package");
+                let bad = match slot {
+                    "builds" => builds.clone(),
+                    "key" => kept.clone(),
+                    "target" => kept.join("target"),
+                    "stage" => stage.clone(),
+                    "old" => stage.with_extension("old"),
+                    "package" => joined.clone(),
+                    "home" => case.join("cargo-home"),
+                    _ => unreachable!(),
+                };
+                let parent = bad.parent().unwrap();
+                fs::create_dir_all(parent).unwrap();
+                // A sibling passes canonical parent containment; an outside referent does not.
+                let referent = if slot == "key" {
+                    work.join(format!("{name}-outside"))
+                } else {
+                    parent.join("sibling")
+                };
+                fs::create_dir(&referent).unwrap();
+                fs::write(referent.join("keep"), "referent").unwrap();
+                if slot != "package" {
+                    fs::create_dir(&joined).unwrap();
+                    fs::write(joined.join("keep"), "joined SDK").unwrap();
+                }
+                if matches!(slot, "target" | "old") {
+                    fs::create_dir(&stage).unwrap();
+                    fs::write(stage.join("keep"), "stage").unwrap();
+                }
+                // Only Windows symlinks may skip for lack of privilege, not junctions.
+                match make_bad(&referent, &bad) {
+                    Ok(()) => (),
+                    Err(error)
+                        if name == "symlink"
+                            && cfg!(windows)
+                            && error.raw_os_error() == Some(1314) =>
+                    {
+                        return;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+                let error = build(&builds);
+                assert!(
+                    error.contains(&format!("{}: not a folder of its own", bad.display())),
+                    "{error}"
+                );
+                assert_eq!(
+                    fs::read_to_string(referent.join("keep")).unwrap(),
+                    "referent"
+                );
+                if slot != "package" {
+                    assert_eq!(
+                        fs::read_to_string(joined.join("keep")).unwrap(),
+                        "joined SDK"
+                    );
+                }
+                if matches!(slot, "target" | "old") {
+                    assert_eq!(fs::read_to_string(stage.join("keep")).unwrap(), "stage");
+                }
+                if matches!(slot, "package" | "home") {
+                    assert!(!builds.exists());
+                }
             }
-            let error = build(&builds);
-            assert!(
-                error.contains(&format!("{}: not a folder of its own", kept.display())),
-                "{error}"
-            );
-            assert_eq!(
-                fs::read_to_string(outside.join(&stage_name).join("keep")).unwrap(),
-                "outside"
-            );
-            #[cfg(unix)]
-            fs::remove_file(&kept).unwrap();
-            #[cfg(windows)]
-            fs::remove_dir(&kept).unwrap();
-
-            let stage = kept.join(&stage_name);
-            fs::create_dir_all(&stage).unwrap();
-            fs::write(stage.join("keep"), "stage").unwrap();
-            let target = kept.join("target");
-            link(&outside, &target).unwrap();
-            let error = build(&builds);
-            assert!(
-                error.contains(&format!("{}: not a folder of its own", target.display())),
-                "{error}"
-            );
-            assert_eq!(fs::read_to_string(stage.join("keep")).unwrap(), "stage");
         };
+        check_roots("file", &|_, at| fs::write(at, "not a directory"));
         #[cfg(unix)]
-        check_links("symlink", &|to, at| std::os::unix::fs::symlink(to, at));
+        check_roots("symlink", &|to, at| std::os::unix::fs::symlink(to, at));
         #[cfg(windows)]
         {
-            check_links("symlink", &|to, at| {
+            check_roots("symlink", &|to, at| {
                 std::os::windows::fs::symlink_dir(to, at)
             });
-            check_links("junction", &|to, at| {
+            check_roots("junction", &|to, at| {
                 let made = Command::new("cmd.exe")
                     .args(["/D", "/C", "mklink", "/J"])
                     .arg(at)
@@ -1978,16 +2065,33 @@ mod tests {
         }
         // Ordinary paths get past the guard and restage the mod before the intentionally
         // incomplete SDK is refused. No Cargo target is created on that early refusal.
-        let builds = work.join("ordinary");
+        let ordinary = work.join("ordinary");
+        fs::create_dir(&ordinary).unwrap();
+        let builds = ordinary.join("prebuilt-build");
         let error = build(&builds);
         assert!(error.contains("no mod_api"), "{error}");
         let kept = builds.join(&key);
         assert!(
-            kept.join(stage_name)
+            kept.join(&stage_name)
                 .join("native-api/example/src/lib.rs")
                 .is_file()
         );
-        assert!(!kept.join("target").exists());
+        let target = kept.join("target");
+        assert!(!target.exists());
+
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), "Cargo artifacts").unwrap();
+        fs::write(project.join("src/lib.rs"), "// changed mod source\n").unwrap();
+        let error = build(&builds);
+        assert!(error.contains("no mod_api"), "{error}");
+        let staged_source =
+            fs::read_to_string(kept.join(stage_name).join("native-api/example/src/lib.rs"))
+                .unwrap();
+        assert!(staged_source.starts_with("// changed mod source\n"));
+        assert_eq!(
+            fs::read_to_string(target.join("keep")).unwrap(),
+            "Cargo artifacts"
+        );
     }
 
     #[test]
