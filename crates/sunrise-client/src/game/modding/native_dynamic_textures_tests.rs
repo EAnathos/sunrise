@@ -367,58 +367,196 @@ fn a_storage_buffer_and_a_render_target_survive_a_reload_on_the_same_device() {
                     )
                     .unwrap();
                 game.renderer = Some(renderer);
-                let (_, view, _) = game
-                    .mod_gpu()
-                    .unwrap()
-                    .resolve_mod_render_target_color(Some("api-only"), target, 0)
-                    .unwrap();
-                let renderer = game.renderer.as_ref().unwrap();
-                let staging = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("reload witness target readback"),
-                    size: 256 * 4,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-                let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_buffer(
-                    view.texture().as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &staging,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(256),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 4,
-                        height: 4,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                renderer.queue.submit([encoder.finish()]);
-                staging
-                    .slice(..)
-                    .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-                renderer
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                let mapped = staging.slice(..).get_mapped_range().unwrap();
-                for row in 0..4 {
-                    assert_eq!(
-                        mapped[row * 256..][..16],
-                        GREEN.repeat(4),
-                        "row {row} of the target"
-                    );
-                }
-                drop(mapped);
+                assert_target_color(game, "api-only", target, GREEN);
 
                 as_mod("api-only", || {
                     game.storage_buffer_release(buffer).unwrap();
                     game.render_target_release(target).unwrap();
                 });
             });
+        });
+    });
+}
+
+fn assert_target_color(
+    game: &Game<'_>,
+    owner: &'static str,
+    target: mod_api::RenderTargetRef,
+    expected: [u8; 4],
+) {
+    let (_, view, _) = game
+        .mod_gpu()
+        .unwrap()
+        .resolve_mod_render_target_color(Some(owner), target, 0)
+        .unwrap();
+    let renderer = game.renderer.as_ref().unwrap();
+    let staging = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("reload witness target readback"),
+        size: 256 * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        view.texture().as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
+    renderer.queue.submit([encoder.finish()]);
+    staging
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    renderer
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let mapped = staging.slice(..).get_mapped_range().unwrap();
+    for row in 0..4 {
+        assert_eq!(
+            mapped[row * 256..][..16],
+            expected.repeat(4),
+            "row {row} of the target"
+        );
+    }
+}
+
+/// The rebuilt renderer draws a registered GLSL pipeline into a target made before F3+T.
+#[test]
+#[ignore = "daily"]
+fn a_mod_pipeline_draws_into_its_pre_reload_render_target() {
+    use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
+    use mod_api::__private::game::RegistrationContextNew;
+    use sunrise_client::gfx::mod_pipelines::{PipelineDraw, PipelineDrawSource, PipelineVertex};
+
+    const TEST: &str = "game::native_dynamic_textures_tests::a_mod_pipeline_draws_into_its_pre_reload_render_target";
+    const OWNER: &str = "reload_probe";
+    const PIPELINE: &str = "reload_probe:draw";
+    if run_fresh_cases(TEST, "SUNRISE_MOD_RELOAD_DRAW_CHILD", &["draw"]) {
+        return;
+    }
+
+    struct DrawProbe;
+    #[mod_api::__subscriptions]
+    impl Hooks for DrawProbe {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse(PIPELINE).unwrap(),
+                    Identifier::parse("reload_probe:core/draw").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .depth_stencil(None)
+                .topology(mod_api::PrimitiveTopology::Triangles),
+            );
+        }
+    }
+
+    // The child's selected pack supplies the GLSL to the reload worker, not just to this thread.
+    let pack = std::path::Path::new("resourcepacks/reload-draw");
+    let core = pack.join("assets/reload_probe/shaders/core");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"reload draw witness","pack_format":97,"min_format":[97,0],"max_format":[97,1]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("draw.vsh"),
+        "#version 330\nin vec3 Position;\nin vec2 UV0;\nin vec4 Color;\n\
+         void main() { gl_Position = vec4(Position, 1.0); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("draw.fsh"),
+        "#version 330\nout vec4 fragColor;\n\
+         void main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    )
+    .unwrap();
+
+    let _language =
+        sunrise_client::lang::isolate_publication(sunrise_client::lang::Language::of("en_us", []));
+    let mods = vec![ModEntry::new(OWNER, Box::new(DrawProbe))];
+    with_mods(mods.into(), || {
+        with_client_game(|game| {
+            let _event_loop = attach_renderer(game);
+            let mut pipelines = Vec::new();
+            Game::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            assert_eq!(pipelines.len(), 1);
+            sunrise_client_render::mod_pipelines::register(pipelines, &game.vanilla_root())
+                .unwrap();
+            let target = as_mod(OWNER, || {
+                game.create_render_target(
+                    &mod_api::RenderTargetDescriptor::new([4, 4])
+                        .color_target(mod_api::RenderTargetFormat::Rgba8Unorm),
+                )
+            })
+            .unwrap();
+            let generation = game.pack.render.generation;
+            game.settings.resource_packs = vec!["file/reload-draw".into()];
+            super::model_baking_completed_tests::reload(game);
+            assert_eq!(game.settings.resource_packs, ["file/reload-draw"]);
+            assert_ne!(game.pack.render.generation, generation);
+
+            // Resolve the new pipeline, but keep the original target handle. The triangle
+            // covers every pixel; the green clear cannot satisfy the red readback assertion.
+            let pipelines = &game.pack.render.mod_pipelines;
+            let pipeline = pipelines
+                .resolve(&Identifier::parse(PIPELINE).unwrap())
+                .unwrap();
+            let slot = pipelines.slot(pipeline).unwrap();
+            let vertices =
+                [[-1.0, -1.0, 0.5], [3.0, -1.0, 0.5], [-1.0, 3.0, 0.5]].map(|pos| PipelineVertex {
+                    pos,
+                    uv: [0.0; 2],
+                    color: u32::MAX,
+                });
+            let bytes = bytemuck::cast_slice(&vertices);
+            let draw = PipelineDraw {
+                slot,
+                stage: 0,
+                modifier_stack: 0,
+                draw: mod_api::MeshDraw::vertices(0..3),
+                source: PipelineDrawSource::Transient {
+                    vertex_ranges: vec![(0, 0..bytes.len() as u64)],
+                    index_range: None,
+                },
+                bindings: None,
+            };
+            assert_eq!(
+                game.renderer.as_mut().unwrap().execute_mod_offscreen_pass(
+                    Some(OWNER),
+                    &mod_api::OffscreenPass::new(target).clear_color_0([0.0, 1.0, 0.0, 1.0]),
+                    &[draw],
+                    bytes,
+                    &[],
+                    &[],
+                    &[],
+                ),
+                Ok(())
+            );
+            assert_target_color(game, OWNER, target, RED);
+            as_mod(OWNER, || game.render_target_release(target)).unwrap();
         });
     });
 }
