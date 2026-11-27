@@ -320,21 +320,33 @@ mod tests {
                 panic!("not a compound");
             };
             for block in ["test:ornate_banner", "test:press"] {
+                let (generated, loot) = generated_container(block, &nbt).unwrap();
+                let BlockEntity::Mod(entity) = &generated else {
+                    panic!("declared type did not override {block}");
+                };
+                assert_eq!(entity.id(), "test:machine");
+                assert_eq!(entity.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
+                assert!(entity.items.is_empty());
+                let table = Tag::String("test:loot".into());
+                if block == "test:ornate_banner" {
+                    assert!(loot.is_none());
+                    assert_eq!(entity.nbt.get(&"LootTable".into()), Some(&table));
+                    assert_eq!(entity.nbt.get(&"Items".into()), nbt.get(&"Items".into()));
+                    continue;
+                }
+                assert_eq!(loot.unwrap().table, table);
+                assert!(!entity.nbt.contains_key(&"LootTable".into()));
+                assert!(!entity.nbt.contains_key(&"Items".into()));
+
+                // The saved items are read only when there is no pending loot table.
+                let mut nbt = nbt.clone();
+                nbt.remove(&"LootTable".into());
                 let generated = generated_block_entity(block, &nbt).unwrap();
                 let BlockEntity::Mod(entity) = &generated else {
                     panic!("declared type did not override {block}");
                 };
                 assert_eq!(entity.id(), "test:machine");
                 assert_eq!(entity.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
-                assert_eq!(
-                    entity.nbt.get(&"LootTable".into()),
-                    Some(&Tag::String("test:loot".into()))
-                );
-                if block == "test:ornate_banner" {
-                    assert!(entity.items.is_empty());
-                    assert_eq!(entity.nbt.get(&"Items".into()), nbt.get(&"Items".into()));
-                    continue;
-                }
                 assert_eq!(entity.items[0].as_ref().unwrap().count, 3);
                 let expected = ItemStack::new("minecraft:dirt", 7);
                 assert_eq!(

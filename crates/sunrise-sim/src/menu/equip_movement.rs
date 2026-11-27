@@ -248,6 +248,15 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn occupied_equipment_cursor_and_hotbar_swaps_ask_once_per_click() {
+        const CHILD: &str = "SUNRISE_TEST_EQUIPMENT_SWAP_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            crate::fresh_process::run_in_fresh_process(
+                "menu::equip_movement::tests::occupied_equipment_cursor_and_hotbar_swaps_ask_once_per_click",
+                CHILD,
+                "1",
+            );
+            return;
+        }
         for input in [Input::Pickup, Input::Swap] {
             super::super::tests::with_menu(Kind::Inventory, |env, menu| {
                 let parts = FeetOnly::default();

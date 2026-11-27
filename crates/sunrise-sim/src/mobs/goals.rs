@@ -1806,7 +1806,82 @@ mod breeding_variant_tests {
     #[test]
     #[ignore = "daily"]
     fn variant_and_experience_are_drawn_in_order_before_later_goal_work() {
+        use crate::mobs::variants::{VariantTable, VariantTables, WolfSoundSet, WolfSoundVariant};
+        use crate::motion::SideLevel;
+        use sunrise_core::position::BlockPos;
+        use sunrise_world::registry::BlockRegistry;
+
+        const CHILD: &str = "SUNRISE_TEST_BREEDING_VARIANT_ORDER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            crate::fresh_process::run_in_fresh_process(
+                "mobs::goals::breeding_variant_tests::variant_and_experience_are_drawn_in_order_before_later_goal_work",
+                CHILD,
+                "1",
+            );
+            return;
+        }
+
+        struct VariantSide<'a> {
+            base: &'a dyn SideLevel,
+            variants: &'a VariantTables,
+        }
+        impl SideLevel for VariantSide<'_> {
+            fn is_raining_at(&self, world: &crate::world::World, pos: BlockPos) -> bool {
+                self.base.is_raining_at(world, pos)
+            }
+            fn enabled_features(&self) -> &Arc<[String]> {
+                self.base.enabled_features()
+            }
+            fn tag_items(&self) -> Option<&crate::items::Items> {
+                self.base.tag_items()
+            }
+            fn damage_types(&self) -> &sunrise_world::damage_source::Catalog {
+                self.base.damage_types()
+            }
+            fn block_entity(
+                &self,
+                world: &crate::world::World,
+                pos: BlockPos,
+            ) -> Option<mod_api::BlockEntityRef> {
+                self.base.block_entity(world, pos)
+            }
+            fn block_entity_data(
+                &self,
+                world: &crate::world::World,
+                registry: &BlockRegistry,
+                entity: mod_api::BlockEntityRef,
+            ) -> Option<mod_api::Compound> {
+                self.base.block_entity_data(world, registry, entity)
+            }
+            fn variant_tables(&self) -> Option<&VariantTables> {
+                Some(self.variants)
+            }
+        }
+        // Registry.getRandom draws even with one registered voice; an empty table draws nothing.
+        let sounds = WolfSoundSet {
+            ambient: "minecraft:entity.wolf.ambient".into(),
+            death: "minecraft:entity.wolf.death".into(),
+            growl: "minecraft:entity.wolf.growl".into(),
+            hurt: "minecraft:entity.wolf.hurt".into(),
+            pant: "minecraft:entity.wolf.pant".into(),
+            whine: "minecraft:entity.wolf.whine".into(),
+            step: "minecraft:entity.wolf.step".into(),
+        };
+        let variants = VariantTables {
+            wolf_sound: VariantTable::from_synced(vec![(
+                "minecraft:classic".into(),
+                WolfSoundVariant {
+                    adult_sounds: sounds.clone(),
+                    baby_sounds: sounds,
+                },
+            )]),
+            ..Default::default()
+        };
         assert!(with_test_world(&[], |world, types| {
+            let side = VariantSide {
+                base: world.side,
+                variants: &variants,
+            };
             for id in [
                 "minecraft:pig",
                 "minecraft:cow",
@@ -1822,7 +1897,7 @@ mod breeding_variant_tests {
                     [(false, true), (false, false), (true, true), (true, false)]
                 {
                     let world = MobWorld {
-                        side: crate::motion::dry_side(),
+                        side: &side,
                         goal_host: None,
                         asks_baby_spawn: ask_mods,
                         mob_drops,
