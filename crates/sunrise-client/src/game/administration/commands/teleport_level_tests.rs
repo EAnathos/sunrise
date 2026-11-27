@@ -1,6 +1,6 @@
 //! A mod's `teleport_to_level` into another level, kind by kind
 //! (`Entity.teleportCrossDimension`): what each kind keeps, and a kind it cannot move.
-use crate::game::native_entity_refs::tests::with_game;
+use crate::game::native_entity_refs::tests::{fixture_resident_column, with_game};
 use crate::game::{Dim, Game};
 use sunrise_core::geometry::Vec3;
 
@@ -79,6 +79,7 @@ fn a_mod_sends_an_item_and_an_arrow_to_another_level_with_their_motion() {
 fn a_mod_sends_a_minecart_to_another_level_with_its_known_movement() {
     with_game(|game| {
         game.native_lifecycle.world_open_ready().unwrap();
+        fixture_resident_column(&mut game.world, (0, 0));
         game.summon_with_nbt(
             "minecraft:minecart",
             [0.5, 80.0, 0.5],

@@ -1,4 +1,4 @@
-use crate::game::native_entity_refs::tests::with_game;
+use crate::game::native_entity_refs::tests::{fixture_resident_column, with_game};
 use std::sync::{Arc, Mutex};
 use sunrise_client::join_seq::Joined;
 use sunrise_mod_runtime::attachments::{
@@ -59,6 +59,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
 #[ignore = "daily"]
 fn restoring_keeps_both_owners_bound_and_old_batches_immutable() {
     with_game(|game| {
+        fixture_resident_column(&mut game.world, (0, 0));
         let index = Arc::new(Mutex::new(AttachmentIndex::default()));
         let key = ("test".into(), "restore_lifetime".into());
         let mut values = Attachments::default();

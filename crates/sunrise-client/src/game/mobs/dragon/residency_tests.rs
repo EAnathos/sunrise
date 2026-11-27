@@ -39,6 +39,7 @@ fn singleton_dragon_spawn_install_refusal_and_kill() {
 #[ignore = "daily"]
 fn singleton_dragon_load_keeps_state_and_reserves_nine_ids() {
     with_game(|game| {
+        fixture_resident_column(&mut game.world, (0, 0));
         game.dragon.discard();
         let mut saved = Dragon::new(Vec3::new(2.0, 90.0, 3.0), 25.0, 0);
         saved.health = 73.0;
