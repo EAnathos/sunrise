@@ -279,6 +279,7 @@ pub trait BlockEntitiesBackendMut {
     /// A mismatched `tx` returns `BlockEntityItemError::InvalidContext`. A committed change marks
     /// the chunk unsaved but sends no notification. Call set_changed explicitly to notify.
     /// Removed, replaced or reloaded holders return `BlockEntityItemError::Stale`.
+    /// `Ok(false)` means the slot already held this stack and nothing was written; every refusal is `Err`.
     fn block_entity_set_item_slot(
         &mut self,
         entity: BlockEntityRef,
