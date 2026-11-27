@@ -17,10 +17,12 @@ pub trait Hooks {
     /// the ground flag the body entered the move with, `on_ground` the flag
     /// after it, and `jumping` the body's jump input this tick; a rule that
     /// needs to remember the last tick's ground state reads `on_ground_before`
-    /// instead of writing mod state during movement. A travel that
-    /// `living_travel` cancelled makes no move and fires nothing, and neither
-    /// does a goal's own `Entity.move` (`BreathAirGoal`, `FollowPlayerRiddenEntityGoal`),
-    /// which vanilla runs outside `LivingEntity.travel`.
+    /// instead of writing mod state during movement. If `living_travel`
+    /// cancels a travel branch, the branch makes no move and does not fire
+    /// `living_travel_moved`. A goal's own `Entity.move` (`BreathAirGoal`,
+    /// `FollowPlayerRiddenEntityGoal`) runs outside `LivingEntity.travel`:
+    /// it still fires `entity_move` and moves the mob unless vetoed, but
+    /// fires neither `living_travel` nor `living_travel_moved`.
     ///
     /// Replace `velocity` with a finite vector and the branch's drag and
     /// gravity then act on it as they would on the game's own. A non-finite
