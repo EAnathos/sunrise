@@ -1,9 +1,11 @@
-//! The sprite arrays a render hook samples.
-/// A mod samples `BlockSpriteArrays` as the renderer hands them over: a layer of the second
-/// array through its view, texels sharp and repeating with the nearest sampler.
+//! The sprite array views and the nearest sampler the renderer builds for the block sprites.
+/// A layer of the second array, through a view `sprite_views` makes over textures this test builds
+/// itself, samples sharp and repeating with the sampler `SPRITE_NEAREST` describes. It binds the
+/// views directly: it does not go through `BlockSpriteArrays` in `WorldDrawn` (`gfx/frame/post.rs`
+/// into `sunrise-mod-render`'s `render.rs`), so it does not show that a mod receives these fields.
 #[test]
 #[ignore = "daily"]
-fn a_pass_samples_a_sprite_layer_sharp() {
+fn a_sprite_views_layer_samples_sharp_with_the_nearest_descriptor() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;

@@ -658,12 +658,16 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
     read.unmap();
 }
 
-/// §3a design test: with a pack that draws terrain and a composite pass that inverts colour, a
-/// mod GLSL pipeline quad submitted at `AfterOpaqueBlocks` draws once at `CustomGeometry`
-/// (before the pack's composite chain) and is inverted by the composite pass.
+/// With a pack that draws terrain and a composite pass that inverts colour, a mod GLSL pipeline
+/// run tagged `STAGE_AFTER_OPAQUE_BLOCKS` that the test draws by hand with the broad range
+/// `0..=STAGE_CUSTOM_GEOMETRY` at the `CustomGeometry` boundary reaches the composite pass once
+/// and is inverted by it. This does not exercise the game's routing: production draws that
+/// boundary with `draw_pack_custom`, which selects only `STAGE_CUSTOM_GEOMETRY..=
+/// STAGE_CUSTOM_GEOMETRY`, and draws `AfterOpaqueBlocks` runs at their own boundary through
+/// `draw_pack_prepared`.
 #[test]
 #[ignore = "daily"]
-fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
+fn pack_composite_inverts_a_pipeline_run_drawn_once_by_a_hand_picked_stage_range() {
     use crate::gfx::mod_pipelines::{Batch as PipelineBatch, PipelineRun, PipelineVertex};
     use crate::mod_pipelines::Pipelines;
     use mod_api::{Identifier, PipelineBlend, RenderPipeline, WorldDepth};
@@ -789,8 +793,6 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     );
     let atlas_view = atlas.create_view(&Default::default());
 
-    // Additive red (100, 0, 0) quad: drawn once over black gives (100, 0, 0), inverted by
-    // composite to (155, 255, 255); drawn twice would give (200, 0, 0) -> (55, 255, 255).
     let id = Identifier::parse("test:after_opaque_mod").unwrap();
     let shader = Identifier::parse("test:core/after_opaque_mod").unwrap();
     let registered = [
@@ -902,7 +904,10 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
         super::super::in_flight::poll_live,
     )
     .unwrap();
-    assert_eq!(draw_count, 1, "mod quad must draw once before composite");
+    assert_eq!(
+        draw_count, 1,
+        "the CustomGeometry boundary must be reached once, before composite"
+    );
 
     encoder.copy_texture_to_buffer(
         screen.texture().as_image_copy(),
@@ -942,7 +947,7 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     assert_eq!(
         sample(10, 8),
         [139, 239, 239],
-        "AfterOpaqueBlocks mod quad must draw once before composite over (16,16,16) and invert to (139,239,239)"
+        "the pipeline run drawn by the hand-picked range must land once before composite over (16,16,16) and invert to (139,239,239)"
     );
     drop(mapped);
     read.unmap();
