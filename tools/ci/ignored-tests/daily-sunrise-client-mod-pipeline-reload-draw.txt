@@ -1,0 +1,2 @@
+# A GLSL mod pipeline draws into its pre-reload render target on the same device (#6429).
+sunrise-client game::native_dynamic_textures_tests::a_mod_pipeline_draws_into_its_pre_reload_render_target lib daily child-process # SUNRISE_TEST_RESOURCES and software Vulkan required.
