@@ -56,6 +56,7 @@ expose bounded compiler headings.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import errno
@@ -65,6 +66,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -198,9 +200,96 @@ def panic_source(location, kind="panic"):
 
 def has_vulkan():
     """Whether this machine has a Vulkan driver for wgpu to find."""
-    return bool(os.environ.get("VK_ICD_FILENAMES")) or any(
+    return bool(os.environ.get("VK_DRIVER_FILES") or os.environ.get("VK_ICD_FILENAMES")) or any(
         Path(d).is_dir() and any(Path(d).glob("*.json")) for d in ICD_DIRS
     )
+
+
+# The system Vulkan loader, by platform: the adapter line below reads it directly, with no `vulkaninfo`.
+VULKAN_LOADERS = ("vulkan-1.dll",) if os.name == "nt" else (
+    ("libvulkan.1.dylib", "libMoltenVK.dylib") if sys.platform == "darwin" else ("libvulkan.so.1",))
+VULKAN_DEVICE_TYPES = ("other", "integrated-gpu", "discrete-gpu", "virtual-gpu", "cpu")
+VULKAN_MAX_ADAPTERS = 4
+
+
+def vulkan_adapter_line(index, properties):
+    """One adapter's line from its `VkPhysicalDeviceProperties` bytes (Vulkan 1.0 layout, 64-bit): the device name
+    reduced to printable ASCII, its type and API version, and the limits wgpu reads as
+    `max_storage_buffer_binding_size`, `max_storage_buffers_per_shader_stage` and `max_texture_dimension_2d`."""
+    api = struct.unpack_from("<I", properties, 0)[0]
+    kind = struct.unpack_from("<I", properties, 16)[0]
+    raw = properties[20:276].split(b"\0", 1)[0]
+    name = " ".join(bytes(b if 0x20 <= b <= 0x7e else 0x20 for b in raw).decode("ascii").split())[:80] or "unknown"
+    max_tex_2d = struct.unpack_from("<I", properties, 300)[0]
+    storage_bytes = struct.unpack_from("<I", properties, 324)[0]
+    per_stage_storage = struct.unpack_from("<I", properties, 372)[0]
+    return (f"vulkan adapter[{index}]: name={name} "
+            f"type={VULKAN_DEVICE_TYPES[kind] if kind < len(VULKAN_DEVICE_TYPES) else 'unknown'} "
+            f"api={(api >> 22) & 0x7f}.{(api >> 12) & 0x3ff}.{api & 0xfff} "
+            f"max_storage_buffer_binding_size={storage_bytes} ({storage_bytes // (1024 * 1024)} MiB) "
+            f"max_storage_buffers_per_shader_stage={per_stage_storage} max_texture_dimension_2d={max_tex_2d}")
+
+
+def vulkan_adapter_summaries():
+    """One line per Vulkan adapter (at most VULKAN_MAX_ADAPTERS), or one `unavailable (reason)` line. Only fixed
+    tags are reported on failure, never an exception's text or a host path; it never raises."""
+    for name in VULKAN_LOADERS:
+        try:
+            loader = ctypes.CDLL(name)
+            break
+        except OSError:
+            pass
+    else:
+        return ["vulkan adapter: unavailable (loader-missing)"]
+
+    class ApplicationInfo(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_uint32), ("pNext", ctypes.c_void_p), ("pApplicationName", ctypes.c_char_p),
+                    ("applicationVersion", ctypes.c_uint32), ("pEngineName", ctypes.c_char_p),
+                    ("engineVersion", ctypes.c_uint32), ("apiVersion", ctypes.c_uint32)]
+
+    class InstanceCreateInfo(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_uint32), ("pNext", ctypes.c_void_p), ("flags", ctypes.c_uint32),
+                    ("pApplicationInfo", ctypes.c_void_p), ("enabledLayerCount", ctypes.c_uint32),
+                    ("ppEnabledLayerNames", ctypes.c_void_p), ("enabledExtensionCount", ctypes.c_uint32),
+                    ("ppEnabledExtensionNames", ctypes.c_void_p)]
+
+    instance = ctypes.c_void_p()
+    created = False
+    try:
+        for function, arguments, result in (
+                ("vkCreateInstance", 3, ctypes.c_int32), ("vkDestroyInstance", 2, None),
+                ("vkEnumeratePhysicalDevices", 3, ctypes.c_int32), ("vkGetPhysicalDeviceProperties", 2, None)):
+            getattr(loader, function).argtypes = [ctypes.c_void_p] * arguments
+            getattr(loader, function).restype = result
+        application = ApplicationInfo(sType=0, apiVersion=1 << 22)
+        info = InstanceCreateInfo(sType=1, pApplicationInfo=ctypes.addressof(application))
+        if loader.vkCreateInstance(ctypes.byref(info), None, ctypes.byref(instance)) != 0:
+            return ["vulkan adapter: unavailable (instance-init-failed)"]
+        created = True
+        count = ctypes.c_uint32(0)
+        if loader.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), None) < 0:
+            return ["vulkan adapter: unavailable (query-failed)"]
+        if count.value == 0:
+            return ["vulkan adapter: unavailable (no-physical-devices)"]
+        count.value = min(count.value, VULKAN_MAX_ADAPTERS)
+        devices = (ctypes.c_void_p * VULKAN_MAX_ADAPTERS)()
+        # A result above zero (VK_INCOMPLETE: more adapters than the bound) still filled the array.
+        if loader.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), devices) < 0:
+            return ["vulkan adapter: unavailable (query-failed)"]
+        lines = []
+        for index in range(min(count.value, VULKAN_MAX_ADAPTERS)):
+            properties = ctypes.create_string_buffer(1024)
+            loader.vkGetPhysicalDeviceProperties(devices[index], properties)
+            lines.append(vulkan_adapter_line(index, properties.raw))
+        return lines
+    except Exception:
+        return ["vulkan adapter: unavailable (query-failed)"]
+    finally:
+        if created:
+            try:
+                loader.vkDestroyInstance(instance, None)
+            except Exception:
+                pass
 
 
 def parse_shard(shard):
@@ -576,6 +665,13 @@ def failure_diagnostics(output):
     block = 0
     capture = None
     kept_block = {}
+    # A test that reruns its own executable prints the child's libtest report inside its own capture: its `running N
+    # tests` after a capture began, then a failed result and capture header for that same name. `child_parent` is the
+    # capture active at that `running`, `child_failed` the name the child reported failed, and `nested_block` the block
+    # of its nested capture, whose panic replaces the wrapper's. A summary or a new target ends the child run.
+    child_parent = None
+    child_failed = None
+    nested_block = None
     # The tracked (path, line) of the current panic, and whether its `left:`/`right:` operand lines may follow.
     where = None
     operands_pending = False
@@ -603,6 +699,10 @@ def failure_diagnostics(output):
         if RESULT.match(line) or SUMMARY.match(line) or TARGET.match(line) or panic:
             panic_reason_pending = operands_pending = False
             pending_codes = None
+        if COUNT.match(line) and capture is not None:
+            child_parent, child_failed, nested_block = capture, None, None
+        elif SUMMARY.match(line) or TARGET.match(line):
+            child_parent, child_failed, nested_block = None, None, None
         if pending_codes is not None and len(pending_codes) < 3 and (code := RUSTC_ERROR.match(line)):
             if code[1] not in pending_codes:
                 pending_codes.append(code[1])
@@ -656,17 +756,25 @@ def failure_diagnostics(output):
         if found := RESULT.match(line):
             if found[2] == "FAILED":
                 failures.append(found[1])
+                if child_parent is not None and found[1] == child_parent:
+                    child_failed = found[1]
         header = CAPTURE.match(line)
-        if header or RESULT.match(line):
+        # A summary or a new target ends the capture it follows: a child run's summary locks the panic kept for it.
+        if header or RESULT.match(line) or SUMMARY.match(line) or TARGET.match(line):
             block += 1
             capture = header[1] if header else None
+            if header:
+                nested_block = block if child_parent is not None and header[1] == child_parent == child_failed else None
         if panic:
             context = []
             thread_name = panic[1]
-            if thread_name in contexts and kept_block[thread_name] == block and capture == thread_name:
+            if (thread_name in contexts and capture == thread_name
+                    and block in (kept_block[thread_name], nested_block)):
                 # A test that catches a panic it raises on purpose (a listener's) fails on its last one: a later
-                # panic in the same failed-test capture replaces the earlier.
+                # panic in the same failed-test capture replaces the earlier. So does a panic in a child's own
+                # report embedded in the capture: it is the real failure, the wrapper only names it.
                 contexts[thread_name] = context
+                kept_block[thread_name] = block
                 compiler_codes.pop(thread_name, None)
             elif thread_name not in contexts:
                 if len(contexts) < DIAGNOSTIC_CONTEXTS:
@@ -1235,6 +1343,9 @@ def main(shards, report=None):
     skipped = {"harness", "manual"} if has_vulkan() else {"harness", "manual", "gpu"}
     if "gpu" in skipped:
         print("no Vulkan driver on this runner: the tests marked `gpu` are skipped")
+    else:
+        for line in vulkan_adapter_summaries():
+            print(line)
     problems = []
     accepted_unshown = 0
     # Reuse the hash selection in two consecutive processes on the same runner.
