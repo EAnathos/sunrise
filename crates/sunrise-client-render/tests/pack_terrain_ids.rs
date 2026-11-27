@@ -27,6 +27,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[path = "fixtures/flat_draws.rs"]
+mod flat_draws;
+
 /// Flat draws, then per-section draws that read the section arena's pages, on a device that
 /// has flat draws.
 #[test]
@@ -570,6 +573,7 @@ fn shadow(
 fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (true, true))?;
+    flat_draws::require_at_start(&renderer);
     let hud = HudBatch::scratch([320, 180]);
     let mut result = Results::new();
     let ids = block_ids(0);
@@ -698,8 +702,7 @@ impl ApplicationHandler for App<'_> {
                 .unwrap(),
         );
         if let Err(error) = (self.1)(window, self.0) {
-            eprintln!("fixture failed: {error}");
-            std::process::exit(1);
+            panic!("fixture failed: {error}");
         }
         event_loop.exit();
     }

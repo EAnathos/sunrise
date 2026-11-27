@@ -23,6 +23,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[path = "fixtures/flat_draws.rs"]
+mod flat_draws;
+
 #[test]
 #[ignore = "daily"]
 fn pack_block_entity_runs() {
@@ -226,6 +229,7 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
         Default::default(),
         Default::default(),
     ))?;
+    flat_draws::require_at_start(&renderer);
     renderer.resize(320, 180);
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();
@@ -306,7 +310,7 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
             result.insert(name, format!("{pixel:?}").into());
         }
     }
-    // Vulkan drew these frames. A software adapter (lavapipe) is fine: the comparisons are exact.
+    // Record which Vulkan adapter drew these frames.
     let adapter = client::gfx::adapter().expect("the renderer's adapter");
     assert_eq!(adapter.backend, "Vulkan");
     eprintln!(
@@ -328,8 +332,7 @@ impl ApplicationHandler for App<'_> {
                 .unwrap(),
         );
         if let Err(error) = (self.1)(window, self.0) {
-            eprintln!("fixture failed: {error}");
-            std::process::exit(1);
+            panic!("fixture failed: {error}");
         }
         event_loop.exit();
     }

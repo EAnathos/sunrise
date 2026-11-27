@@ -25,6 +25,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[path = "fixtures/flat_draws.rs"]
+mod flat_draws;
+
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals() {
@@ -390,6 +393,7 @@ fn constant(_: [i32; 3], _: [i32; 3]) -> [i32; 3] {
 fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (true, true))?;
+    flat_draws::require_at_start(&renderer);
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();
     for flat in [true, false] {
@@ -782,6 +786,7 @@ fn fixture_pending_packed(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (false, false))?;
+    flat_draws::require_at_start(&renderer);
     renderer.set_flat_draws(false)?;
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();
@@ -1059,6 +1064,7 @@ fn fixture_stream_after_flat(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (false, false))?;
+    flat_draws::require_at_start(&renderer);
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();
     let room = room_for_the_stream(&renderer);
@@ -1120,8 +1126,7 @@ impl ApplicationHandler for App<'_> {
                 .unwrap(),
         );
         if let Err(error) = (self.1)(window, self.0) {
-            eprintln!("fixture failed: {error}");
-            std::process::exit(1);
+            panic!("fixture failed: {error}");
         }
         event_loop.exit();
     }
