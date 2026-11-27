@@ -60,3 +60,28 @@ fn shared_reference_expansion_is_bounded_before_building_a_large_tree() {
     );
     assert!(catalog.feature(&root).is_err());
 }
+#[test]
+fn a_placed_feature_tag_has_no_size_ceiling_below_the_expansion_limit() {
+    let placed: BTreeMap<String, String> = (0..8193)
+        .map(|i| {
+            (
+                format!("sunrise:leaf_{i}"),
+                r#"{"feature":{"type":"no_op"},"placement":[]}"#.to_owned(),
+            )
+        })
+        .collect();
+    let mut tags = TagDefinitions::default();
+    let values: Vec<String> = (0..8193).map(|i| format!("sunrise:leaf_{i}")).collect();
+    tags.apply_json(
+        "sunrise:all",
+        "fixture",
+        &serde_json::json!({ "values": values }).to_string(),
+    )
+    .unwrap();
+    let catalog = FeatureCatalog::from_resources(&BTreeMap::new(), &placed, &tags).unwrap();
+    assert!(
+        catalog
+            .feature(r##"{"type":"sequence","features":"#sunrise:all"}"##)
+            .is_ok()
+    );
+}

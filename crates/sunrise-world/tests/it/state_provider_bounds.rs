@@ -46,14 +46,24 @@ fn bound_recursive_providers_and_registry_lists_before_sampling() {
     let branching = serde_json::json!({"if_true":{"type":"all_of","predicates":vec![serde_json::json!({"type":"true"});7]},"then":{"id":"stone"}});
     let oversized = serde_json::json!({"type":"rule_based","rules":vec![branching;8192]});
     assert!(BlockStateProvider::from_json(&oversized.to_string(), &bindings).is_err());
-    // Content mods' blocks join shared tags: the cap is 2^20 blocks.
+    // A resolved tag has no size ceiling (vanilla's `TagLoader.tryBuildTag`
+    // collects every member): content mods' blocks join shared tags.
     let tags = BTreeMap::from([("sunrise:large".into(), vec!["stone".into(); 8193])]);
     assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_ok());
-    let tags = BTreeMap::from([(
-        "sunrise:oversized".into(),
-        vec!["stone".into(); (1 << 20) + 1],
-    )]);
+    let mut members: Vec<String> = vec!["stone".into(); (1 << 20) + 1];
+    let tags = BTreeMap::from([("sunrise:oversized".into(), members.clone())]);
+    let oversized = StateProviderBindings::new(&registry, BTreeSet::new(), &tags).unwrap();
+    let source = r##"{"type":"random_block","blocks":"#sunrise:oversized"}"##;
+    assert!(BlockStateProvider::from_json(source, &oversized).is_ok());
+    // A missing member past the old size boundary is still the holder error.
+    members.push("sunrise:missing".into());
+    let tags = BTreeMap::from([("sunrise:oversized".into(), members)]);
     assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_err());
+    // A named empty set stays a valid tag.
+    let tags = BTreeMap::from([("sunrise:empty".into(), vec![])]);
+    let empty = StateProviderBindings::new(&registry, BTreeSet::new(), &tags).unwrap();
+    let source = r##"{"type":"random_block","blocks":"#sunrise:empty"}"##;
+    assert!(BlockStateProvider::from_json(source, &empty).is_ok());
     let tags = BTreeMap::from([("tag".into(), vec![]), ("minecraft:tag".into(), vec![])]);
     assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_err());
     let definitions = BTreeMap::from([
