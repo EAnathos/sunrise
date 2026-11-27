@@ -2838,6 +2838,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn prepared_model_entity_pixels() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::prepared_model_entity_pixels",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use mod_api::__private::game::Fields;
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
@@ -3024,6 +3031,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn prepared_instance_matches_cpu_pixels() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::prepared_instance_matches_cpu_pixels",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use glam::DVec3;
         use mod_api::__private::game::Fields;
         use sunrise_client::gfx::fail_next_prepared_upload;
@@ -3148,6 +3162,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn resolved_model_draws_and_resource_replacement_invalidates_it() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::resolved_model_draws_and_resource_replacement_invalidates_it",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use super::super::host::draw::GameBlockEntityDrawContext;
         use mod_api::BlockEntityDrawContext;
 
@@ -3377,6 +3398,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn model_tint_alpha_agrees_on_keep_deferred_and_batch() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::model_tint_alpha_agrees_on_keep_deferred_and_batch",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use super::super::host::draw::{GameBlockEntityDrawContext, GameWorldDrawContext};
         use mod_api::{
             BlockEntityDrawContext, Identifier, LightCoords, ModelInstance, Overlay,
@@ -3545,6 +3573,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pack_shades_batch_and_per_copy_models_with_one_program() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::a_pack_shades_batch_and_per_copy_models_with_one_program",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use super::super::host::draw::{GameBlockEntityDrawContext, GameWorldDrawContext};
         use mod_api::{BlockEntityDrawContext, LightCoords, ModelInstance, Overlay};
         use mod_api::{Identifier, WorldDrawContext};
@@ -5124,6 +5159,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn crumbling_overlay_covers_quad_cube_block_model_and_terrain_model_only_while_on() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::crumbling_overlay_covers_quad_cube_block_model_and_terrain_model_only_while_on",
+            "SUNRISE_STANDALONE_MODEL_DRAW_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
         use super::super::host::draw::GameBlockEntityDrawContext;
         use mod_api::BlockEntityDrawContext;
 
