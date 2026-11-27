@@ -326,14 +326,20 @@ mod tests {
                 };
                 assert_eq!(entity.id(), "test:machine");
                 assert_eq!(entity.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
-                assert!(entity.items.is_empty());
                 let table = Tag::String("test:loot".into());
                 if block == "test:ornate_banner" {
+                    assert_eq!(crate::save::block_mod_item_slots(block), 0);
+                    assert!(entity.items.is_empty());
                     assert!(loot.is_none());
                     assert_eq!(entity.nbt.get(&"LootTable".into()), Some(&table));
                     assert_eq!(entity.nbt.get(&"Items".into()), nbt.get(&"Items".into()));
                     continue;
                 }
+                // The loot table wins over Items: the declared inventory starts empty.
+                let slots = crate::save::block_mod_item_slots(block);
+                assert!(slots > 0);
+                assert_eq!(entity.items.len(), slots);
+                assert!(entity.items.iter().all(Option::is_none));
                 assert_eq!(loot.unwrap().table, table);
                 assert!(!entity.nbt.contains_key(&"LootTable".into()));
                 assert!(!entity.nbt.contains_key(&"Items".into()));
