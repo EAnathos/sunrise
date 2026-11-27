@@ -887,15 +887,7 @@ mod burning_arrow_tests {
         if std::env::var_os(CHILD).is_none() {
             let module = module_path!().split_once("::").unwrap().1;
             let name = format!("{module}::a_knock_and_a_lit_fuse_both_sound");
-            let out = mod_platform::testing::fresh_case_command(&name, CHILD, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "{name} failed in its own process:\n{stdout}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            crate::fresh_process::run_in_fresh_process(&name, CHILD, "1");
             return;
         }
         let mut test_level = crate::health::TestLevel::new(0);
