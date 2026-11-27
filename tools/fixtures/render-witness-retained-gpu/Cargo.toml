@@ -1,0 +1,8 @@
+[package]
+name = "render-witness-retained-gpu"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sunrise-mod-api = { path = "../../../crates/sunrise-mod-api" }
+log = "0.4"
