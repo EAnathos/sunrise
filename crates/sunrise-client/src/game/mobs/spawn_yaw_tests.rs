@@ -119,3 +119,43 @@ fn a_dispensed_mob_takes_the_wrapped_draw_too() {
         sunrise_client::camera::wrap_degrees(draw)
     );
 }
+
+/// `Entity.<init>` draws the UUID from the entity's own random and `LivingEntity.<init>` its
+/// starting yaw from the same one; an armor stand an item places keeps that one live stream.
+#[test]
+#[ignore = "daily"]
+fn a_placed_armor_stand_keeps_the_random_that_drew_its_uuid_and_yaw() {
+    use sunrise_client::items::ItemStack;
+    use sunrise_client::random_source::{record_seeds, replay_seeds, unique_seed};
+    use sunrise_core::random::LegacyRandom;
+
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.creative = true;
+    let (seed, replay) = record_seeds(unique_seed);
+    let hit = crate::game::Hit {
+        pos: [5, 99, 5],
+        face: [0, 1, 0],
+        point: [5.5, 100.0, 5.5],
+        inside: false,
+    };
+    let stack = ItemStack::new("minecraft:armor_stand", 1);
+    assert!(replay_seeds(replay, || game.place_armor_stand(&hit, &stack)));
+
+    // The stand's random is seeded first: `Mth.createInsecureUUID`'s two longs, then the yaw float.
+    let mut expected = LegacyRandom::new(seed);
+    let most = expected.next_long() & -61441 | 16384;
+    let least = expected.next_long() & 4_611_686_018_427_387_903 | i64::MIN;
+    expected.next_float();
+    let stand = game.armor_stands.last().expect("placed");
+    assert_eq!(
+        game.persist.uuids.get(&stand.id),
+        Some(&[
+            (most >> 32) as i32,
+            most as i32,
+            (least >> 32) as i32,
+            least as i32
+        ])
+    );
+    assert_eq!(stand.random.clone().next_long(), expected.next_long());
+}
