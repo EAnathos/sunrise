@@ -71,6 +71,7 @@ fn rolls_live_death_context_without_dropping() {
             .get("minecraft:zombie")
             .unwrap()
             .clone();
+        crate::game::native_entity_refs::tests::fixture_resident_column(&mut game.world, (0, 0));
         let mut victim = Mob::new(12, pig, Vec3::new(8.0, 64.0, 8.0), 0.0);
         victim.extra.death_loot_table = Some("test:death_preview".into());
         victim.extra.death_table_seed = 1;
