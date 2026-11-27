@@ -14,6 +14,7 @@ fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -
     let mut game = crate::game::game_tests::tests::server_game(resources);
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 200.0, 4.5)).unwrap());
     game.build_registries();
+    game.install_root_timelines();
     game.set_allow_commands(true);
     for x in -1..=1 {
         for z in -1..=1 {

@@ -287,6 +287,7 @@ fn setup_live_damage_world(game: &mut Game<'_>) {
     use sunrise_client::{chunk::Chunk, motion::PlayerMotion};
     use sunrise_core::{geometry::Vec3, position::ChunkPos};
     game.build_registries();
+    game.install_root_timelines();
     game.set_allow_commands(true);
     game.options.dedicated = Some(Vec::new());
     game.world
