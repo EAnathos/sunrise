@@ -1501,6 +1501,7 @@ impl Game<'_> {
             _ => None,
         });
         if let Some(i) = cube {
+            let queued = self.mobs[i].outbox.len();
             // primeTime(false): the fuse is lit only while TNT explodes; the
             // ignition counts either way.
             if self
@@ -1509,7 +1510,7 @@ impl Game<'_> {
                 .bool_at(sunrise_client::gamerules::vanilla::TNT_EXPLODES)
                 && sulfur_cube::prime(&mut self.mobs[i], false)
             {
-                let events = std::mem::take(&mut self.mobs[i].outbox);
+                let events = self.mobs[i].outbox.split_off(queued);
                 self.handle_mob_events(events)?;
             }
             return Ok((self.hurt_and_break(stack, 1), CLICK));
