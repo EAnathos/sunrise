@@ -419,41 +419,57 @@ fn with_test_registrations<R>(
 mod tests {
     use super::*;
 
+    fn register_mixed_ids(event: &mut mod_api::StandaloneModelsEvent<'_>) {
+        for id in [
+            "lanef:block/b",
+            "nonamespace",
+            ":x",
+            "lanef:",
+            "lanef:block/a",
+            "lanef:block/b",
+        ] {
+            event.register_model(id);
+        }
+        for id in [
+            "no_namespace",
+            ":empty_namespace",
+            "namespace:",
+            "other:valid",
+        ] {
+            event.register(id, std::iter::empty::<&str>(), |_| Ok(()));
+        }
+    }
+
     #[test]
-    fn standalone_names_are_namespaced_sorted_and_set_once() {
+    fn standalone_names_are_namespaced_and_sorted_and_bakers_kept() {
+        with_test_registrations(register_mixed_ids, |staged| {
+            let frozen = freeze_standalone(staged);
+            assert_eq!(frozen.names, ["lanef:block/a", "lanef:block/b"]);
+            let [baker] = frozen.bakers.as_slice() else {
+                panic!("expected only the namespaced baker");
+            };
+            assert_eq!(baker.registration.id, "other:valid");
+            assert_eq!(baker.mod_id, "registering_mod");
+        });
+    }
+
+    /// Registration seals the process-wide lock, so it runs in a fresh process of its own.
+    #[test]
+    #[ignore = "daily"]
+    fn standalone_registration_is_set_once() {
+        if !crate::test_process::isolated(concat!(
+            "models::tests::",
+            stringify!(standalone_registration_is_set_once)
+        )) {
+            return;
+        }
         assert!(standalone().is_none());
-        with_test_registrations(
-            |event| {
-                for id in [
-                    "lanef:block/b",
-                    "nonamespace",
-                    ":x",
-                    "lanef:",
-                    "lanef:block/a",
-                    "lanef:block/b",
-                ] {
-                    event.register_model(id);
-                }
-                for id in [
-                    "no_namespace",
-                    ":empty_namespace",
-                    "namespace:",
-                    "other:valid",
-                ] {
-                    event.register(id, std::iter::empty::<&str>(), |_| Ok(()));
-                }
-            },
-            |staged| {
-                assert!(register_standalone(staged));
-                assert!(!register_standalone(Vec::new()));
-                let registered = standalone().unwrap();
-                assert_eq!(registered.names, ["lanef:block/a", "lanef:block/b"]);
-                let [baker] = registered.bakers.as_slice() else {
-                    panic!("expected only the namespaced baker");
-                };
-                assert_eq!(baker.registration.id, "other:valid");
-                assert_eq!(baker.mod_id, "registering_mod");
-            },
-        );
+        with_test_registrations(register_mixed_ids, |staged| {
+            assert!(register_standalone(staged));
+            assert!(!register_standalone(Vec::new()));
+            let registered = standalone().unwrap();
+            assert_eq!(registered.names, ["lanef:block/a", "lanef:block/b"]);
+            assert_eq!(registered.bakers.len(), 1);
+        });
     }
 }
