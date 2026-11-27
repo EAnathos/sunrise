@@ -101,6 +101,7 @@ impl<'a> BlockEntityView<'a> {
     }
     /// Replace a declared internal slot. An explicit write claims any opaque saved row at
     /// that index. Rejected stacks leave storage alone; untouched slots are not normalized.
+    /// `Ok(false)` means the slot already held this stack and nothing was written; every refusal is `Err`.
     /// Call [`BlockEntityRef::set_changed`] explicitly to mark the chunk unsaved.
     pub fn set_item_slot(
         &mut self,

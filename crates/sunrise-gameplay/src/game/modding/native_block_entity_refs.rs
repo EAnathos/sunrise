@@ -500,7 +500,6 @@ impl ServerGame<'_> {
         if merged == old {
             return Ok(false);
         }
-        self.journal_block_entity(key);
         let cleared = matches!(
             self.world.block_entities.get(&key),
             Some(BlockEntity::Mod(current)) if current.shapes_cleared()
