@@ -1461,6 +1461,7 @@ impl Game<'_> {
         let gpu = self
             .mod_gpu()
             .ok_or(PipelineDrawError::Mesh(mod_api::MeshError::Unavailable))?;
+        check_generated_indices(topology, &mesh_draw, gpu.max_buffer_size())?;
         let resolved = gpu.resolve_mod_mesh_draw(
             mod_api::content::crash::current_native_mod(),
             mesh,
@@ -1594,7 +1595,7 @@ impl Game<'_> {
             indices,
             topology,
             &mesh_draw,
-            u64::MAX,
+            self.mod_gpu().map_or(u64::MAX, |gpu| gpu.max_buffer_size()),
         )?;
         let active_target = pass.target.map(|target| (target, 0));
         let resolved_bindings = self.resolve_draw_bindings_into(
@@ -5075,7 +5076,10 @@ void main() {
         results: Vec<Result<(), PipelineDrawError>>,
     }
 
-    struct OffscreenInline(std::sync::Arc<Mutex<InlineDraws>>);
+    struct OffscreenInline {
+        probe: std::sync::Arc<Mutex<InlineDraws>>,
+        oversized_vertex_count: Option<u32>,
+    }
 
     #[mod_api::__subscriptions]
     impl Hooks for OffscreenInline {
@@ -5084,15 +5088,23 @@ void main() {
             _: &mod_api::RegistrationContext,
             event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
         ) {
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("offscreen_probe:flat").unwrap(),
-                    Identifier::parse("offscreen_probe:core/flat").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::ThroughWalls,
-                )
-                .topology(mod_api::PrimitiveTopology::Triangles),
+            let pipeline = mod_api::RenderPipeline::new(
+                Identifier::parse("offscreen_probe:flat").unwrap(),
+                Identifier::parse("offscreen_probe:core/flat").unwrap(),
+                mod_api::PipelineBlend::Opaque,
+                mod_api::WorldDepth::ThroughWalls,
             );
+            event.register(if self.oversized_vertex_count.is_some() {
+                pipeline.vertex_binding(
+                    0,
+                    mod_api::VertexFormat::builder(mod_api::VertexStepMode::Instance)
+                        .attribute("Color", mod_api::VertexAttributeFormat::Unorm8x4)
+                        .build()
+                        .unwrap(),
+                )
+            } else {
+                pipeline.topology(mod_api::PrimitiveTopology::Triangles)
+            });
         }
 
         fn frame_graph_setup(
@@ -5110,6 +5122,50 @@ void main() {
                 .render_assets()
                 .render_pipeline(&Identifier::parse("offscreen_probe:flat").unwrap())
                 .unwrap();
+            if let Some(count) = self.oversized_vertex_count {
+                // Vertex IDs provide the corners; one instance record supplies the color even
+                // for the oversized range. This reaches the index-byte check without allocating
+                // a large vertex buffer.
+                let blue = [0, 0, 255, 255];
+                let mesh = host
+                    .create_mesh(&mod_api::MeshDescriptor::new(&[
+                        mod_api::MeshBufferInit::from_bytes(4, &blue),
+                    ]))
+                    .unwrap();
+                let mut results = Vec::new();
+                event
+                    .graph
+                    .add_pass(
+                        mod_api::FramePassDescriptor::new(
+                            "generated",
+                            mod_api::FrameTarget::Mod(target),
+                        )
+                        .clear_color_0([0.0, 0.0, 0.0, 1.0])
+                        .clear_depth(1.0),
+                        &mut |pass| {
+                            for end in [count, 4] {
+                                results.push(pass.draw_vertices(
+                                    pipeline,
+                                    &[&blue],
+                                    None,
+                                    mod_api::MeshDraw::vertices(0..end),
+                                    &mod_api::DrawBindings::EMPTY,
+                                ));
+                                results.push(pass.draw_mesh(
+                                    pipeline,
+                                    mesh,
+                                    mod_api::MeshDraw::vertices(0..end),
+                                    &mod_api::DrawBindings::EMPTY,
+                                ));
+                            }
+                        },
+                    )
+                    .unwrap();
+                let mut probe = self.probe.lock().unwrap();
+                probe.target = Some(target);
+                probe.results = results;
+                return;
+            }
             // Two full-target quads of the default `PositionTexColor` format (24 bytes a vertex):
             // records 0..4 are red, records 4..8 are blue.
             let record = |x: f32, y: f32, rgba: [u8; 4]| {
@@ -5161,7 +5217,7 @@ void main() {
                     },
                 )
                 .unwrap();
-            let mut probe = self.0.lock().unwrap();
+            let mut probe = self.probe.lock().unwrap();
             probe.target = Some(target);
             probe.results = results;
         }
@@ -5176,8 +5232,6 @@ void main() {
     #[test]
     #[ignore = "daily"]
     fn an_offscreen_inline_indexed_draw_past_its_vertex_records_is_refused() {
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use sunrise_client::gfx::world_primitives::FrameHooks;
         if super::super::native_entity_refs::tests::run_fresh_cases(
             "game::native_custom_geometry::tests::an_offscreen_inline_indexed_draw_past_its_vertex_records_is_refused",
             "SUNRISE_MOD_OFFSCREEN_INLINE_CHILD",
@@ -5185,6 +5239,26 @@ void main() {
         ) {
             return;
         }
+
+        offscreen_draw_range_fixture(false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn offscreen_inline_and_retained_draws_refuse_oversized_generated_indices() {
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::offscreen_inline_and_retained_draws_refuse_oversized_generated_indices",
+            "SUNRISE_MOD_OFFSCREEN_GENERATED_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        offscreen_draw_range_fixture(true);
+    }
+
+    fn offscreen_draw_range_fixture(generated_indices: bool) {
+        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
+        use sunrise_client::gfx::world_primitives::FrameHooks;
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
             let (event_loop, window) =
@@ -5198,11 +5272,24 @@ void main() {
             // Keep the window/event loop alive through GPU teardown.
             let _event_loop = event_loop;
 
+            let oversized_vertex_count = generated_indices.then(|| {
+                let limit = game.mod_gpu().unwrap().max_buffer_size();
+                // Each quad's six u32 indices need 24 bytes. Request one quad more than fits.
+                let quads = limit / 24 + 1;
+                assert!(
+                    quads * 6 <= u64::from(u32::MAX),
+                    "fixture requires a smaller device buffer limit"
+                );
+                u32::try_from(quads * 4).unwrap()
+            });
             let probe = std::sync::Arc::new(Mutex::new(InlineDraws::default()));
             mod_platform::__private::install(
                 vec![ModEntry::new(
                     "offscreen_probe",
-                    Box::new(OffscreenInline(probe.clone())),
+                    Box::new(OffscreenInline {
+                        probe: probe.clone(),
+                        oversized_vertex_count,
+                    }),
                 )]
                 .into(),
             );
@@ -5224,8 +5311,16 @@ void main() {
             let shaders = tempfile::tempdir().unwrap();
             let core = shaders.path().join("assets/offscreen_probe/shaders/core");
             std::fs::create_dir_all(&core).unwrap();
-            std::fs::write(
-                core.join("flat.vsh"),
+            let vertex_shader = if generated_indices {
+                "#version 330\n\
+                 in vec4 Color;\n\
+                 out vec4 vColor;\n\
+                 void main() {\n\
+                     vec2 corners[4] = vec2[4](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, 1));\n\
+                     gl_Position = vec4(corners[gl_VertexID], 0.5, 1.0);\n\
+                     vColor = Color;\n\
+                 }\n"
+            } else {
                 "#version 330\n\
                  in vec3 Position;\n\
                  in vec2 UV0;\n\
@@ -5234,9 +5329,9 @@ void main() {
                  void main() {\n\
                      gl_Position = vec4(Position.xy + UV0 * 0.0, 0.5, 1.0);\n\
                      vColor = Color;\n\
-                 }\n",
-            )
-            .unwrap();
+                 }\n"
+            };
+            std::fs::write(core.join("flat.vsh"), vertex_shader).unwrap();
             std::fs::write(
                 core.join("flat.fsh"),
                 "#version 330\n\
@@ -5272,19 +5367,29 @@ void main() {
             game.pack.render = original;
             game.renderer = Some(renderer);
 
-            // The three draws that reach past the records are refused and record nothing: only
-            // the fourth is in the pass.
-            assert_eq!(
-                probe.lock().unwrap().results,
-                vec![
+            let expected: &[_] = if generated_indices {
+                &[
+                    Err(PipelineDrawError::InvalidRange),
+                    Err(PipelineDrawError::InvalidRange),
+                    Ok(()),
+                    Ok(()),
+                ]
+            } else {
+                &[
                     Err(PipelineDrawError::InvalidRange),
                     Err(PipelineDrawError::InvalidRange),
                     Err(PipelineDrawError::InvalidRange),
                     Ok(()),
                 ]
-            );
+            };
+            assert_eq!(probe.lock().unwrap().results, expected);
             assert_eq!(graph.passes.len(), 1);
-            assert_eq!(graph.passes[0].draws.len(), 1);
+            // Check before rendering, so the negative control never tries to allocate the
+            // oversized index buffer.
+            assert_eq!(
+                graph.passes[0].draws.len(),
+                if generated_indices { 2 } else { 1 }
+            );
 
             let mut hooks = RecordedGraph(Some(graph));
             assert!(
@@ -5328,7 +5433,7 @@ void main() {
                 .device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
-            // `base_vertex` 4 reads the blue quad, which covers the whole target.
+            // The accepted draws cover the whole target in blue.
             let mapped = slice.get_mapped_range().unwrap();
             for row in 0..4 {
                 for column in 0..4 {
