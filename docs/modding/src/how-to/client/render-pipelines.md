@@ -602,7 +602,12 @@ At resource load the engine translates three OIT variants (`OIT_ALPHA_ONLY` + `O
 `OIT_ALPHA_ONLY` + `OIT_TRANSMITTANCE`, and `OIT_ACCUMULATE`; plus `OIT_ADDITIVE` for
 `PipelineBlend::Additive`) and binds `DepthBoundsSampler`, `Coeff0`, and `Coeff1`. Prepare quads
 for `RenderLevelStage::OitTranslucent(stage)` via `PrepareRenderBuffersContext::pipeline_quads`
-and draw the returned `PreparedWorldDraw` in `render_level_stage`. Submitting an `Opaque` pipeline
+and draw the returned `PreparedWorldDraw` in `render_level_stage`. Under improved transparency the
+classic translucent stages `AfterTranslucentFeatures`, `AfterTranslucentBlocks`,
+`AfterTranslucentParticles` and `AfterWeather` are never fired, not even as empty stages, so a mod
+draws translucent geometry at `RenderLevelStage::OitTranslucent(stage)` for each `OitStage`,
+choosing between the two from the frame view's `improved_transparency`.
+Submitting an `Opaque` pipeline
 or one without `.order_independent()` to `OitTranslucent` returns
 `PipelineDrawError::Pipeline(RenderPipelineError::Invalid)` and logs once per mod and pipeline.
 `cargo sunrise-mod check` validates all three OIT variants using prepared resources or Sunrise's
