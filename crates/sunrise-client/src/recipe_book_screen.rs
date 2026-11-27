@@ -7,7 +7,7 @@
 //! drawn under. The game paints them; the render parity harness compares them.
 use crate::{
     items::ItemStack,
-    recipe_book::{Book, BookType, Display, Entry},
+    recipe_book::{BookType, Display, Entry},
 };
 
 /// A styled run of text: its characters, colour (`-1` for the call's own) and italics.
@@ -767,15 +767,8 @@ fn overlay(s: &Screen, o: &OverlayView, put: &mut impl FnMut(Call, [f32; 6])) {
 
 /// The ingredient cells a recipe shows in the overlay
 /// (`OverlayCraftingRecipeButton` / `OverlaySmeltingRecipeButton.calculateIngredientsPositions`).
-pub fn overlay_cells(book: &Book, entry: &Entry) -> Vec<(i32, i32, Vec<ItemStack>)> {
-    let stacks = |ingredient: &crate::crafting::Ingredient| -> Vec<ItemStack> {
-        ingredient.shown.clone().unwrap_or_else(|| {
-            book.items_of(ingredient)
-                .iter()
-                .map(|i| ItemStack::new(i, 1))
-                .collect()
-        })
-    };
+pub fn overlay_cells(entry: &Entry) -> Vec<(i32, i32, Vec<ItemStack>)> {
+    let stacks = crate::crafting::Ingredient::resolved_stacks;
     let mut out = Vec::new();
     match &entry.display {
         Display::Furnace(i) => out.push((1, 1, stacks(i))),

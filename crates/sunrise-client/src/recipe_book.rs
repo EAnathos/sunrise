@@ -479,14 +479,6 @@ impl Book {
     pub fn entry(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.id == id)
     }
-    /// `ingredient`'s items as its display resolves them (the cycling order
-    /// of ghost slots and the overlay).
-    pub fn items_of(&self, ingredient: &Ingredient) -> Vec<String> {
-        ingredient.shown.as_ref().map_or_else(
-            || ingredient.order.clone(),
-            |stacks| stacks.iter().map(|stack| stack.item.to_string()).collect(),
-        )
-    }
     /// `RecipeBookComponent.fillGhostRecipe` of a book type: the result and the
     /// ingredients faded into the menu's slots, in the order the component
     /// sets them. `grid` is the side of the crafting grid, `fuel_empty`
@@ -795,15 +787,6 @@ fn ghost_of_entry(
     fuel_empty: bool,
     items: &crate::items::Items,
 ) -> Vec<GhostSlot> {
-    let stacks = |ingredient: &Ingredient| -> Vec<ItemStack> {
-        ingredient.shown.clone().unwrap_or_else(|| {
-            ingredient
-                .order
-                .iter()
-                .map(|i| ItemStack::new(i, 1))
-                .collect()
-        })
-    };
     let mut out = Vec::new();
     match book_type {
         BookType::Crafting => {
@@ -820,7 +803,7 @@ fn ghost_of_entry(
                     let Some(i) = ingredient else { continue };
                     let list = match entry.stacks.iter().find(|s| s.0 == i) {
                         Some(shown) => shown.1.clone(),
-                        None => stacks(requirements[i]),
+                        None => requirements[i].resolved_stacks(),
                     };
                     if !list.is_empty() {
                         out.push(GhostSlot {
@@ -839,7 +822,7 @@ fn ghost_of_entry(
             if let Display::Furnace(ingredient) = &entry.display {
                 out.push(GhostSlot {
                     target: GhostTarget::Input,
-                    items: stacks(ingredient),
+                    items: ingredient.resolved_stacks(),
                 });
                 if fuel_empty {
                     out.push(GhostSlot {
@@ -2744,6 +2727,14 @@ mod tests {
         Ingredient::parse(&serde_json::from_str(source).unwrap(), items).unwrap()
     }
 
+    fn shown_items(ingredient: &Ingredient) -> Vec<String> {
+        ingredient
+            .resolved_stacks()
+            .iter()
+            .map(|stack| stack.item.to_string())
+            .collect()
+    }
+
     fn load_ctx() -> sunrise_world::native_load_context::LoadContext {
         sunrise_world::native_load_context::LoadContext::new(
             sunrise_world::native_load_context::DataLoadOrigin::ServerDataLoad,
@@ -2767,10 +2758,7 @@ mod tests {
         assert!(ingredient.test_in(&context, &ItemStack::new("minecraft:apple", 1)));
         assert!(!ingredient.test_in(&context, &ItemStack::new("minecraft:diamond", 1)));
         assert!(ingredient.is_simple());
-        assert_eq!(
-            crate::recipe_book::Book::default().items_of(&ingredient),
-            ["minecraft:diamond"]
-        );
+        assert_eq!(shown_items(&ingredient), ["minecraft:diamond"]);
         assert_eq!(ingredient.order, ["minecraft:apple"]);
         let placement = crate::crafting::Placement::of(vec![Some(ingredient)], None);
         assert_eq!(placement.ingredients[0].order, ["minecraft:apple"]);
@@ -2783,10 +2771,7 @@ mod tests {
             r##"{"type":"neoforge:custom_display","base":"minecraft:apple","display":{"type":"minecraft:tag","tag":"#minecraft:planks"}}"##,
             &tags,
         );
-        assert_eq!(
-            crate::recipe_book::Book::default().items_of(&tagged),
-            ["minecraft:oak_planks"]
-        );
+        assert_eq!(shown_items(&tagged), ["minecraft:oak_planks"]);
     }
 
     #[test]
@@ -2817,7 +2802,7 @@ mod tests {
         assert!(book.can_craft(&entry, &stock));
         assert!(stock.can_craft(&placement.ingredients.iter().collect::<Vec<_>>()));
         assert_eq!(
-            book.items_of(&placement.ingredients[0]),
+            shown_items(&placement.ingredients[0]),
             ["minecraft:diamond_sword"]
         );
     }

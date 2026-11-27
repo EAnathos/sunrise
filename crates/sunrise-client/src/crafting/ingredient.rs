@@ -104,6 +104,15 @@ impl Ingredient {
         display_stacks(display, items)
     }
 
+    /// The stacks the recipe book shows for this ingredient, in display order
+    /// (`SlotDisplay.resolveForStacks`): its resolved slot display with its component
+    /// patches, else one bare stack of each item of `order`.
+    pub fn resolved_stacks(&self) -> Vec<ItemStack> {
+        self.shown
+            .clone()
+            .unwrap_or_else(|| self.order.iter().map(|id| ItemStack::new(id, 1)).collect())
+    }
+
     /// Whether item membership fully determines shapeless matching.
     pub fn is_simple(&self) -> bool {
         let mut pending = vec![self];

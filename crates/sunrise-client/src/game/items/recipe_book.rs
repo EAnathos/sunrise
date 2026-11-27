@@ -2196,7 +2196,7 @@ impl Game<'_> {
                         .iter()
                         .map(|&(i, craftable)| OverlayRecipe {
                             craftable,
-                            cells: screen::overlay_cells(book, &book.entries[i]),
+                            cells: screen::overlay_cells(&book.entries[i]),
                         })
                         .collect(),
                 });

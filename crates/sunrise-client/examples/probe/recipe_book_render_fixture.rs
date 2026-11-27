@@ -135,13 +135,13 @@ pub fn main() -> sunrise_client::Result<()> {
                 .filter(|e| e.1)
                 .map(|e| OverlayRecipe {
                     craftable: true,
-                    cells: overlay_cells(&book, e.0),
+                    cells: overlay_cells(e.0),
                 })
                 .collect();
             if !filtering {
                 recipes.extend(c.iter().filter(|e| !e.1).map(|e| OverlayRecipe {
                     craftable: false,
-                    cells: overlay_cells(&book, e.0),
+                    cells: overlay_cells(e.0),
                 }));
             }
             let (x, y) = overlay_origin(
