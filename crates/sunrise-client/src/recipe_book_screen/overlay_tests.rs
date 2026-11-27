@@ -231,3 +231,33 @@ fn a_book_draws_its_own_filter_look_and_two_icon_tabs() {
         ]
     );
 }
+
+#[test]
+fn a_dye_recipes_overlay_cell_shows_the_dye_stacks_its_display_filters_to() {
+    let items = crate::test_resources::items_with_components(&[
+        ("test:ruby", serde_json::json!({"minecraft:dye": "red"})),
+        ("test:cloth", serde_json::json!({})),
+    ]);
+    let recipe = crate::crafting::Special::Dye {
+        target: crate::crafting::Ingredient::of(vec!["test:cloth".into()]),
+        dye: crate::crafting::Ingredient::of(vec!["test:ruby".into(), "test:cloth".into()]),
+        result: crate::crafting::Template::parse(&serde_json::json!("minecraft:leather_boots"))
+            .unwrap(),
+    };
+    let shown = recipe.book_displays(&items).remove(0);
+    let entry = Entry {
+        id: "minecraft:armor_dye".into(),
+        display_id: 0,
+        category: crate::recipe_book::Category::CraftingMisc,
+        group: None,
+        display: shown.display,
+        result: shown.result,
+        variants: shown.variants,
+        stacks: shown.stacks,
+    };
+    let cells: Vec<Vec<String>> = overlay_cells(&entry)
+        .iter()
+        .map(|cell| cell.2.iter().map(|stack| stack.item.to_string()).collect())
+        .collect();
+    assert_eq!(cells, [vec!["test:cloth"], vec!["test:ruby"]]);
+}
