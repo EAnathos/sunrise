@@ -89,10 +89,6 @@ pub(super) fn scene_camera(view: SceneView, partial: f32) -> mod_api::Camera {
     }
 }
 
-pub(super) fn valid_scale(scale: f32) -> bool {
-    scale.is_finite() && scale > 0.0
-}
-
 impl Game<'_> {
     /// Draws `blocks`, a scene of block states at positions of its own (not
     /// the world's), into the box `rect` (x0, y0, x1, y1, GUI pixels) of a
@@ -117,12 +113,6 @@ impl Game<'_> {
         clock: Option<(i64, f32, f64)>,
         extra: impl FnOnce(&mut Vec<SceneQuad>, &mod_api::WorldRenderView<'_>),
     ) -> Result<(), mod_api::SceneError> {
-        if !self.native_window() {
-            return Err(mod_api::SceneError::Unavailable);
-        }
-        if !valid_scale(view.scale) {
-            return Err(mod_api::SceneError::BadView);
-        }
         let (game_time, partial, animation_time) = clock.unwrap_or_else(|| {
             (
                 self.world.game_time,

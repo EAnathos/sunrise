@@ -244,7 +244,9 @@ pub const SCENE_MAX_ANIMATING: usize = 4;
 /// A scene `DrawContext::draw_scene` draws: its blocks, and optionally the entities
 /// standing in it, the particles the mod adds and the clock that ticks them. A scene of
 /// blocks alone (no entities, no particles, and no clock or one with `animate_blocks`
-/// off) keeps no state and reads no clock. Keep one and change its clock each frame.
+/// off) keeps no state. Its block entities render with the supplied clock, or with the
+/// game's time, partial tick and animation time if no clock is supplied. For a living
+/// scene, keep one and change its clock each frame.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 // no wire: scene-local requests can contain erased particle options.

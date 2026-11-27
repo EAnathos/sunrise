@@ -61,11 +61,11 @@ fn the_caps_and_mod_input_are_refused_whole_and_named() {
     let ok = Scene::new(Vec::new())
         .with_clock(clock)
         .with_entities(vec![cow([0.5, 1.0, 0.5])]);
-    assert_eq!(check(RECT, &ok, view()), Ok(clock));
+    assert_eq!(check(RECT, &ok, view()), Ok(Some(clock)));
     // Sixteen entities are a scene; seventeen are refused by their own name.
     let mut crowd = ok.clone();
     crowd.entities = vec![cow([0.0; 3]); 16];
-    assert_eq!(check(RECT, &crowd, view()), Ok(clock));
+    assert_eq!(check(RECT, &crowd, view()), Ok(Some(clock)));
     crowd.entities.push(cow([0.0; 3]));
     assert_eq!(
         check(RECT, &crowd, view()),

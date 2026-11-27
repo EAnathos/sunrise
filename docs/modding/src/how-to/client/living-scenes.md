@@ -1,8 +1,9 @@
 # Entities and particles in screen scenes
 
 `DrawContext::draw_scene` draws a `Scene` in a screen, as a guide page or a Ponder scene
-shows a structure. A scene of blocks alone is drawn as it always was and keeps nothing. A
-scene can also live: mobs standing among its blocks, and particles that live in it. This is
+shows a structure. A scene of blocks alone keeps no state. Its block entities render with
+the supplied clock, or with the game's time, partial tick and animation time if no clock
+is supplied. A scene can also live: mobs standing among its blocks, and particles that live in it. This is
 GuideME's living scene: a lit furnace shows its flames and smoke, a campfire smokes, fire
 flickers, and dripstone and leaves drip, the way the client's animate tick makes these
 particles for blocks near the player.
@@ -71,7 +72,7 @@ returns a `SceneError`:
 | Error | Cause |
 |---|---|
 | `Unavailable` | Not a client's drawing |
-| `BadView` | A view or box that isn't finite, or a scene too large to stay in finite GUI coordinates |
+| `BadView` | A nonfinite view or box, a nonpositive scale, or a scene too large to stay in finite GUI coordinates |
 | `TooManyBlocks` | More than `SCENE_MAX_BLOCKS` (4096) blocks |
 | `TooManyEntities` | More than `SCENE_MAX_ENTITIES` (16) entities |
 | `TooManyParticles` | More than `SCENE_MAX_PARTICLES` (512) particles to add at once |

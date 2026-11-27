@@ -1,15 +1,15 @@
-//! Living screen scenes (`DrawContext::draw_scene` with entities, particles or a clock):
+//! Screen scene validation and living scenes (`DrawContext::draw_scene`):
 //! a scene's blocks as `native_scene` draws them, with entities standing in them and
 //! particles that live in them, as GuideME's guide scenes and Ponder show. The game keeps,
 //! per calling mod and clock id, a small level of each scene's blocks (for the blocks'
 //! animate ticks and the particles' collisions), its own particle engine and its entities,
 //! prepared for drawing only as `DrawContext::entity` prepares them. Nothing of it reaches
-//! the client's level, its particle engine or its sounds. A scene of blocks alone never
-//! comes here.
+//! the client's level, its particle engine or its sounds. A scene of blocks alone is
+//! checked and drawn without keeping state.
 use super::api_values::TryIntoEngine as _;
 use super::{
     Game,
-    native_scene::{SceneBlock, SceneQuad, face_shade, shaded, valid_scale},
+    native_scene::{SceneBlock, SceneQuad, face_shade, shaded},
 };
 use glam::{DVec3, Quat, Vec3};
 use mod_api::{
@@ -149,16 +149,17 @@ pub(super) fn lives(scene: &Scene) -> bool {
         || scene.clock.is_some_and(|c| c.animate_blocks)
 }
 
-/// A living scene's input, checked before anything is kept or drawn: its clock.
+/// A scene's input, checked before anything is kept or drawn: its optional clock.
 pub(super) fn check(
     rect: [f32; 4],
     scene: &Scene,
     view: SceneView,
-) -> Result<SceneClock, SceneError> {
+) -> Result<Option<SceneClock>, SceneError> {
     let finite = rect.iter().chain(&view.center).all(|v| v.is_finite())
         && view.yaw.is_finite()
         && view.pitch.is_finite()
-        && valid_scale(view.scale);
+        && view.scale.is_finite()
+        && view.scale > 0.0;
     if !finite {
         return Err(SceneError::BadView);
     }
@@ -168,9 +169,10 @@ pub(super) fn check(
     if scene.particles.len() > SCENE_MAX_PARTICLES {
         return Err(SceneError::TooManyParticles);
     }
-    let clock = scene.clock.ok_or(SceneError::NoClock)?;
-    if !clock.partial.is_finite() {
-        return Err(SceneError::BadClock);
+    match scene.clock {
+        Some(clock) if !clock.partial.is_finite() => return Err(SceneError::BadClock),
+        None if lives(scene) => return Err(SceneError::NoClock),
+        _ => {}
     }
     let placed = |p: &[f64; 3]| p.iter().all(|v| v.is_finite() && v.abs() <= FAR);
     for (index, e) in (0u32..).zip(&scene.entities) {
@@ -187,7 +189,7 @@ pub(super) fn check(
             return Err(SceneError::BadParticle { index });
         }
     }
-    Ok(clock)
+    Ok(scene.clock)
 }
 
 /// `DrawContext::entity`'s refusal for scene entity `index`, by the same name.
@@ -203,8 +205,9 @@ fn entity_refusal(error: GuiEntityError, index: u32) -> SceneError {
 impl Game<'_> {
     /// `DrawContext::draw_scene`: `blocks` (`scene.blocks`, prepared) into `rect` seen as
     /// `view` says. A scene of blocks alone takes the block-only path before any state
-    /// work: no clock read, nothing kept. A living one is drawn with its entities and the
-    /// particles its clock ticks. Refused whole, nothing drawn and nothing kept, for input
+    /// work: nothing kept, and block entities render with the supplied clock or the game's
+    /// time, partial tick and animation time. A living one is drawn with its entities and
+    /// the particles its clock ticks. Refused whole, nothing drawn and nothing kept, for input
     /// that fails `check`, an entity `DrawContext::entity` refuses or a particle; past the
     /// frame's animating budget the blocks and the scene's last state are drawn, its clock
     /// does not advance, and the call returns `TooManyScenes`.
@@ -219,14 +222,16 @@ impl Game<'_> {
         if !self.native_window() {
             return Err(SceneError::Unavailable);
         }
-        if !lives(scene) {
-            let scene_clock = scene.clock.filter(|c| c.partial.is_finite()).map(|c| {
-                let tick = c.tick as i64;
-                (tick, c.partial, c.tick as f64 + f64::from(c.partial))
-            });
-            return self.draw_scene_quads(batch, rect, blocks, view, scene_clock, |_, _| {});
-        }
-        let clock = check(rect, scene, view)?;
+        let clock = match check(rect, scene, view)? {
+            Some(clock) if lives(scene) => clock,
+            clock => {
+                let scene_clock = clock.map(|c| {
+                    let tick = c.tick as i64;
+                    (tick, c.partial, c.tick as f64 + f64::from(c.partial))
+                });
+                return self.draw_scene_quads(batch, rect, blocks, view, scene_clock, |_, _| {});
+            }
+        };
         // Checked whole before anything is kept; an empty list allocates nothing.
         let added = scene
             .particles
