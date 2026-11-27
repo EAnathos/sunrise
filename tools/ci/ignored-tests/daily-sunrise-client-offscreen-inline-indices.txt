@@ -1,0 +1,1 @@
+sunrise-client game::native_custom_geometry::tests::an_offscreen_inline_indexed_draw_past_its_vertex_records_is_refused lib daily gpu
