@@ -342,9 +342,21 @@ impl crate::game::ClientGame<'_> {
         if self.client.screen_grab {
             self.capture(false);
         }
+        // A mod's own screen opened over the open menu (`mod_screen_open_over_menu`) keeps
+        // it, as one replacing that screen keeps it, while the menu is still the one it was
+        // opened over; any other screen ends the sub-screen and leaves the menu as it leaves
+        // a replaced container screen.
+        let keeps_menu = screen == Screen::Mod
+            && self
+                .client
+                .native_mod_screen_menu
+                .is_some_and(|kept| self.open_menu_key() == Some(kept));
+        if !keeps_menu {
+            self.client.native_mod_screen_menu = None;
+        }
         // `before` may already have closed it. Overlays that keep Inventory
         // underneath don't pass through this replacement path.
-        if screen != Screen::Inventory {
+        if screen != Screen::Inventory && !keeps_menu {
             if self.active_native_screen().is_some() {
                 self.remote_close_container();
             } else if self
@@ -390,6 +402,11 @@ impl crate::game::ClientGame<'_> {
         let replacing = std::mem::replace(&mut self.client.screen_state.0.replacing, true);
         match self.client.screen {
             Screen::Inventory => self.close_container_client(),
+            // A mod's screen over a kept menu: the menu closes as its container screen's would.
+            Screen::Mod if self.mod_screen_menu().is_some() => {
+                self.client.native_mod_screen_menu = None;
+                self.close_container_client();
+            }
             Screen::Creative => self.close_creative_menu(),
             Screen::Options => self.client.chat_ui.options.discard_draw(),
             _ => {}
@@ -1944,7 +1961,13 @@ impl crate::game::ClientGame<'_> {
                 .filter(|_| menu_shown)
                 .or_else(|| shown_native.and_then(|s| s.menu.title.as_ref())),
             rect,
-            slots: self.slot_count(),
+            // A mod's screen over a kept menu shows none of the covered container screen's
+            // slots (they stay in the menu, as the covered screen's `screen_slot` answers say).
+            slots: if screen == Screen::Mod && self.mod_screen_menu().is_some() {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.common.clock.fraction() as f32,
             regions: self.screen_regions(screen),
@@ -2256,6 +2279,39 @@ impl crate::game::ClientGame<'_> {
     pub fn test_window_mut(&mut self) -> &mut Option<std::sync::Arc<winit::window::Window>> {
         &mut self.client.window.0
     }
+    pub fn test_open_mod_screen_over_menu(&mut self, mod_id: &str) -> bool {
+        self.open_mod_screen_over_menu(mod_id)
+    }
+
+    pub fn test_mod_screen_menu(&self) -> Option<(i32, u64)> {
+        self.mod_screen_menu()
+    }
+
+    pub fn test_open_menu_key(&self) -> Option<(i32, u64)> {
+        self.open_menu_key()
+    }
+
+    pub fn test_native_mod_screen_menu(&self) -> Option<(i32, u64)> {
+        self.client.native_mod_screen_menu
+    }
+
+    pub fn test_active_native_screen(&self) -> Option<&OpenNativeScreen> {
+        self.active_native_screen()
+    }
+
+    pub fn test_screen_view_at(&self, screen: Screen, rect: [f32; 4]) -> ScreenView<'_> {
+        self.screen_view_at(screen, rect)
+    }
+
+    pub fn test_hovered_stack_at(
+        &self,
+        batch: &HudBatch,
+        x: f32,
+        y: f32,
+    ) -> Option<sunrise_client::items::ItemStack> {
+        self.hovered_stack_at(batch, x, y)
+    }
+
     pub fn test_pad(&self) -> &crate::game::pad::Pads {
         &self.client.pad.0
     }

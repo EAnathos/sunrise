@@ -457,6 +457,11 @@ menus and clearing any overlay), switches to `Screen::Mod` owned by `mod_id`, an
 `screen_init_post`. It returns `false` when cancelled or redirected by `screen_opening`, while a
 world or connection is loading, or without a client window.
 
+`mod_screen_open` replaces and closes a server menu's container screen, so the menu ends with it. To cover that
+screen instead, call `ClientHost::mod_screen_open_over_menu(mod_id)` (see the
+[API reference](../../reference/api.md)): the menu stays open and syncing, the container screen is covered,
+not closed, and Escape or `mod_screen_close` returns to it. The examples here use the replacing method.
+
 The Mods screen's **Config** button opens your screen the same way when you register a config screen factory
 ([settings](../mod-settings.md#your-own-config-screen)); closing it then returns to the Mods screen.
 
