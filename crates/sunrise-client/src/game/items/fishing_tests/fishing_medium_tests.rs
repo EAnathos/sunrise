@@ -103,6 +103,21 @@ fn cast(game: &mut Game<'_>, ticks: usize) -> u32 {
 fn bobber_y(game: &mut Game<'_>) -> f64 {
     game.hook.as_mut().expect("the bobber stays out").position.y
 }
+/// Reel the bobber in six times as it is, a bite each: the items it caught.
+fn reel(game: &mut Game<'_>) -> Vec<String> {
+    let rod = ItemStack::new("minecraft:fishing_rod", 1);
+    let mut hook = game.hook.extract().unwrap();
+    let before = game.dropped.len();
+    for _ in 0..6 {
+        hook.nibble = 1;
+        game.retrieve_hook_extracted(&rod, &mut hook);
+    }
+    game.hook.put_back(hook);
+    game.dropped[before..]
+        .iter()
+        .map(|item| item.stack.item.to_string())
+        .collect()
+}
 
 #[test]
 #[ignore = "daily"]
@@ -163,18 +178,7 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
             assert!(told.unwrap().2.is_some(), "the caster is a player handle");
 
             // Its catch rolls the junk table, which has no fish (vanilla's mostly does).
-            let rod = ItemStack::new("minecraft:fishing_rod", 1);
-            let mut hook = game.hook.extract().unwrap();
-            let before = game.dropped.len();
-            for _ in 0..6 {
-                hook.nibble = 1;
-                game.retrieve_hook_extracted(&rod, &mut hook);
-            }
-            game.hook.put_back(hook);
-            let caught: Vec<String> = game.dropped[before..]
-                .iter()
-                .map(|item| item.stack.item.to_string())
-                .collect();
+            let caught = reel(game);
             assert!(!caught.is_empty());
             assert!(
                 caught.iter().all(|item| !FISH.contains(&item.as_str())),
@@ -214,6 +218,102 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
                 drop(warned);
                 game.hook.discard();
             }
+        });
+    });
+}
+
+/// A loot table of the world's pack that drops `item` once, whatever the roll.
+fn sentinel_table(item: &str) -> String {
+    format!(
+        r#"{{"type":"minecraft:fishing","pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"{item}"}}]}}]}}"#
+    )
+}
+/// `/reload` with the world's packs as they stand on disk.
+fn reload(game: &mut Game<'_>) {
+    let features = game.level.enabled_features.clone();
+    let stack = game.reload_datapacks(false, &features).unwrap();
+    let root = game.options.resources.clone();
+    let prepared = game.prepare_world_reload(&stack, &root).unwrap();
+    game.install_world_tables(prepared);
+    game.run_native_advancement_grants();
+}
+
+/// A bobber that already floats with its mod's answer rolls the tables of the reload that
+/// came after, with no new answer and no recast: a table the reload removes falls back to
+/// vanilla's, and one it adds is the one rolled.
+#[test]
+#[ignore = "daily"]
+fn a_reload_changes_the_table_a_floating_bobber_catches_from() {
+    if run_fresh_cases(
+        "game::fishing::fishing_medium_tests::a_reload_changes_the_table_a_floating_bobber_catches_from",
+        "SUNRISE_FISHING_MEDIUM_CASE",
+        &["reload"],
+    ) {
+        return;
+    }
+    const DIAMOND: &str = "minecraft:diamond";
+    const EMERALD: &str = "minecraft:emerald";
+    let medium = probe(None);
+    medium.lock().unwrap().lure_ticks = None;
+    mod_platform::testing::with_mods(mods(&[("medium", &medium)]), || {
+        with_game(|game| {
+            let scratch = tempfile::tempdir().unwrap();
+            game.world_root = scratch.path().into();
+            caster(game);
+            let pack = game.world_root.join("datapacks/fishing");
+            let tables = pack.join("data/test/loot_table");
+            std::fs::create_dir_all(&tables).unwrap();
+            std::fs::write(
+                pack.join("pack.mcmeta"),
+                r#"{"pack":{"description":"Fishing reload fixture"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                game.world_root.join("datapacks.json"),
+                r#"{"enabled":["file/fishing"]}"#,
+            )
+            .unwrap();
+            std::fs::write(tables.join("removed.json"), sentinel_table(DIAMOND)).unwrap();
+            reload(game);
+
+            // Admitted: the bobber answers `test:removed`, which rolls its diamond.
+            medium.lock().unwrap().table = Some(Some("test:removed".into()));
+            cast(game, 100);
+            assert_eq!(game.hook_status().unwrap()["loot_table"], "test:removed");
+            let caught = reel(game);
+            assert!(
+                !caught.is_empty() && caught.iter().all(|i| i == DIAMOND),
+                "{caught:?}"
+            );
+            // The reload removes it: vanilla's table rolls, which is never empty here.
+            std::fs::remove_file(tables.join("removed.json")).unwrap();
+            reload(game);
+            let caught = reel(game);
+            assert!(
+                !caught.is_empty(),
+                "a removed table must roll vanilla's, not nothing"
+            );
+            assert!(caught.iter().all(|i| i != DIAMOND), "{caught:?}");
+            game.hook.discard();
+
+            // Not admitted: `test:added` is no table yet, so vanilla's rolls.
+            medium.lock().unwrap().table = Some(Some("test:added".into()));
+            cast(game, 100);
+            assert!(game.hook_status().unwrap()["loot_table"].is_null());
+            let caught = reel(game);
+            assert!(
+                !caught.is_empty() && caught.iter().all(|i| i != EMERALD),
+                "{caught:?}"
+            );
+            // The reload adds it: its emerald rolls for the same bobber and answer.
+            std::fs::write(tables.join("added.json"), sentinel_table(EMERALD)).unwrap();
+            reload(game);
+            let caught = reel(game);
+            assert!(
+                !caught.is_empty() && caught.iter().all(|i| i == EMERALD),
+                "{caught:?}"
+            );
+            game.hook.discard();
         });
     });
 }
