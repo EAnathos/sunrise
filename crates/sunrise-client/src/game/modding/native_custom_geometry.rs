@@ -235,10 +235,12 @@ impl Game<'_> {
             self.refresh_debug_renderers();
         }
     }
-    /// One view's geometry, the last view's gone first. `title` views draw no world: the
-    /// title and connect screens have no mod geometry, so none outlives leaving a world.
+    /// Collect hook output for a synthetic view without driving the renderer.
+    /// This replay skips graph setup, always calls AfterSky for a world view, resolves
+    /// groups before finalization, and collects models and labels after the stage callbacks.
+    /// It does not witness production pass timing. Title views only reset the batch.
     #[cfg(test)]
-    pub(super) fn fill_world_geometry(
+    pub(super) fn replay_test_world_geometry(
         &mut self,
         title: bool,
         frame_camera: Option<&mod_api::Camera>,
@@ -274,7 +276,7 @@ impl Game<'_> {
             oit_on,
             sections,
         );
-        // Exact NeoForge 26.3 / vanilla 26.3 frame sequence:
+        // Synthetic hook sequence for collection assertions.
         // 1. Custom geometry submission + debug renderers (deferred to STAGE_CUSTOM_GEOMETRY).
         draw.begin_custom_geometry();
         self.native_submit_custom_geometry(&view, draw);
@@ -289,7 +291,7 @@ impl Game<'_> {
         // using their prepared transforms, lengths, and records.
         self.native_prepare_render_buffers(&view, draw);
         self.resolve_submitted_groups(draw);
-        // 4. Pass-bearing stages in exact frame order (classic or OIT).
+        // 4. Replay the classic or OIT pass-bearing stage list.
         for &stage in RenderLevelStage::frame_order(oit_on) {
             if !stage.has_render_pass() {
                 continue;
@@ -3626,9 +3628,9 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn each_stage_is_asked_in_frame_order_and_its_lines_draw_there() {
+    fn world_geometry_replay_records_classic_and_oit_stage_lines() {
         if super::super::native_entity_refs::tests::run_fresh_cases(
-            "game::native_custom_geometry::tests::each_stage_is_asked_in_frame_order_and_its_lines_draw_there",
+            "game::native_custom_geometry::tests::world_geometry_replay_records_classic_and_oit_stage_lines",
             "SUNRISE_WORLD_STAGE_REPLAY_CHILD",
             &["run"],
         ) {
@@ -3657,7 +3659,7 @@ mod tests {
             // 6 classic pass stages -> AfterLevel, with zero OIT calls.
             STAGE_ORDER.lock().unwrap().clear();
             STAGES_ARMED.store(true, Ordering::Relaxed);
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 false,
                 Some(&frame_camera),
                 [0.0; 3],
@@ -3684,14 +3686,14 @@ mod tests {
                     "after_weather",
                     "after_level",
                 ],
-                "classic frame order matches NeoForge 26.3"
+                "classic callback order in the fixture"
             );
             let batch = draw.batch();
             let starts: Vec<f32> = batch.lines.iter().map(|line| line[0]).collect();
             assert_eq!(
                 starts,
                 [10.0, 15.0, 20.0, 30.0, 35.0],
-                "pass stages in frame order, custom geometry and debug renderers appended at STAGE_CUSTOM_GEOMETRY"
+                "stage markers before deferred custom geometry and debug markers"
             );
             assert_eq!(batch.stage_ends, [[0, 0, 3, 0]; 6]);
             assert!(batch.oit.is_empty());
@@ -3699,7 +3701,7 @@ mod tests {
             // OIT (improved transparency) mode: OIT sub-passes replace classic translucent/weather.
             STAGE_ORDER.lock().unwrap().clear();
             STAGES_ARMED.store(true, Ordering::Relaxed);
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 false,
                 Some(&frame_camera),
                 [0.0; 3],
@@ -3725,7 +3727,7 @@ mod tests {
                     "oit_accumulate",
                     "after_level",
                 ],
-                "OIT frame order matches NeoForge 26.3"
+                "OIT callback order in the fixture"
             );
             let batch = draw.batch();
             let starts: Vec<f32> = batch.lines.iter().map(|line| line[0]).collect();
@@ -3736,7 +3738,7 @@ mod tests {
             assert_eq!(batch.oit.stage_ends, [[0, 0, 2, 0]; 2]);
 
             // A title view draws no world: nothing, and every stage empty.
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 true,
                 None,
                 [0.0; 3],
@@ -3976,7 +3978,7 @@ mod tests {
             VIEW_EXPECT_OIT.store(false, Ordering::Relaxed);
             VIEW_CHECK_HITS.store(0, Ordering::Relaxed);
             VIEW_CHECK_ARMED.store(true, Ordering::Relaxed);
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 false,
                 Some(&frame_camera),
                 frame_camera.position,
@@ -4013,7 +4015,7 @@ mod tests {
             VIEW_EXPECT_OIT.store(true, Ordering::Relaxed);
             VIEW_CHECK_HITS.store(0, Ordering::Relaxed);
             VIEW_CHECK_ARMED.store(true, Ordering::Relaxed);
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 false,
                 Some(&frame_camera),
                 frame_camera.position,
@@ -4062,9 +4064,9 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn fill_world_geometry_commits_an_accepted_batch() {
+    fn replay_test_world_geometry_commits_an_accepted_batch() {
         if super::super::native_entity_refs::tests::run_fresh_cases(
-            "game::native_custom_geometry::tests::fill_world_geometry_commits_an_accepted_batch",
+            "game::native_custom_geometry::tests::replay_test_world_geometry_commits_an_accepted_batch",
             "SUNRISE_WORLD_REPLAY_BATCH_CHILD",
             &["run"],
         ) {
@@ -4084,7 +4086,7 @@ mod tests {
             let mut draw = WorldGeometry::default();
             let mut entities = vec![<Vertex as bytemuck::Zeroable>::zeroed(); 4];
             let frame_camera = test_camera([0.0; 3], Mat4::IDENTITY);
-            game.fill_world_geometry(
+            game.replay_test_world_geometry(
                 false,
                 Some(&frame_camera),
                 [0.0; 3],
@@ -4099,7 +4101,7 @@ mod tests {
             assert_eq!(
                 game.prepared_model_draws.borrow().len(),
                 1,
-                "fill_world_geometry must commit the accepted copy"
+                "replay_test_world_geometry must commit the accepted copy"
             );
             assert_eq!(draw.copy_count(), 0);
             assert_eq!(entities.len(), 4);

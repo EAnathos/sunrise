@@ -512,7 +512,7 @@ fn a_deep_label_renders_and_non_finite_is_refused() {
     });
 }
 
-/// Adds labels to the actual frame via a native render hook.
+/// Adds labels to the synthetic view via a native render hook.
 struct Native;
 #[mod_api::__subscriptions]
 impl Hooks for Native {
@@ -525,7 +525,7 @@ impl Hooks for Native {
     }
 }
 
-/// The world pass and see-through pass receive the scene's labels.
+/// Collect the scene's world and see-through label vertices without encoding a pass.
 fn scene_frame(game: &mut super::Game<'_>) -> ([Vec<Vertex>; 2], Vec<u32>) {
     face_south(game);
     game.world.game_time = scene::SCENE_TIME;
@@ -546,7 +546,7 @@ fn scene_frame(game: &mut super::Game<'_>) -> ([Vec<Vertex>; 2], Vec<u32>) {
         projection: Mat4::IDENTITY.to_cols_array(),
         dimension: "minecraft:overworld".into(),
     };
-    game.fill_world_geometry(
+    game.replay_test_world_geometry(
         false,
         Some(&frame_camera),
         CAMERA,
