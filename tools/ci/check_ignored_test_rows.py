@@ -12,6 +12,10 @@ Every `#[ignore]`d test that no daily shard runs (rowless_problems) has a row of
 failure, `needs`, `manual`, ...; otherwise it would run nowhere unseen. In a shard's own targets a rowless
 `#[ignore]` is fine: the shard runs it with `--include-ignored`, and it must pass.
 
+A test that reaches `test_resources::prepared_root` (resolved by name through the helpers, aliases and re-exports
+of its own target, see crates/sunrise-game-discovery/README.md) must be a daily test; with `--base COMMIT`, no
+function may newly reach the older readers of the prepared root (`SUNRISE_TEST_RESOURCES`, `.local/sunrise-client`).
+
 In addition to the legacy physical-source checks below, the canonical inventory checks package, target and
 full logical test path.
 
@@ -24,9 +28,12 @@ attribute and a row per target; both rows find it. The limit: rows carry no file
 name. Two marked functions of one name in one package are satisfied by one row naming either; the daily run, which
 runs each row by its exact path, still fails a row whose test does not run.
 """
+import argparse
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -37,6 +44,11 @@ yaml = vendored_yaml.load()
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_WORKFLOW = ".github/workflows/windows-runtime-leases.yml"
 OWN_SDK_WORKFLOW = ".github/workflows/book-quickstart.yml"
+# Prepared test data: the one required way to get it, and what only a legacy reader spells. Resolved over the
+# tests' own sources by sunrise-game-discovery's `--references` (crates/sunrise-game-discovery/src/references.rs).
+BOUNDARY = "crates/sunrise-client/src/test_resources.rs::prepared_root"
+LEGACY_LITERALS = ("SUNRISE_TEST_RESOURCES",)
+LEGACY_FRAGMENTS = (".local/sunrise-client",)
 ADD_ROW = ("add its row: `python3 tools/ci/move_to_daily.py apply LIST` (its docstring has the list format), or write "
            "`PACKAGE TEST TARGET daily REASON` into tools/ci/ignored-tests/daily-PACKAGE-TOPIC.txt")
 
@@ -243,7 +255,86 @@ def source_problems(rows, functions):
     return problems
 
 
+def prepared_problems(tests, records):
+    """A test that reaches `test_resources::prepared_root` is a daily test, and no path to it may stay unresolved.
+
+    `tests` are the inventory's; `records` the discovery tool's reference records. Matched by the complete
+    identity (package, target, name), the one the daily rows select by."""
+    daily = {(test.package, test.target, test.name) for test in tests if test.reason == "daily"}
+    problems = []
+    for record in records:
+        if record["seed"] != "boundary":
+            continue
+        where = f"{record['path']}:{record['line']}: {record['package']} {record['name']}"
+        if record["kind"] == "unresolved":
+            problems.append(f"{where}: `{record['reference']}` may reach {BOUNDARY.rpartition('::')[2]} and the "
+                            "static check cannot follow it (a glob or path it cannot resolve, a method whose name "
+                            "is shared); call the function by a path the source spells out")
+        elif record["test"] and (record["package"], record["target"], record["name"]) not in daily:
+            problems.append(f"{where}: reaches {BOUNDARY.rpartition('::')[2]} ({record['chain']}) so it needs "
+                            f'prepared data, but is not a daily test: mark it #[ignore = "daily"] with its row '
+                            f"({ADD_ROW}), or make it synthetic")
+    return problems
+
+
+def legacy_identity(record):
+    """Where legacy prepared-data access sits: the file, the function and, for a reference the tool could not
+    resolve, what it spells. Not the chain, which a refactor may change."""
+    return (record["path"], record["name"], record["kind"], record.get("reference", ""))
+
+
+def legacy_problems(head, base, renames):
+    """Legacy access (`SUNRISE_TEST_RESOURCES`, a path into `.local/sunrise-client`) that the base did not have.
+
+    Existing readers stay until their lane migrates; a function that newly reaches one, or a reader that moves to
+    another file, is refused: new tests get prepared data only from the boundary. `renames` maps a base path to
+    its path now (`git diff -M`), so a moved file keeps its debt."""
+    known = {(renames.get(path, path), *rest)
+             for path, *rest in (legacy_identity(record) for record in base if record["seed"] == "legacy")}
+    problems = []
+    for record in head:
+        if record["seed"] != "legacy" or legacy_identity(record) in known:
+            continue
+        what = (f"calls `{record['reference']}`, which may read the prepared root" if record["kind"] == "unresolved"
+                else f"reaches a read of the prepared root ({record['chain']})")
+        problems.append(f"{record['path']}:{record['line']}: {record['package']} {record['name']} {what}, and the "
+                        f"base has no such access there: get prepared data from {BOUNDARY} and mark the test "
+                        f'#[ignore = "daily"] with its row ({ADD_ROW})')
+    return problems
+
+
+def renamed(base):
+    """Base path -> path in the working tree for every file git detects as renamed."""
+    diff = subprocess.run(["git", "diff", "-M", "--name-status", "-z", base], cwd=ROOT, capture_output=True,
+                          text=True, check=True).stdout.split("\0")
+    renames = {}
+    fields = iter(filter(None, diff))
+    for status in fields:
+        if status.startswith(("R", "C")):
+            old, new = next(fields), next(fields)
+            if status.startswith("R"):
+                renames[old] = new
+        else:
+            next(fields)
+    return renames
+
+
+def base_records(base):
+    """The references of the tree at commit `base`, found with the head's tool over an extracted archive."""
+    with tempfile.TemporaryDirectory() as directory:
+        archive = subprocess.Popen(["git", "archive", "--format=tar", base], cwd=ROOT, stdout=subprocess.PIPE)
+        with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+            tar.extractall(directory, filter="tar")
+        if archive.wait():
+            raise SystemExit(f"git archive {base} failed")
+        return ignored_inventory.references(Path(directory), BOUNDARY, LEGACY_LITERALS, LEGACY_FRAGMENTS)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base", help="a commit whose legacy prepared-data access a change may not add to; "
+                                       "without it only the routing check runs")
+    arguments = parser.parse_args()
     rows = ignored_tests.listed_entries()
     print(f"{len(rows)} rows in {len({row.file for row in rows})} files of {ignored_tests.POLICY_PATH}/")
     daily = [row for row in rows if row.mark == "daily"]
@@ -254,7 +345,12 @@ if __name__ == "__main__":
     functions = [(path, line, name, packages) for path, line, name, packages, _, daily in ignored if daily]
     problems += source_problems(daily, functions)
     problems += rowless_problems(rows, ignored)
-    problems += ignored_inventory.problems(rows, ignored_inventory.tests(), ignored_inventory.exceptions())
+    inventory = ignored_inventory.tests()
+    problems += ignored_inventory.problems(rows, inventory, ignored_inventory.exceptions())
+    references = ignored_inventory.references(ROOT, BOUNDARY, LEGACY_LITERALS, LEGACY_FRAGMENTS)
+    problems += prepared_problems(inventory, references)
+    if arguments.base:
+        problems += legacy_problems(references, base_records(arguments.base), renamed(arguments.base))
     for problem in problems:
         print(f"::error::{problem}")
     print(f"{len(daily)} daily rows, {len(functions)} #[ignore = \"daily\"] functions, {len(ignored)} ignored tests; "
