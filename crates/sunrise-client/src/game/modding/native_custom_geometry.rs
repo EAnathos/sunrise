@@ -1657,6 +1657,7 @@ impl Game<'_> {
             return Err(PipelineDrawError::VertexFormatMismatch);
         }
         let mut bound_slices = Vec::with_capacity(vertices.len());
+        let mut vertex_records = Vec::with_capacity(vertices.len());
         for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
             let stride = fmt.stride as usize;
             if slice.len() % 4 != 0 || slice.len() % stride != 0 {
@@ -1678,6 +1679,7 @@ impl Game<'_> {
                 }
                 _ => return Err(PipelineDrawError::VertexFormatMismatch),
             }
+            vertex_records.push((fmt.step_mode, record_count));
             bound_slices.push((u32::from(*binding_idx), slice));
         }
         match &mesh_draw.range {
@@ -1695,7 +1697,8 @@ impl Game<'_> {
                 }
             }
             mod_api::DrawRange::Indexed {
-                indices: idx_range, ..
+                indices: idx_range,
+                base_vertex,
             } => {
                 let Some((fmt, idx_bytes)) = indices else {
                     return Err(PipelineDrawError::MissingIndexBuffer);
@@ -1708,6 +1711,7 @@ impl Game<'_> {
                 if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
                     return Err(PipelineDrawError::InvalidRange);
                 }
+                check_indexed_vertices(&vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
             }
             _ => return Err(PipelineDrawError::InvalidRange),
         }
@@ -4840,6 +4844,41 @@ mod tests {
         });
     }
 
+    /// Hands one recorded frame graph to `Renderer::render` and adds nothing else of a frame's hooks.
+    struct RecordedGraph(Option<sunrise_client::gfx::mod_frame_graph::RecordedFrameGraph>);
+
+    impl sunrise_client::gfx::world_primitives::FrameHooks for RecordedGraph {
+        fn wants_after_sky(&self) -> bool {
+            false
+        }
+        fn on_custom_geometry(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
+        fn take_frame_graph(
+            &mut self,
+        ) -> Option<sunrise_client::gfx::mod_frame_graph::RecordedFrameGraph> {
+            self.0.take()
+        }
+        fn on_after_sky(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
+        fn on_prepare_render_buffers(
+            &mut self,
+            _: &[mod_api::RenderableSection],
+            _: bool,
+            _: &mut sunrise_client::gfx::world_primitives::PreparedHookGeometry,
+        ) {
+        }
+        fn on_render_stage(
+            &mut self,
+            _: RenderLevelStage,
+            _: &[mod_api::RenderableSection],
+            _: bool,
+        ) -> &[sunrise_client::gfx::world_primitives::DrawRanges] {
+            &[]
+        }
+        fn prepared_primitives(&self) -> sunrise_client::gfx::world_primitives::Batch<'_> {
+            Default::default()
+        }
+        fn on_after_level(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
+    }
+
     struct WorldDepthCompute(std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>);
 
     #[mod_api::__subscriptions]
@@ -4918,10 +4957,7 @@ mod tests {
     #[ignore = "daily"]
     fn native_frame_graph_compute_reads_live_world_depth_with_the_default_sampler() {
         use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use sunrise_client::gfx::{
-            mod_frame_graph::RecordedFrameGraph,
-            world_primitives::{self, FrameHooks},
-        };
+        use sunrise_client::gfx::world_primitives::FrameHooks;
         if super::super::native_entity_refs::tests::run_fresh_cases(
             "game::native_custom_geometry::tests::native_frame_graph_compute_reads_live_world_depth_with_the_default_sampler",
             "SUNRISE_MOD_WORLD_DEPTH_COMPUTE_CHILD",
@@ -5022,37 +5058,7 @@ void main() {
             // Feed the real recorded graph to the renderer while preserving the fixture's
             // ordinary world assets and stages. The dispatch still enters through Game and
             // executes through the renderer's normal FrameGraphRunner.
-            struct Recorded(Option<RecordedFrameGraph>);
-            impl FrameHooks for Recorded {
-                fn wants_after_sky(&self) -> bool {
-                    false
-                }
-                fn on_custom_geometry(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
-                fn take_frame_graph(&mut self) -> Option<RecordedFrameGraph> {
-                    self.0.take()
-                }
-                fn on_after_sky(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
-                fn on_prepare_render_buffers(
-                    &mut self,
-                    _: &[mod_api::RenderableSection],
-                    _: bool,
-                    _: &mut world_primitives::PreparedHookGeometry,
-                ) {
-                }
-                fn on_render_stage(
-                    &mut self,
-                    _: RenderLevelStage,
-                    _: &[mod_api::RenderableSection],
-                    _: bool,
-                ) -> &[world_primitives::DrawRanges] {
-                    &[]
-                }
-                fn prepared_primitives(&self) -> world_primitives::Batch<'_> {
-                    Default::default()
-                }
-                fn on_after_level(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
-            }
-            let mut hooks = Recorded(Some(graph));
+            let mut hooks = RecordedGraph(Some(graph));
             assert!(
                 game.render_with(|renderer, frame| renderer.render(frame, Some(&mut hooks)))
                     .unwrap()
@@ -5098,6 +5104,280 @@ void main() {
                 &slice.get_mapped_range().unwrap()[..4],
                 &[64, 128, 191, 255]
             );
+            drop(game.renderer.take());
+            drop(game.mod_gpu.take());
+        });
+    }
+
+    /// What `OffscreenInline` recorded: the target it made and what each inline draw returned.
+    #[derive(Default)]
+    struct InlineDraws {
+        target: Option<mod_api::RenderTargetRef>,
+        results: Vec<Result<(), PipelineDrawError>>,
+    }
+
+    struct OffscreenInline(std::sync::Arc<Mutex<InlineDraws>>);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for OffscreenInline {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("offscreen_probe:flat").unwrap(),
+                    Identifier::parse("offscreen_probe:core/flat").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .topology(mod_api::PrimitiveTopology::Triangles),
+            );
+        }
+
+        fn frame_graph_setup(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::FrameGraphSetupEvent<'_>,
+        ) {
+            let target = host
+                .create_render_target(&mod_api::RenderTargetDescriptor::rgba8(
+                    [4, 4],
+                    mod_api::RenderTargetDepth::Depth32Float,
+                ))
+                .unwrap();
+            let pipeline = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("offscreen_probe:flat").unwrap())
+                .unwrap();
+            // Two full-target quads of the default `PositionTexColor` format (24 bytes a vertex):
+            // records 0..4 are red, records 4..8 are blue.
+            let record = |x: f32, y: f32, rgba: [u8; 4]| {
+                let mut bytes = Vec::new();
+                for value in [x, y, 0.5, 0.0, 0.0] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                bytes.extend_from_slice(&rgba);
+                bytes
+            };
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+            let quad = |rgba: [u8; 4]| -> Vec<u8> {
+                corners
+                    .iter()
+                    .flat_map(|&(x, y)| record(x, y, rgba))
+                    .collect()
+            };
+            let first = quad([255, 0, 0, 255]);
+            let both = [first.clone(), quad([0, 0, 255, 255])].concat();
+            let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect();
+            let mut results = Vec::new();
+            event
+                .graph
+                .add_pass(
+                    mod_api::FramePassDescriptor::new("inline", mod_api::FrameTarget::Mod(target))
+                        .clear_color_0([0.0, 0.0, 0.0, 1.0])
+                        .clear_depth(1.0),
+                    &mut |pass| {
+                        let mut draw = |vertices: &[u8], base_vertex: i32| {
+                            pass.draw_vertices(
+                                pipeline,
+                                &[vertices],
+                                Some((mod_api::IndexFormat::Uint16, indices.as_slice())),
+                                mod_api::MeshDraw::indexed(0..6, base_vertex),
+                                &mod_api::DrawBindings::default(),
+                            )
+                        };
+                        // The indices reach record 4 of a four-record buffer.
+                        results.push(draw(&first, 1));
+                        // The lowest index lands on record -1.
+                        results.push(draw(&both, -1));
+                        // The highest index lands on record 8 of an eight-record buffer.
+                        results.push(draw(&both, 5));
+                        // Base vertex 4 reads the blue quad.
+                        results.push(draw(&both, 4));
+                    },
+                )
+                .unwrap();
+            let mut probe = self.0.lock().unwrap();
+            probe.target = Some(target);
+            probe.results = results;
+        }
+    }
+
+    /// An offscreen inline indexed draw is admitted as the world route admits it
+    /// (`native_world_draw_vertices`): indices plus `base_vertex` that reach past the supplied
+    /// vertex records are `InvalidRange` and record nothing, and a `base_vertex` draw inside them
+    /// reads the records it names. Uses the file's frame-graph pattern of
+    /// `native_frame_graph_compute_reads_live_world_depth_with_the_default_sampler`: a fresh child,
+    /// `with_client_game`, a hidden-window renderer and `RecordedGraph`.
+    #[test]
+    #[ignore = "daily"]
+    fn an_offscreen_inline_indexed_draw_past_its_vertex_records_is_refused() {
+        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
+        use sunrise_client::gfx::world_primitives::FrameHooks;
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::an_offscreen_inline_indexed_draw_past_its_vertex_records_is_refused",
+            "SUNRISE_MOD_OFFSCREEN_INLINE_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (event_loop, window) =
+                crate::game::native_hooks::particle_count_tests::hidden_window();
+            game.options.offscreen = true;
+            game.title = None;
+            game.screen = super::super::Screen::Playing;
+            let renderer = game.new_renderer(window.clone()).unwrap();
+            game.set_renderer(renderer);
+            game.window = Some(window);
+            // Keep the window/event loop alive through GPU teardown.
+            let _event_loop = event_loop;
+
+            let probe = std::sync::Arc::new(Mutex::new(InlineDraws::default()));
+            mod_platform::__private::install(
+                vec![ModEntry::new(
+                    "offscreen_probe",
+                    Box::new(OffscreenInline(probe.clone())),
+                )]
+                .into(),
+            );
+            let _ = take_hook_panics();
+            let mut pipelines = Vec::new();
+            Game::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
+            let shaders = tempfile::tempdir().unwrap();
+            let core = shaders.path().join("assets/offscreen_probe/shaders/core");
+            std::fs::create_dir_all(&core).unwrap();
+            std::fs::write(
+                core.join("flat.vsh"),
+                "#version 330\n\
+                 in vec3 Position;\n\
+                 in vec2 UV0;\n\
+                 in vec4 Color;\n\
+                 out vec4 vColor;\n\
+                 void main() {\n\
+                     gl_Position = vec4(Position.xy + UV0 * 0.0, 0.5, 1.0);\n\
+                     vColor = Color;\n\
+                 }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                core.join("flat.fsh"),
+                "#version 330\n\
+                 in vec4 vColor;\n\
+                 out vec4 fragColor;\n\
+                 void main() { fragColor = vColor; }\n",
+            )
+            .unwrap();
+            let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+            render.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                &sunrise_assets::resource_source::ResourceSource::directory(
+                    shaders.path().to_owned(),
+                ),
+                7,
+            )
+            .unwrap();
+            let mut renderer = game.renderer.take().unwrap();
+            renderer
+                .build_mod_pipelines(&render.mod_pipelines, &|_| None)
+                .unwrap();
+            let original = std::mem::replace(&mut game.pack.render, std::sync::Arc::new(render));
+
+            let camera = test_camera([0.0; 3], Mat4::IDENTITY);
+            let mut draw = WorldGeometry::default();
+            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+            let graph = {
+                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                driver.on_frame_graph_setup(&[], false);
+                driver.take_frame_graph().expect("inline draw graph")
+            };
+            let panics = take_hook_panics();
+            assert!(panics.is_empty(), "{panics:?}");
+            game.pack.render = original;
+            game.renderer = Some(renderer);
+
+            // The three draws that reach past the records are refused and record nothing: only
+            // the fourth is in the pass.
+            assert_eq!(
+                probe.lock().unwrap().results,
+                vec![
+                    Err(PipelineDrawError::InvalidRange),
+                    Err(PipelineDrawError::InvalidRange),
+                    Err(PipelineDrawError::InvalidRange),
+                    Ok(()),
+                ]
+            );
+            assert_eq!(graph.passes.len(), 1);
+            assert_eq!(graph.passes[0].draws.len(), 1);
+
+            let mut hooks = RecordedGraph(Some(graph));
+            assert!(
+                game.render_with(|renderer, frame| renderer.render(frame, Some(&mut hooks)))
+                    .unwrap()
+            );
+            let target = probe.lock().unwrap().target.expect("offscreen target");
+            let (_, view, _) = game
+                .mod_gpu()
+                .unwrap()
+                .resolve_mod_render_target_color(Some("offscreen_probe"), target, 0)
+                .unwrap();
+            let renderer = game.renderer.as_ref().unwrap();
+            let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offscreen inline output"),
+                size: 256 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                view.texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+            renderer.queue.submit([encoder.finish()]);
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
+            renderer
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            // `base_vertex` 4 reads the blue quad, which covers the whole target.
+            let mapped = slice.get_mapped_range().unwrap();
+            for row in 0..4 {
+                for column in 0..4 {
+                    let at = row * 256 + column * 4;
+                    assert_eq!(&mapped[at..at + 4], &[0, 0, 255, 255], "({column}, {row})");
+                }
+            }
+            drop(mapped);
             drop(game.renderer.take());
             drop(game.mod_gpu.take());
         });
