@@ -6204,8 +6204,15 @@ void main() {
             other => Ok(stub_asset(other)),
         })
         .unwrap();
-        // Clear is 64/255; BlendFunction::INVERT with red (255, 0, 0, 255):
-        // R = 1*(1 - 64/255) + (64/255)*0 = 191/255, G = B = 64/255, A = 255.
+        // The destination is the clear, 64/255 per colour channel, stored as byte 64. The source
+        // is red (255, 0, 0, 255): 1, 0, 0, 1. INVERT blends colour as
+        // src * (1 - dst) + dst * (1 - src) and takes alpha as src * 1 + dst * 0:
+        //   R = 1 * (1 - 64/255) + 64/255 * (1 - 1) = 191/255, byte 191,
+        //   G = 0 * (1 - 64/255) + 64/255 * (1 - 0) =  64/255, byte 64, B alike,
+        //   A = 1 * 1 + 1 * 0 = 1, byte 255.
+        // Every product has a factor of exactly 0 or 1, which float and fixed-point blenders
+        // both multiply without rounding, and each result is a whole byte over 255 with no
+        // halfway case: the expected bytes are exact, so the comparison is too.
         let vertices = quad([0.0, 0.0, 64.0, 64.0], 2.0, [255, 0, 0, 255]);
         let runs = [PipelineRun {
             slot: 0,
@@ -6231,7 +6238,7 @@ void main() {
         assert_near(
             at(32, 32),
             [191.0, 64.0, 64.0, 255.0],
-            1.5,
+            0.0,
             "BlendFunction::INVERT inverts cleared destination with red source",
         );
     }
