@@ -2213,9 +2213,11 @@ fn check_indexed_vertices(
     Ok(())
 }
 
-/// Whether a compute dispatch uses one storage buffer or one storage-image mip level twice with
-/// a write among the uses (or reads its indirect buffer while writing it): wgpu rejects such a
-/// usage scope when the encoder finishes, so the dispatch is refused here instead.
+/// Whether a compute dispatch uses one storage buffer twice with a write among the uses (or
+/// reads its indirect buffer while writing it), or one storage-image mip level twice with the
+/// same writable access: wgpu rejects such a usage scope when the encoder finishes, so the
+/// dispatch is refused here instead. A level used with differing access is refused earlier, by
+/// the mip check in `resolve_bindings_against` (`TargetMips::conflicts_with`).
 fn compute_bindings_alias(
     layout: &mod_api::BindGroupLayout,
     bindings: &mod_api::DrawBindings<'_>,
@@ -2223,7 +2225,7 @@ fn compute_bindings_alias(
 ) -> bool {
     let mut buffers: Vec<(mod_api::StorageBufferRef, bool)> =
         indirect.map(|buffer| (buffer, false)).into_iter().collect();
-    let mut images: Vec<(mod_api::StorageImageBinding, bool)> = Vec::new();
+    let mut images: Vec<(mod_api::StorageImageBinding, mod_api::StorageImageAccess)> = Vec::new();
     for decl in &layout.entries {
         let Some((_, value)) = bindings
             .entries
@@ -2240,7 +2242,7 @@ fn compute_bindings_alias(
             (
                 mod_api::BindingKind::StorageImage { access },
                 mod_api::BindingValue::StorageImage(image),
-            ) => images.push((*image, access != mod_api::StorageImageAccess::ReadOnly)),
+            ) => images.push((*image, access)),
             _ => {}
         }
     }
@@ -2249,10 +2251,10 @@ fn compute_bindings_alias(
         buffers[i + 1..]
             .iter()
             .any(|(b, b_writes)| clashes(a == b, *a_writes, *b_writes))
-    }) || images.iter().enumerate().any(|(i, (a, a_writes))| {
-        images[i + 1..]
-            .iter()
-            .any(|(b, b_writes)| clashes(a == b, *a_writes, *b_writes))
+    }) || images.iter().enumerate().any(|(i, (a, a_access))| {
+        images[i + 1..].iter().any(|(b, b_access)| {
+            a == b && a_access == b_access && *a_access != mod_api::StorageImageAccess::ReadOnly
+        })
     })
 }
 
@@ -4476,20 +4478,29 @@ mod tests {
         assert!(!compute_bindings_alias(&writer, &one, Some(buffer(2))));
         let reader = layout(vec![storage("A", true)]);
         assert!(!compute_bindings_alias(&reader, &one, Some(buffer(1))));
-        // (c) one mip level in two entries with differing access; another mip is fine.
+        // (c) one mip level in two entries with the same writable access; another mip is fine.
+        // Differing access on one level is the mip check's refusal, not this helper's.
         let images = layout(vec![
-            image("R", StorageImageAccess::ReadOnly),
-            image("W", StorageImageAccess::WriteOnly),
+            image("W1", StorageImageAccess::WriteOnly),
+            image("W2", StorageImageAccess::WriteOnly),
         ]);
         let mip = |level| StorageImageBinding::new(target, 0, level);
         let clash = DrawBindings::default()
-            .storage_image("R", mip(1))
-            .storage_image("W", mip(1));
+            .storage_image("W1", mip(1))
+            .storage_image("W2", mip(1));
         assert!(compute_bindings_alias(&images, &clash, None));
         let other = DrawBindings::default()
-            .storage_image("R", mip(0))
-            .storage_image("W", mip(1));
+            .storage_image("W1", mip(0))
+            .storage_image("W2", mip(1));
         assert!(!compute_bindings_alias(&images, &other, None));
+        let readers = layout(vec![
+            image("R1", StorageImageAccess::ReadOnly),
+            image("R2", StorageImageAccess::ReadOnly),
+        ]);
+        let both = DrawBindings::default()
+            .storage_image("R1", mip(1))
+            .storage_image("R2", mip(1));
+        assert!(!compute_bindings_alias(&readers, &both, None));
     }
 
     /// The handles one mod makes in `frame_graph_setup` and `prepare_render_buffers`, and releases in
