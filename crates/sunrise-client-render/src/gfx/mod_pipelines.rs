@@ -369,6 +369,8 @@ pub struct Batch<'a> {
 
 /// A run as uploaded: where its quads start in the vertex buffer.
 struct Run {
+    // Prepared ranges are recorded before rejected runs are removed.
+    submitted_index: usize,
     slot: usize,
     stage: usize,
     quads: std::ops::Range<u32>,
@@ -2645,7 +2647,7 @@ impl ModPipelines {
             None => crate::mod_pipelines::registered_modifiers(),
         };
         let mut next = 0;
-        for run in batch.runs {
+        for (submitted_index, run) in batch.runs.iter().enumerate() {
             let quads = next..next + run.quads;
             next = quads.end;
             if quads.end as usize * 4 > batch.vertices.len() {
@@ -2673,6 +2675,7 @@ impl ModPipelines {
                 None => u32::MAX,
             };
             self.runs.push(Run {
+                submitted_index,
                 slot: run.slot as usize,
                 stage: run.stage as usize,
                 quads,
@@ -2680,7 +2683,7 @@ impl ModPipelines {
             });
         }
         let mut oit_next = 0;
-        for run in batch.oit_runs {
+        for (submitted_index, run) in batch.oit_runs.iter().enumerate() {
             let quads = oit_next..oit_next + run.quads;
             oit_next = quads.end;
             if quads.end as usize * 4 > batch.oit_vertices.len() || run.stage >= 3 {
@@ -2710,6 +2713,7 @@ impl ModPipelines {
                 None => u32::MAX,
             };
             self.oit_runs.push(Run {
+                submitted_index,
                 slot: run.slot as usize,
                 stage: run.stage as usize,
                 quads,
@@ -4273,19 +4277,11 @@ impl ModPipelines {
     }
 
     fn prepared_runs(&self, range: std::ops::Range<u32>) -> &[Run] {
-        let start = (range.start as usize).min(self.runs.len());
-        let end = (range.end as usize).min(self.runs.len());
-        &self.runs[start..end]
+        submitted_range(&self.runs, range, |run| run.submitted_index)
     }
 
     fn prepared_draws(&self, range: std::ops::Range<u32>) -> &[PreparedDraw] {
-        let start = self
-            .draws
-            .partition_point(|cmd| cmd.submitted_index < range.start as usize);
-        let end = self
-            .draws
-            .partition_point(|cmd| cmd.submitted_index < range.end as usize);
-        &self.draws[start..end]
+        submitted_range(&self.draws, range, |cmd| cmd.submitted_index)
     }
 
     pub(super) fn has_unbound_prepared(
@@ -4802,6 +4798,17 @@ impl ModPipelines {
     }
 }
 
+/// Select from an ordered list compacted by preparation without renumbering its entries.
+fn submitted_range<T>(
+    entries: &[T],
+    range: std::ops::Range<u32>,
+    index: impl Fn(&T) -> usize,
+) -> &[T] {
+    let start = entries.partition_point(|entry| index(entry) < range.start as usize);
+    let end = entries.partition_point(|entry| index(entry) < range.end as usize);
+    &entries[start..end]
+}
+
 fn gpu_refusal(built: &Built, error: &str) -> String {
     format!(
         "render pipeline {} from mod {} refused by the GPU: {error}",
@@ -5154,6 +5161,51 @@ void main() {
                 .all(|(got, expected)| (got - expected).abs() <= tolerance),
             "{what}: got {got:?}, expected {expected:?}"
         );
+    }
+
+    const RUNS_WITH_MISSING_SLOT: [PipelineRun; 2] = [
+        PipelineRun {
+            slot: 1,
+            stage: 0,
+            quads: 1,
+            modifier_stack: ModifierStacks::EMPTY,
+        },
+        PipelineRun {
+            slot: 0,
+            stage: 0,
+            quads: 1,
+            modifier_stack: ModifierStacks::EMPTY,
+        },
+    ];
+
+    #[test]
+    #[ignore = "daily"]
+    fn prepared_run_range_keeps_its_position_after_a_rejected_run() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let (device, queue) = device().expect("prepared run range needs a GPU device");
+        let set = load(1, &[(PASS, PipelineBlend::Opaque, WorldDepth::Tested)]);
+        let mut pipelines = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
+        pipelines.build(&device, &set, None).unwrap();
+        let vertices = quad([16.0, 16.0, 48.0, 48.0], 2.0, [255; 4]).repeat(2);
+        pipelines.prepare(
+            &device,
+            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &Batch {
+                set: Some(&set),
+                runs: &RUNS_WITH_MISSING_SLOT,
+                vertices: &vertices,
+                modifier_defs: Some(&[]),
+                ..Default::default()
+            },
+            view_proj(),
+            [SIZE, SIZE],
+            None,
+        );
+        let [run] = pipelines.prepared_runs(1..2) else {
+            panic!("the second submitted run must be selected");
+        };
+        assert_eq!((run.slot, run.quads.clone()), (0, 1..2));
+        assert!(pipelines.prepared_runs(0..1).is_empty());
     }
 
     #[test]
