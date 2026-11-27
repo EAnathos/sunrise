@@ -762,7 +762,9 @@ impl TextField {
         if self.highlight != self.cursor {
             return self.insert_text(m, "");
         }
-        let pos = (self.cursor as isize + dir).clamp(0, chars(&self.value) as isize) as usize;
+        let pos = (self.cursor as isize)
+            .saturating_add(dir)
+            .clamp(0, chars(&self.value) as isize) as usize;
         let (start, end) = (pos.min(self.cursor), pos.max(self.cursor));
         if start == end {
             return false;

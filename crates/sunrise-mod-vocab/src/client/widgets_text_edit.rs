@@ -148,7 +148,9 @@ impl TextEdit {
             self.insert_text("");
             return;
         }
-        let target = (self.cursor as isize + n).clamp(0, char_len(&self.value) as isize) as usize;
+        let target = (self.cursor as isize)
+            .saturating_add(n)
+            .clamp(0, char_len(&self.value) as isize) as usize;
         let (a, b) = (self.cursor.min(target), self.cursor.max(target));
         let (ba, bb) = (byte_index(&self.value, a), byte_index(&self.value, b));
         self.value.replace_range(ba..bb, "");
