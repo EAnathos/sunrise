@@ -1,0 +1,8 @@
+[package]
+name = "depth-sampler-witness"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+log = "=0.4.34"

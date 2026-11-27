@@ -1,0 +1,8 @@
+id = "depth_sampler_witness"
+name = "Depth sampler witness"
+version = "0.1.0"
+side = "client"
+
+[native]
+game = "26.3"
+sunrise = "1082ad1cdb1f714eb08bcabd703cfacb0b58b7c4"
