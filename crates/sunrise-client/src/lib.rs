@@ -24,7 +24,7 @@ static ALLOCATOR: sunrise_threads::GameAllocator = sunrise_threads::GAME_ALLOCAT
 mod cut_layout;
 pub mod game_facade;
 pub use cut_layout::game;
-pub use sunrise_sim::orb_limits;
+pub use sunrise_sim::{orb_limits, save};
 #[cfg(test)]
 mod test_game_dir;
 

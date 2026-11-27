@@ -6,10 +6,28 @@ use std::sync::OnceLock;
 pub type RegisterGameKeys =
     fn(Vec<String>, &[&str], &RuleSchema<'_>, fn(&DimensionSettings) -> bool);
 
+pub type InstallPartsFixture = fn(&[ModEntry]) -> Result<(), Vec<String>>;
+pub type WithMods = fn(Mods, Box<dyn FnOnce() + '_>);
+
+// exhaustive: the platform test support supplies every callback when it installs the engine test socket.
 pub struct EngineTestPlatform {
     pub register_game_keys: RegisterGameKeys,
-    pub install_parts_fixture: fn(&[ModEntry]) -> Result<(), Vec<String>>,
-    pub with_mods: fn(Mods, Box<dyn FnOnce() + '_>),
+    pub install_parts_fixture: InstallPartsFixture,
+    pub with_mods: WithMods,
+}
+
+impl EngineTestPlatform {
+    pub fn new(
+        register_game_keys: RegisterGameKeys,
+        install_parts_fixture: InstallPartsFixture,
+        with_mods: WithMods,
+    ) -> Self {
+        Self {
+            register_game_keys,
+            install_parts_fixture,
+            with_mods,
+        }
+    }
 }
 
 #[cfg(feature = "testing")]

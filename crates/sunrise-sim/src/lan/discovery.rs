@@ -137,7 +137,7 @@ impl Scanner {
         let games: Games = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         // Constructing multiplayer screens in unit tests must not open the LAN.
-        if !cfg!(test)
+        if !cfg!(any(test, feature = "test-support"))
             && !super::test_loopback()
             && let Ok(socket) = bind_listener()
         {
