@@ -7154,51 +7154,53 @@ void main() {
         assert_near(at(48, 16), [0.0, 128.0, 255.0, 255.0], 2.0, "draw 2");
 
         // An inline payload past the device's uniform binding limit is dropped before it
-        // reaches wgpu: the draw leaves the clear colour and nothing is raised.
-        if max_uniform <= 1 << 24 {
-            let oversized = vec![0u8; max_uniform + 16];
-            let mut pool = oversized;
-            pool.extend_from_slice(bytemuck::cast_slice(&pc1));
-            let pc_start = pool.len() - 16;
-            let huge = [PipelineDraw {
-                slot: 0,
-                stage: 4,
-                modifier_stack: 0,
-                draw: MeshDraw::vertices(0..4),
-                source: PipelineDrawSource::Transient {
-                    vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
-                    index_range: None,
-                },
-                bindings: Some(ResolvedDrawBindings {
-                    sampler_layout: SamplerLayout::EMPTY,
-                    entries: vec![
-                        ResolvedSet1Entry::UniformBuffer {
-                            id: ubo_id,
-                            buffer: ubo_keep,
-                            byte_len: ubo_len,
-                        },
-                        ResolvedSet1Entry::InlineUniform {
-                            byte_range: 0..max_uniform + 16,
-                        },
-                        ResolvedSet1Entry::TexelBuffer {
-                            byte_range: 0..texel_pool.len(),
-                        },
-                    ],
-                    push_constants: Some(pc_start..pool.len()),
-                }),
-            }];
-            let batch = Batch {
-                set: Some(&set),
-                draws: &huge,
-                transient_vertices: vbytes,
-                inline_uniforms: &pool,
-                texel_data: texel_pool,
-                time: 0.0,
-                ..Default::default()
-            };
-            let at = render(&gpu, &mut primitives, format, batch, STAGES - 1);
-            assert_near(at(16, 16), [64.0, 64.0, 64.0, 255.0], 1.0, "oversized draw");
-        }
+        // reaches wgpu: the draw leaves the clear colour and nothing is raised. `device()`
+        // requests wgpu's default limits, so `max_uniform` is that requested binding limit on
+        // every adapter (not what the adapter could offer), a small value, and the payload
+        // one past it always exists. Its staged length stays far below `max_buffer_size`, so
+        // only the uniform-binding check can refuse it.
+        let oversized = vec![0u8; max_uniform + 16];
+        let mut pool = oversized;
+        pool.extend_from_slice(bytemuck::cast_slice(&pc1));
+        let pc_start = pool.len() - 16;
+        let huge = [PipelineDraw {
+            slot: 0,
+            stage: 4,
+            modifier_stack: 0,
+            draw: MeshDraw::vertices(0..4),
+            source: PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
+                index_range: None,
+            },
+            bindings: Some(ResolvedDrawBindings {
+                sampler_layout: SamplerLayout::EMPTY,
+                entries: vec![
+                    ResolvedSet1Entry::UniformBuffer {
+                        id: ubo_id,
+                        buffer: ubo_keep,
+                        byte_len: ubo_len,
+                    },
+                    ResolvedSet1Entry::InlineUniform {
+                        byte_range: 0..max_uniform + 16,
+                    },
+                    ResolvedSet1Entry::TexelBuffer {
+                        byte_range: 0..texel_pool.len(),
+                    },
+                ],
+                push_constants: Some(pc_start..pool.len()),
+            }),
+        }];
+        let batch = Batch {
+            set: Some(&set),
+            draws: &huge,
+            transient_vertices: vbytes,
+            inline_uniforms: &pool,
+            texel_data: texel_pool,
+            time: 0.0,
+            ..Default::default()
+        };
+        let at = render(&gpu, &mut primitives, format, batch, STAGES - 1);
+        assert_near(at(16, 16), [64.0, 64.0, 64.0, 255.0], 1.0, "oversized draw");
         uniforms.release(None, ubo).unwrap();
         assert_eq!(
             uniforms.resolve(None, ubo, 16).unwrap_err(),
