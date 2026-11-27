@@ -446,7 +446,7 @@ impl Special {
     /// its layout, its result as the button shows it, and every stack the
     /// result display cycles through when it is more than that one
     /// (`SlotDisplay.resolveForStacks`).
-    pub fn book_displays(&self) -> Vec<BookDisplay> {
+    pub fn book_displays(&self, items: &Items) -> Vec<BookDisplay> {
         let first_of =
             |all: &Vec<ItemStack>, single: ItemStack| all.first().cloned().unwrap_or(single);
         let shown = |display, result, variants| BookDisplay {
@@ -494,17 +494,21 @@ impl Special {
                 result,
             } => {
                 // DyedSlotDemo: the targets cycle fastest, 16 stacks at most.
-                let (targets, dyes) = (&target.order, &dye.order);
-                let all: Vec<ItemStack> = (0..targets.len() * dyes.len())
+                let targets = &target.order;
+                // getOrDefault(DYE, WHITE)
+                let colors: Vec<u32> = dye
+                    .resolved_stacks()
+                    .iter()
+                    .map(|stack| {
+                        let index = preview_dye(stack, items.get(&stack.item)).unwrap_or(0);
+                        crate::block_entity_render::DYES[index].1
+                    })
+                    .collect();
+                let all: Vec<ItemStack> = (0..targets.len() * colors.len())
                     .map(|i| {
                         let mut made = result.create();
                         made.item = Arc::from(targets[i % targets.len()].as_str());
-                        let name = dyes[i / targets.len()].trim_start_matches("minecraft:");
-                        let color = crate::block_entity_render::DYES
-                            .iter()
-                            .find(|(c, _)| name.strip_suffix("_dye") == Some(c))
-                            .map_or(crate::block_entity_render::DYES[0].1, |d| d.1);
-                        made.data_mut().dyed_color = Some(color as i32);
+                        made.data_mut().dyed_color = Some(colors[i / targets.len()] as i32);
                         made
                     })
                     .take(16)
@@ -1216,6 +1220,23 @@ pub fn apply_dyes(current: Option<i32>, dyes: &[usize]) -> i32 {
     let scale = |c: i32| (c as f32 * average / result) as i32;
     scale(red) << 16 | scale(green) << 8 | scale(blue)
 }
+/// `DataComponents.DYE` of a stack as the recipe-book previews read it, as an
+/// index into the dye colours: the stack's own `minecraft:dye` value, else its
+/// item's prototype unless the stack removes the component (`!minecraft:dye`).
+pub(crate) fn preview_dye(
+    stack: &ItemStack,
+    info: Option<&crate::items::ItemInfo>,
+) -> Option<usize> {
+    let data = stack.data();
+    let name = match data.and_then(|data| data.other("minecraft:dye")) {
+        Some(Tag::String(value)) => value.to_string_lossy(),
+        _ if data.is_some_and(|data| data.other("!minecraft:dye").is_some()) => return None,
+        _ => info?.dye.clone()?,
+    };
+    crate::block_entity_render::DYES
+        .iter()
+        .position(|(id, _)| *id == name)
+}
 #[derive(Clone, Debug)]
 pub struct Cooking {
     /// The recipe's file name (its id without namespace).
@@ -1684,6 +1705,9 @@ struct PropertySetAddition {
     first_mod: &'static str,
     items: HashSet<String>,
 }
+#[cfg(test)]
+#[path = "crafting/dye_preview_tests.rs"]
+mod dye_preview_tests;
 #[cfg(test)]
 #[path = "crafting/property_sets_tests.rs"]
 mod property_sets_tests;

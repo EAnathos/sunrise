@@ -87,20 +87,37 @@ pub(crate) const VANILLA_VILLAGER_FOOD: [(&str, i32); 4] = [
     reason = "standalone probes that include this file may not feed villagers"
 )]
 pub(crate) fn villager_food_items(food: &[(&str, i32)]) -> sunrise_client::items::Items {
+    let components: Vec<_> = food
+        .iter()
+        .map(|&(item, nutrition)| {
+            (
+                item,
+                serde_json::json!({"minecraft:villager_food": {"nutrition": nutrition}}),
+            )
+        })
+        .collect();
+    items_with_components(&components)
+}
+
+/// An item registry of only `items`, each with its default components, catalogued from a
+/// content root of its own.
+#[allow(
+    dead_code,
+    reason = "standalone probes that include this file may not read item prototypes"
+)]
+pub(crate) fn items_with_components(
+    items: &[(&str, serde_json::Value)],
+) -> sunrise_client::items::Items {
     let root = std::env::temp_dir().join(format!(
-        "sunrise-villager-food-{}-{:?}",
+        "sunrise-item-components-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
-    let items: serde_json::Map<String, serde_json::Value> = food
+    let items: serde_json::Map<String, serde_json::Value> = items
         .iter()
-        .map(|&(item, nutrition)| {
-            let components =
-                serde_json::json!({"minecraft:villager_food": {"nutrition": nutrition}});
-            (item.to_owned(), components)
-        })
+        .map(|(item, components)| ((*item).to_owned(), components.clone()))
         .collect();
     std::fs::write(
         root.join("items.json"),
