@@ -9,7 +9,7 @@
 use super::api_values::TryIntoEngine as _;
 use super::{
     Game,
-    native_scene::{SceneBlock, SceneQuad, face_shade, shaded},
+    native_scene::{SceneBlock, SceneQuad, face_shade, shaded, valid_scale},
 };
 use glam::{DVec3, Quat, Vec3};
 use mod_api::{
@@ -157,7 +157,8 @@ pub(super) fn check(
 ) -> Result<SceneClock, SceneError> {
     let finite = rect.iter().chain(&view.center).all(|v| v.is_finite())
         && view.yaw.is_finite()
-        && view.pitch.is_finite();
+        && view.pitch.is_finite()
+        && valid_scale(view.scale);
     if !finite {
         return Err(SceneError::BadView);
     }
@@ -290,7 +291,7 @@ impl Game<'_> {
         }
         let fresh = at.is_none_or(|i| !same(&scenes.live[i]) || clock.tick < scenes.live[i].tick);
         let i = if fresh {
-            let made = self.live_scene(blocks, scene, owner, clock, key)?;
+            let made = self.live_scene(blocks, scene, owner, clock, key, existing)?;
             match at {
                 Some(i) => {
                     scenes.live[i] = made;
@@ -307,13 +308,14 @@ impl Game<'_> {
                 }
             }
         } else {
-            at.unwrap_or_default()
+            let i = at.unwrap_or_default();
+            for (index, mob) in existing {
+                scenes.live[i].mobs[index] = mob;
+            }
+            i
         };
         let l = &mut scenes.live[i];
         l.frame = frame;
-        for (index, mob) in existing {
-            l.mobs[index] = mob;
-        }
         self.advance_live_scene(l, clock, &added);
         for (mob, e) in l.mobs.iter_mut().zip(&scene.entities) {
             pose(mob, e, clock);
@@ -384,12 +386,17 @@ impl Game<'_> {
         owner: &'static str,
         clock: SceneClock,
         key: u64,
+        existing: Vec<(usize, Mob)>,
     ) -> Result<Live, SceneError> {
+        let mut existing = existing.into_iter().peekable();
         let mut mobs = Vec::with_capacity(scene.entities.len());
         for (index, e) in (0u32..).zip(&scene.entities) {
-            let mob = self
-                .prepare_gui_entity(&e.entity)
-                .map_err(|error| entity_refusal(error, index))?;
+            let mob = match existing.next_if(|(slot, _)| *slot == index as usize) {
+                Some((_, mob)) => mob,
+                None => self
+                    .prepare_gui_entity(&e.entity)
+                    .map_err(|error| entity_refusal(error, index))?,
+            };
             mobs.push(mob);
         }
         let mut world = World::new(self.res.facts().air, 0);
