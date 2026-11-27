@@ -155,75 +155,16 @@ fn run_frame_and_sample_at(
     shadow_cache: bool,
     points: &[[u32; 2]],
 ) -> Vec<[u8; 4]> {
-    let screen = gpu.texture(T::Rgba8Unorm);
-    let stride = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Mod pack binding readback"),
-        size: u64::from(stride * SIZE[1]),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
     let hud = HudBatch::scratch(SIZE);
     let frame = Frame {
         shadow_cache,
         ..fixture_frame(&hud)
     };
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    post.run(
-        &gpu.device,
-        &gpu.queue,
-        &mut encoder,
-        color,
-        depth,
-        &screen,
-        &frame,
-        &Default::default(),
-        SIZE,
-        SIZE,
-        &[],
-        &mut |_, _, _, _| {},
-        WorldBoundaries::default(),
-        |_, _| false,
-        &std::sync::atomic::AtomicBool::new(false),
-        super::super::in_flight::poll_live,
-    )
-    .unwrap();
-    encoder.copy_texture_to_buffer(
-        screen.texture().as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &read,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d {
-            width: SIZE[0],
-            height: SIZE[1],
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([encoder.finish()]);
-    let slice = read.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    let data = slice.get_mapped_range().unwrap();
-    let px = points
+    let pixels = gpu.render(post, color, depth, &frame, &mut |_, _, _, _| {});
+    points
         .iter()
-        .map(|&[x, y]| {
-            let offset = y as usize * stride as usize + x as usize * 4;
-            [
-                data[offset],
-                data[offset + 1],
-                data[offset + 2],
-                data[offset + 3],
-            ]
-        })
-        .collect();
-    drop(data);
-    read.unmap();
-    px
+        .map(|&[x, y]| pixels[(y * SIZE[0] + x) as usize])
+        .collect()
 }
 
 #[test]
@@ -644,7 +585,7 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
             },
         ],
     };
-    let (post, _, _) = load_with_mods(&gpu, files, requests, &runtime);
+    let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
     assert!(post.is_mod_pipeline_bound(0));
     assert!(!post.is_mod_pipeline_bound(1));
     assert!(
@@ -654,12 +595,39 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
         "expected mismatch diagnostic in notes: {:?}",
         post.notes
     );
+
+    // The mod's value has the declared type, the pack's `int` does not: refused for a value of
+    // another type, and a nonzero float must not reach the pack's `int` (its bits read as an
+    // int would saturate every channel of `final`'s sum to 255).
+    assert!(!post.set_mod_uniform("modScale", ModUniformValue::Int(7)));
+    assert!(post.set_mod_uniform("modScale", ModUniformValue::Float(0.5)));
+    // Frame 1 offers a chunk for the unbound slot only: nothing draws, `colortex0` keeps the
+    // fixture's clear colour (`Gpu::clear`: 16 of 255 per channel) and `modScale` reads 0.
+    let (vbuf, ibuf) = mod_quad_buffers(&gpu.device, 0.0);
+    post.set_mod_draws(vec![ModDrawChunk::quads(
+        1,
+        vbuf.clone(),
+        ibuf.clone(),
+        0..1,
+    )]);
+    let unbound = run_frame_and_sample_center(&gpu, &mut post, &color, &depth);
+    assert_eq!(unbound, [16, 16, 16, 255], "unbound slot's chunk drew");
+    // Frame 2 draws the bound slot: `mod_terrain`'s yellow, plus the unbound `modScale`'s 0.
+    post.set_mod_draws(vec![ModDrawChunk::quads(0, vbuf, ibuf, 0..1)]);
+    assert!(post.set_mod_uniform("modScale", ModUniformValue::Float(0.5)));
+    let bound = run_frame_and_sample_center(&gpu, &mut post, &color, &depth);
+    assert_eq!(
+        bound,
+        [255, 255, 0, 255],
+        "bound slot with mismatched uniform"
+    );
 }
 
 /// A mod pipeline bound to the pack's shadow pass draws into the shadow map, and its geometry
 /// forces the pass to run again while the shadow cache is on: the quad's colour comes from a
 /// per-frame uniform, so a kept map would show the first frame's colour on the second. Covers
-/// the transient quad chunk and the retained non-indexed chunk a `MeshRef` draw makes.
+/// the transient quad chunk, the retained indexed chunk and the retained non-indexed chunk
+/// (`ModDrawKind::Vertices`) a `MeshRef` draw makes.
 #[test]
 #[ignore = "daily"]
 fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
@@ -667,7 +635,11 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
     let Some(gpu) = Gpu::new() else {
         return;
     };
-    for retained in [false, true] {
+    for shape in [
+        "transient quads",
+        "retained indexed",
+        "retained non-indexed",
+    ] {
         let files = vec![
             (
                 "shadow.vsh".to_owned(),
@@ -727,25 +699,51 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
             post.notes
         );
         let (vbuf, ibuf) = mod_quad_buffers(&gpu.device, -0.5);
-        let draw = || {
-            if retained {
-                ModDrawChunk {
-                    slot: 0,
-                    vertex_buffers: vec![(0, vbuf.clone(), 0..vbuf.size())],
-                    kind: ModDrawKind::Indexed {
-                        buffer: ibuf.clone(),
-                        byte_range: 0..ibuf.size(),
-                        format: wgpu::IndexFormat::Uint32,
-                        indices: 0..6,
-                        base_vertex: 0,
-                    },
-                    instances: 0..1,
-                    mod_bind_group: None,
-                    mod_globals: None,
-                }
-            } else {
-                ModDrawChunk::quads(0, vbuf.clone(), ibuf.clone(), 0..1)
-            }
+        // The quad's two triangles as six vertices, for the draw that has no indices.
+        let six = [
+            [-1.0f32, -1.0],
+            [-1.0, 1.0],
+            [1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, 1.0],
+            [1.0, -1.0],
+        ]
+        .map(|[x, y]| PipelineVertex {
+            pos: [x, y, -0.5],
+            uv: [0.5, 0.5],
+            color: u32::MAX,
+        });
+        let six_buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mod pack test non-indexed vertices"),
+                contents: bytemuck::cast_slice(&six),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let draw = || match shape {
+            "retained indexed" => ModDrawChunk {
+                slot: 0,
+                vertex_buffers: vec![(0, vbuf.clone(), 0..vbuf.size())],
+                kind: ModDrawKind::Indexed {
+                    buffer: ibuf.clone(),
+                    byte_range: 0..ibuf.size(),
+                    format: wgpu::IndexFormat::Uint32,
+                    indices: 0..6,
+                    base_vertex: 0,
+                },
+                instances: 0..1,
+                mod_bind_group: None,
+                mod_globals: None,
+            },
+            "retained non-indexed" => ModDrawChunk {
+                slot: 0,
+                vertex_buffers: vec![(0, six_buffer.clone(), 0..six_buffer.size())],
+                kind: ModDrawKind::Vertices { vertices: 0..6 },
+                instances: 0..1,
+                mod_bind_group: None,
+                mod_globals: None,
+            },
+            _ => ModDrawChunk::quads(0, vbuf.clone(), ibuf.clone(), 0..1),
         };
         for (value, expected) in [(0.25, 64), (0.75, 191)] {
             post.set_mod_draws(vec![draw()]);
@@ -753,7 +751,7 @@ fn mod_shadow_pass_geometry_is_drawn_and_invalidates_the_shadow_cache() {
             let px = run_frame_and_sample(&gpu, &mut post, &color, &depth, true);
             assert!(
                 (px[0] as i16 - expected).abs() <= 2,
-                "retained {retained}: shadow map shows {px:?}, expected {expected}"
+                "{shape}: shadow map shows {px:?}, expected {expected}"
             );
         }
     }
