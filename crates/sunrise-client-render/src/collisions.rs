@@ -1173,16 +1173,18 @@ mod section_tests {
     /// Boxes swept through air, past torches (no collision shape), a fence (a shape
     /// reaching into the cell above) and the scene's stone: wherever the cells say no
     /// block can collide, the full resolution returns the movement, to the bit; the rest
-    /// is left to it. Needs the prepared resources.
+    /// is left to it. Needs the prepared resources, and fails without them.
     #[test]
+    #[ignore = "daily"]
     fn cells_without_collision_leave_the_movement_as_resolving_does() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/sunrise-client")
             .join(sunrise_core::VANILLA_VERSION);
-        if !root.join("cached-collision.nbt").exists() {
-            eprintln!("no prepared resources: skipped");
-            return;
-        }
+        assert!(
+            root.join("cached-collision.nbt").exists(),
+            "required prepared resources missing at {}",
+            root.display()
+        );
         let assets = crate::assets::Assets::load(&root).unwrap();
         let render = assets
             .reload(&sunrise_assets::resource_source::ResourceRoot::directory(

@@ -1,0 +1,4 @@
+# The daily tests of sunrise-client-render that failed by returning when the prepared resources were missing (#6481): each is #[ignore = "daily"] in its source and runs once a day in the daily run,
+# where it must pass (README.md). Rows: PACKAGE TEST TARGET daily REASON, sorted.
+sunrise-client-render collisions::section_tests::cells_without_collision_leave_the_movement_as_resolving_does lib daily resources
+sunrise-client-render particles::tick_bench::parallel_tick_matches_serial_tick lib daily resources

@@ -330,11 +330,10 @@ fn vanillas_lightmap_shaders_draw_vanillas_light_texture() {
     let root = crate::resource_source::ResourceSource::directory(resources());
     let shader = |name: &str| root.read_to_string(&format!("assets/minecraft/shaders/core/{name}"));
     let (Ok(vertex), Ok(fragment)) = (shader("screenquad.vsh"), shader("lightmap.fsh")) else {
-        eprintln!(
-            "skipped: no prepared resources at {}",
+        panic!(
+            "required prepared resources missing at {}",
             resources().display()
         );
-        return;
     };
     let include = |id: &str| {
         let (namespace, path) = id.split_once(':')?;
