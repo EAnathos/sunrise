@@ -11440,6 +11440,14 @@ impl Game<'_> {
         ) -> Result<bool>,
     ) -> Result<bool> {
         self.begin_frame_draws();
+        eprintln!(
+            "DIAG[camera_view] render_with_hooks: integrated_starting={} pending_entry={} renderer={} reload_overlay={} title={}",
+            self.integrated_starting.is_some(),
+            self.pending_entry.is_some(),
+            self.renderer.is_some(),
+            self.reload_overlay.is_some(),
+            self.title.is_some()
+        );
         self.extract_arm_poses();
         let prepare = spans::guard("prepare");
         let mut pr = spans::laps();
@@ -11495,6 +11503,9 @@ impl Game<'_> {
                     drop(prepare);
                     return renderer.render(&loading_frame(&hud), None);
                 }
+                eprintln!(
+                    "DIAG[camera_view] early return: file fixing and no renderer (consume not called)"
+                );
                 return Ok(false);
             }
             // The server's progress once it has some (`hasProgress`).
@@ -11539,6 +11550,9 @@ impl Game<'_> {
                 drop(prepare);
                 return renderer.render(&loading_frame(&hud), None);
             }
+            eprintln!(
+                "DIAG[camera_view] early return: integrated_starting set and no renderer (consume not called)"
+            );
             return Ok(false);
         }
         if self.pending_entry.is_some() {
@@ -11560,6 +11574,9 @@ impl Game<'_> {
                 drop(prepare);
                 return renderer.render(&loading_frame(&hud), None);
             }
+            eprintln!(
+                "DIAG[camera_view] early return: pending_entry set and no renderer/rest_loader (consume not called)"
+            );
             return Ok(false);
         }
         let Some(size) = self
@@ -11567,12 +11584,18 @@ impl Game<'_> {
             .as_ref()
             .map(|r| [r.config.width, r.config.height])
         else {
+            eprintln!(
+                "DIAG[camera_view] early return: no renderer (consume not called)"
+            );
             return Ok(false);
         };
         // An opaque LoadingOverlay needs no world or screen behind it; the
         // ToastManager still draws in front of it.
         let reload_overlay = self.reload_overlay_frame();
         if let Some((bar, fade)) = reload_overlay.filter(|(_, fade)| fade.opaque()) {
+            eprintln!(
+                "DIAG[camera_view] early path: opaque reload overlay (consume not called)"
+            );
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
             self.draw_reload_overlay(&mut hud, bar, fade);
             self.draw_every_toast(&mut hud);
@@ -12478,6 +12501,10 @@ impl Game<'_> {
         *self.prepared_model_draws.borrow_mut() = prepared_draws;
         let _cleanup = spans::guard("pr_cleanup");
         // A frame the surface refused (occluded, lost, timed out) is `Ok(false)`.
+        eprintln!(
+            "DIAG[camera_view] render stage finished (consume ran unless Err); result={:?}",
+            result.as_ref().map_err(|e| e.to_string())
+        );
         self.frame_drawn = matches!(result, Ok(true));
         // Restore storage even when rendering fails (for example, a lost surface).
         self.entity_vertices = entities;

@@ -659,11 +659,20 @@ const FRAME_CASE: &str = "SUNRISE_CAMERA_VIEW_FRAME_CASE";
 /// What a game's frame gives the pack: its camera, its `eyePosition` and the view's light.
 fn framed(game: &mut Game<'_>) -> (glam::DVec3, glam::DVec3, [i32; 2]) {
     let mut seen = None;
-    game.render_with(|_, frame| {
+    let rendered = game.render_with(|_, frame| {
+        eprintln!("DIAG[camera_view] framed: consumer called");
         seen = Some((frame.camera, frame.eye, frame.pack.view.eye_light));
         Ok(true)
-    })
-    .unwrap();
+    });
+    eprintln!(
+        "DIAG[camera_view] framed: render_with={:?} consumer_called={} renderer={} reload_overlay={} pack_reload={}",
+        rendered.as_ref().map_err(|e| e.to_string()),
+        seen.is_some(),
+        game.renderer.is_some(),
+        game.reload_overlay.is_some(),
+        game.pack_reload.is_some(),
+    );
+    rendered.unwrap();
     seen.expect("no frame was built")
 }
 
@@ -697,10 +706,13 @@ fn the_frame_reads_the_eye_light_in_first_and_third_person() {
         )
         .unwrap();
         game.settings.sunrise.shader_pack = pack.to_string_lossy().into_owned();
+        eprintln!("DIAG[camera_view] frame 1 (turns material maps on)");
         framed(game);
+        eprintln!("DIAG[camera_view] frame 2 (loads the pack)");
         framed(game);
         for camera_type in [CameraType::FirstPerson, CameraType::ThirdPersonBack] {
             game.apply_camera_type(camera_type);
+            eprintln!("DIAG[camera_view] frame for {camera_type:?}");
             let (camera, eye, _) = framed(game);
             let (at_eye, at_camera) = (eye.floor().as_ivec3(), camera.floor().as_ivec3());
             assert_eq!(
