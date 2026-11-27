@@ -478,3 +478,25 @@ fn content_mod_worldgen_bundles_and_additions_evaluate_load_conditions() {
         "unknown condition in content-mod worldgen must fail atomically"
     );
 }
+
+/// Only `data/<namespace>/tags/` holds tag files (`Registries.tagsDirPath`): a
+/// resource whose registry path has a `tags` segment is an ordinary file.
+#[test]
+fn a_nested_resource_with_a_tags_segment_is_not_a_tag_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = resources(scratch.path());
+    let nested = "data/testmod/damage_type/tags/fall.json";
+    let mut files = tag_files(r#""minecraft:stone""#);
+    files.push((
+        nested,
+        r#"{"message_id":"fall","exhaustion":0.0,"scaling":"never"}"#.into(),
+    ));
+    let mods = mod_in(scratch.path(), &files);
+    assert!(mods[0].content.files.iter().any(|file| file == nested));
+    let out = scratch.path().join("out");
+    build_fixture(&base, Path::new(""), &mods, &out).unwrap();
+    let merged: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("data/testmod/tags/item/a.json")).unwrap())
+            .unwrap();
+    assert_eq!(merged["values"], serde_json::json!(["minecraft:stone"]));
+}

@@ -224,13 +224,17 @@ pub fn build_with_conditions(
                 }
             }
             for file in layer.data.list("data/") {
-                if let Some((namespace, _)) = file
+                let relative = file
                     .strip_prefix("data/")
-                    .and_then(|rest| rest.split_once('/'))
-                {
+                    .and_then(|rest| rest.split_once('/'));
+                if let Some((namespace, _)) = relative {
                     namespaces.insert(namespace.to_owned());
                 }
-                let is_tag = file.contains("/tags/") && file.ends_with(".json");
+                // A tag file sits under the namespace's own `tags/` folder
+                // (`Registries.tagsDirPath`), not under any `tags` segment of
+                // a registry id's path.
+                let is_tag = relative.is_some_and(|(_, path)| path.starts_with("tags/"))
+                    && file.ends_with(".json");
                 if !is_tag {
                     if file.starts_with(&declarations) {
                         continue;
