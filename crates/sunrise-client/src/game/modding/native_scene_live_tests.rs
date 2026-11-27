@@ -223,6 +223,57 @@ fn a_scene_of_blocks_alone_keeps_no_state_and_reads_no_clock() {
 
 #[test]
 #[ignore = "daily"]
+fn scene_blocks_draw_outward_faces_at_coordinate_edges() {
+    crate::game::in_own_process(
+        "game::native_scene_live_tests::scene_blocks_draw_outward_faces_at_coordinate_edges",
+        || {
+            use crate::game::api_values::TryIntoApi as _;
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap()
+                    .try_into_api()
+                    .unwrap();
+                let block = |pos| mod_api::SceneBlock::new(pos, stone, None);
+                let origin = Scene::new(vec![block([0; 3])]);
+                // These views face east, west, up, down, south and north, respectively.
+                for (axis, edge, yaw, pitch) in [
+                    (0, i32::MAX, 90.0, 0.0),
+                    (0, i32::MIN, -90.0, 0.0),
+                    (1, i32::MAX, 0.0, 45.0),
+                    (1, i32::MIN, 0.0, -45.0),
+                    (2, i32::MAX, 180.0, 0.0),
+                    (2, i32::MIN, 0.0, 0.0),
+                ] {
+                    let (result, single) =
+                        draw(game, &origin, SceneView::new([0.5; 3], yaw, pitch, 20.0));
+                    assert_eq!(result, Ok(()));
+                    assert!(single > 0);
+
+                    let mut pos = [0; 3];
+                    pos[axis] = edge;
+                    let mut opposite = pos;
+                    opposite[axis] = if edge == i32::MAX { i32::MIN } else { i32::MAX };
+                    // Wrapping would find the solid block at the opposite edge; saturation
+                    // would find the solid block itself. Neither should hide an outward face.
+                    let scene = Scene::new(vec![block(pos), block(opposite)]);
+                    let view = SceneView::new(pos.map(|v| v as f32 + 0.5), yaw, pitch, 20.0);
+                    assert_eq!(
+                        draw(game, &scene, view),
+                        (Ok(()), 2 * single),
+                        "axis {axis}, edge {edge}"
+                    );
+                }
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn a_scene_accepts_4096_blocks_and_refuses_4097_without_drawing_or_changing_state() {
     crate::game::native_entity_refs::tests::with_client_game(|game| {
         let furnace = mod_api::SceneBlock::new([0, 0, 0], lit_furnace(game), None);
