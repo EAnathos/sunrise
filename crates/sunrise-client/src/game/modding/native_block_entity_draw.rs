@@ -4190,6 +4190,54 @@ mod tests {
         assert!(drawn(&model).is_empty());
     }
 
+    /// `ModelPart.Polygon.normal` shades a model part's face, put through the pose's normal
+    /// matrix as `PoseStack.Pose.transformNormal` does, whatever way its corners wind: an upward
+    /// winding with a downward normal draws as a downward face, and under a non-uniform scale
+    /// the normal is the inverse transpose, normalised (expected value worked out by hand: a
+    /// (1, 0, -1) normal under scale (2, 1, 1) is (0.5, 0, -1) normalised, along (1, 0, -2)).
+    #[test]
+    fn a_model_part_face_shades_by_its_polygon_normal_under_the_pose() {
+        use mod_api::{ModelPolygon, ModelVertex, PartPose};
+        let face = |normal: [f32; 3]| {
+            // CORNERS' winding faces +y; the part's frame is texels.
+            let corners = CORNERS.map(|c| c.map(|t| t * 16.0));
+            ModelPart::new(
+                vec![ModelPolygon::new(
+                    std::array::from_fn(|i| ModelVertex::new(corners[i], 0.0, 0.0)),
+                    normal,
+                )],
+                Vec::new(),
+                PartPose::ZERO,
+            )
+        };
+        let tint = 0xFF_FFFF;
+        let colour = |part: &ModelPart, turn: bool| {
+            let mut d = draw();
+            if turn {
+                d.rotate_about([1.0, 0.0, 0.0], 90.0, [0.0; 3]);
+            }
+            draw_model_part(&mut d, part, sprite(), tint);
+            let vertices = d.into_vertices();
+            assert_eq!(vertices.len(), 4);
+            vertices[0].color
+        };
+        let lights = diffuse_lights(false);
+        let shade = |normal: Vec3| shaded(tint, diffuse(normal, lights));
+
+        // The winding alone says up; the polygon says down.
+        assert_ne!(shade(Vec3::NEG_Y), shade(Vec3::Y));
+        assert_eq!(colour(&face([0.0, -1.0, 0.0]), false), shade(Vec3::NEG_Y));
+        assert_eq!(colour(&face([0.0, 1.0, 0.0]), false), shade(Vec3::Y));
+        // A quarter turn about +x takes -y to -z.
+        assert_eq!(colour(&face([0.0, -1.0, 0.0]), true), shade(Vec3::NEG_Z));
+
+        let mut stretched = face([1.0, 0.0, -1.0]);
+        stretched.x_scale = 2.0;
+        let along = Vec3::new(1.0, 0.0, -2.0).normalize();
+        assert_ne!(shade(along), shade(Vec3::new(1.0, 0.0, -1.0).normalize()));
+        assert_eq!(colour(&stretched, false), shade(along));
+    }
+
     /// A mod registers a layer (`register_layer_definitions`) at start: the game bakes it by its
     /// id and draws it, before and after a resource reload, beside vanilla's layers. The cube's
     /// south face, (0, 0, 1) to (1, 1, 1) in its part's frame, sits a block east of the part's
