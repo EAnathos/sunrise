@@ -599,13 +599,17 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
         "a dimension with no skybox has no sky stage"
     );
     assert!(hooks.stages.contains(&Stage::AfterTranslucentParticles));
-    assert!(hooks.stages.ends_with(&[
-        Stage::AfterOpaqueBlocks,
-        Stage::AfterOpaqueFeatures,
-        Stage::AfterTranslucentFeatures,
-        Stage::AfterTranslucentBlocks,
-        Stage::AfterLevel
-    ]));
+    assert!(
+        hooks.stages.ends_with(&[
+            Stage::AfterOpaqueBlocks,
+            Stage::AfterOpaqueFeatures,
+            Stage::AfterTranslucentFeatures,
+            Stage::AfterTranslucentBlocks,
+            Stage::AfterLevel
+        ]),
+        "unexpected world-stage order: {:?}",
+        hooks.stages
+    );
     assert_eq!(hooks.prepared_after_sky, Some(false));
     // Reuse the same renderer without submitting the extra model a second time.
     renderer.screenshot = Some(ScreenshotRequest {
