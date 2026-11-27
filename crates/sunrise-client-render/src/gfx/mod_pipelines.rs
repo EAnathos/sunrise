@@ -6001,7 +6001,7 @@ void main() {
             PipelineModifier::new(Identifier::parse("test:tested").unwrap())
                 .depth(WorldDepth::Tested),
         ];
-        // A quad behind the wall `render` puts on x=16..32 at z=4.
+        // The quad at z = 8 sits behind the full depth plane that `render` clears to at z = 5.
         let vertices = quad([16.0, 0.0, 24.0, 32.0], 8.0, [255, 0, 0, 255]);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut primitives = WorldPrimitives::new(&gpu.0, (format, false));
