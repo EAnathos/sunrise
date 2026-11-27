@@ -66,8 +66,9 @@ fn received_count(game: &crate::game::Game<'_>) -> u64 {
 
 /// `chat_line_tagged` and `chat_remove_tagged` as a mod calls them (#6038): the owner is the
 /// calling mod, so another mod's equal tag is another line; outside a mod's call the tag does
-/// nothing (a plain `chat_line`, and nothing to remove); a replacement is counted as received like
-/// a new line; and the Chat option's Hidden level does not hide the client's own line.
+/// nothing (a plain `chat_line`, and nothing to remove); a replacement is counted as received on a
+/// connection's list only, never on the window's own chat; and the Chat option's Hidden level does
+/// not hide the client's own line.
 fn tagged_chat_round(game: &mut crate::game::Game<'_>, connected: bool) {
     plain_chat_line(game, "before");
     {
@@ -76,14 +77,15 @@ fn tagged_chat_round(game: &mut crate::game::Game<'_>, connected: bool) {
     }
     plain_chat_line(game, "after");
     assert_eq!(chat_lines(game), ["after", "altar 10", "before"]);
-    // The same mod's second call replaces the line where it is, and counts as one more message.
+    // The same mod's second call replaces the line where it is. A connection's received list takes
+    // it as one more message; the window's own chat does not count it.
     let count = received_count(game);
     {
         let _call = in_mod("chat_tagged_a");
         tagged_chat_line(game, "status", "altar 25");
     }
     assert_eq!(chat_lines(game), ["after", "altar 25", "before"]);
-    assert_eq!(received_count(game), count + 1);
+    assert_eq!(received_count(game), count + u64::from(connected));
     if connected {
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.chat.last().unwrap().0, "altar 25");

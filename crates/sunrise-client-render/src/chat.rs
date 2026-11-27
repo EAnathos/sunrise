@@ -355,7 +355,9 @@ pub struct Chat {
     pub hide_indicator: bool,
     /// Messages printed to stdout as `[CHAT]` (vanilla logs them).
     pub log: bool,
-    /// Messages added since the start, for the control socket's events.
+    /// Messages added since the start, for the control socket's events. A keyed line replaced
+    /// in place is not added again, so it is not counted: the events read the newest lines, and
+    /// the changed one may not be among them.
     pub received: u64,
     /// The Chat option's `visibleMessageFilter` (`set_abilities`).
     abilities: ChatAbilities,
@@ -421,9 +423,9 @@ impl Chat {
     /// A line a mod keeps under `key`, in the mod `owner`'s own keys: the line already added
     /// under it takes `content` in place (its position among the messages is kept; it counts as
     /// new for the fade, and the lines are wrapped again as `refreshTrimmedMessages` does) and
-    /// `true` is returned. Like a message added, it is logged as `[CHAT]` and counted in
-    /// [`Chat::received`]. A reader scrolled up keeps the line they were on, and a chat that is
-    /// `focused` and scrolled up notes a new message (`newMessageSinceScroll`), as
+    /// `true` is returned. Like a message added, it is logged as `[CHAT]`, but it is not
+    /// counted in [`Chat::received`]. A reader scrolled up keeps the line they were on, and a
+    /// chat that is `focused` and scrolled up notes a new message (`newMessageSinceScroll`), as
     /// `addMessageToDisplayQueue` does. With no line under `key`, nothing changes and `false` is
     /// returned: the caller adds the line after [`Chat::set_next_key`].
     pub fn replace_keyed(
@@ -454,7 +456,6 @@ impl Chat {
             return false;
         };
         self.log_message(&content);
-        self.received += 1;
         let time = self.now();
         // The lines newer than the message and the ones it had: where its lines start.
         let newer: usize = self.messages[..index].iter().map(|m| m.wrapped).sum();

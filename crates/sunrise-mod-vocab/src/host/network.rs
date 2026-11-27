@@ -27,8 +27,10 @@ pub trait NetworkClientHost {
     /// mod already has a line under `tag` in the chat, its text becomes `line` in place: the
     /// line keeps its position among the messages, counts as new for the HUD's fade, and the
     /// chat wraps its lines again (`ChatComponent.refreshTrimmedMessages`); a reader scrolled up
-    /// keeps their place, and the replacement is logged as `[CHAT]` and reaches the control
-    /// socket like a new message. Otherwise `line` is added as `chat_line` adds it. To move the line to the bottom, call
+    /// keeps their place, and the replacement is logged as `[CHAT]`. On a server connection it
+    /// also reaches the control socket like a new message; on the window's own chat it does not
+    /// (the control socket's events read the newest lines, not the changed one). Otherwise
+    /// `line` is added as `chat_line` adds it. To move the line to the bottom, call
     /// [`chat_remove_tagged`](Self::chat_remove_tagged) first. A line that left the history
     /// (the cap, a clear) is no longer found, so the next call adds a new one. Outside a mod's
     /// own call it is `chat_line`. Returns an error, adding or changing nothing, if the text

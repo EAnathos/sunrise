@@ -1163,8 +1163,11 @@ impl Game<'_> {
         }
     }
     /// `chat_line` for a line the calling mod keeps under `tag` (its own keys): a line it added
-    /// under `tag` takes `text` in place, keeping its position, and is logged and counted for
-    /// the control socket like a new line; otherwise the line is added as `chat_line` adds it.
+    /// under `tag` takes `text` in place, keeping its position, and is logged like a new line;
+    /// otherwise the line is added as `chat_line` adds it. On a connection the replacement joins
+    /// the received-message list and count like a new line; on the window's own chat it is not
+    /// counted, so the control socket's events do not repeat a line (they read the newest
+    /// lines, not the changed one).
     /// Outside a mod's call it is a plain `chat_line`. (The Chat option never hides it:
     /// `ChatAbilities::shows` lets the client's own lines through.)
     pub(super) fn chat_line_tagged(&mut self, tag: &str, text: Text) {

@@ -1561,8 +1561,9 @@ fn a_keyed_replacement_that_wraps_to_more_or_fewer_lines_keeps_the_readers_place
     assert!(chat.scroll <= chat.lines.len().saturating_sub(chat.lines_per_page(true)));
 }
 
-/// A keyed replacement is logged and counted as received like a message added, takes the new time
-/// with PvP & HUD's timestamps on, and follows the chat search (hidden while it does not match).
+/// A keyed replacement is logged but not counted as received (it is no new message), takes the new
+/// time with PvP & HUD's timestamps on, and follows the chat search (hidden while it does not
+/// match).
 #[test]
 fn a_keyed_replacement_follows_the_timestamps_and_the_search() {
     let font = font();
@@ -1603,7 +1604,7 @@ fn a_keyed_replacement_follows_the_timestamps_and_the_search() {
         false
     ));
     assert_eq!(shown(&chat), ["[09:05] other", "[09:06] altar 25"]);
-    assert_eq!(chat.received, 3, "a replacement counts as received");
+    assert_eq!(chat.received, 2, "a replacement is not a received message");
     // With the search on, a text that does not match leaves no line and a later one that does
     // brings it back.
     chat.set_search_with(&font, Some("altar"));
@@ -1628,5 +1629,5 @@ fn a_keyed_replacement_follows_the_timestamps_and_the_search() {
         false
     ));
     assert_eq!(shown(&chat), ["[09:07] altar 3"]);
-    assert_eq!(chat.received, 5);
+    assert_eq!(chat.received, 2);
 }
