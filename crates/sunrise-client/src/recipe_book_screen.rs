@@ -782,7 +782,11 @@ pub fn overlay_cells(entry: &Entry) -> Vec<(i32, i32, Vec<ItemStack>)> {
         }
         Display::Shapeless(list) => {
             for (i, ingredient) in list.iter().enumerate() {
-                out.push((i as i32 % 3, i as i32 / 3, stacks(ingredient)));
+                out.push((
+                    i as i32 % 3,
+                    i as i32 / 3,
+                    entry.shown_stacks(i, ingredient),
+                ));
             }
         }
     }

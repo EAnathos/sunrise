@@ -219,6 +219,14 @@ impl Entry {
             Display::Furnace(i) => vec![i],
         }
     }
+    /// The stacks the book shows for ingredient `index` of `requirements`: the display's own
+    /// stacks for it, else the ingredient's resolved stacks.
+    pub fn shown_stacks(&self, index: usize, ingredient: &Ingredient) -> Vec<ItemStack> {
+        match self.stacks.iter().find(|s| s.0 == index) {
+            Some(shown) => shown.1.clone(),
+            None => ingredient.resolved_stacks(),
+        }
+    }
     /// `CraftingRecipeBookComponent.canDisplay` for a grid.
     pub fn fits(&self, grid_width: usize, grid_height: usize) -> bool {
         match &self.display {
@@ -801,10 +809,7 @@ fn ghost_of_entry(
                 let requirements = entry.requirements();
                 for (ingredient, index) in entry.grid_cells(grid, grid) {
                     let Some(i) = ingredient else { continue };
-                    let list = match entry.stacks.iter().find(|s| s.0 == i) {
-                        Some(shown) => shown.1.clone(),
-                        None => requirements[i].resolved_stacks(),
-                    };
+                    let list = entry.shown_stacks(i, requirements[i]);
                     if !list.is_empty() {
                         out.push(GhostSlot {
                             target: GhostTarget::Grid(index),
