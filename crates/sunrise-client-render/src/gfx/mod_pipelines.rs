@@ -5367,7 +5367,6 @@ void main() {
     fn pipelines_convert_colour_both_ways_and_keep_their_blend_depth_and_stage() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         use PipelineBlend::{Additive, Translucent};
@@ -5478,7 +5477,6 @@ void main() {
     fn a_float_frame_keeps_light_above_white_and_a_reload_builds_the_new_shader() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let bright = "\
@@ -5551,7 +5549,6 @@ void main() { fragColor = vec4(0.72974, -0.5, 1.0, 1.0); }
     fn defines_specialize_one_glsl_program_into_distinct_gpu_pipelines() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let fsh = "\
@@ -5642,7 +5639,6 @@ void main() {
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let (device, queue) = (&gpu.0, &gpu.1);
@@ -5993,7 +5989,6 @@ void main() {
         use mod_api::PipelineModifier;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let set = load(
@@ -6006,7 +6001,7 @@ void main() {
             PipelineModifier::new(Identifier::parse("test:tested").unwrap())
                 .depth(WorldDepth::Tested),
         ];
-        // A quad behind the wall `render` puts on x=16..32 at z=4.
+        // The quad at z = 8 sits behind the full depth plane that `render` clears to at z = 5.
         let vertices = quad([16.0, 0.0, 24.0, 32.0], 8.0, [255, 0, 0, 255]);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut primitives = WorldPrimitives::new(&gpu.0, (format, false));
@@ -6055,7 +6050,6 @@ void main() {
     fn opaque_pipeline_writes_solid_color_without_blending() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let registered = [RenderPipeline::new(
@@ -6108,7 +6102,6 @@ void main() {
     fn depth_bias_lifts_coplanar_quad_over_wall_and_strict_greater_rejects_without_bias() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let registered = [
@@ -6196,7 +6189,6 @@ void main() {
     fn custom_blend_invert_produces_exact_inverted_pixels() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(gpu) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let registered = [RenderPipeline::new(
@@ -6250,7 +6242,6 @@ void main() {
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let registered = [
@@ -6407,7 +6398,6 @@ void main() {
     fn retained_compact_8byte_mesh_draws_two_frames_and_release_returns_stale() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let vsh = "\
@@ -6568,7 +6558,6 @@ void main() {
     fn triangle_fan_draws_a_quad_through_the_engine_fan_index_buffer() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         assert_triangle_fan_draws_quad((device, queue), 4);
@@ -6682,7 +6671,6 @@ void main() {
     fn instanced_vertex_binding_draws_four_offset_quads_in_one_draw_call() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let vsh = "\
@@ -6829,7 +6817,6 @@ void main() {
         use mod_api::PipelineModifier;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let registered = [RenderPipeline::new(
