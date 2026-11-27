@@ -56,6 +56,20 @@ private-input checks. Their existing `harness`, `needs`, `gpu` or `manual` rows 
 must not be indiscriminately selected as prepared-resource daily tests. Ordinary prepared-resource tests instead
 use `daily` and one `resources` or `child-process` row here.
 
+A test gets prepared data one way: `test_resources::prepared_root(&[INPUTS])` (`crates/sunrise-client/src/test_resources.rs`,
+included with `#[path]` by an integration target). It resolves `SUNRISE_TEST_RESOURCES`, else the checkout's
+`.local/sunrise-client/<version>`, and fails the test naming each required input that is missing or unreadable; it
+returns no `Option` or `Result`. `check_ignored_test_rows.py` fails a test that reaches it unless the test is
+`#[ignore = "daily"]` with its exact row, and fails a path to it that the static check cannot follow. "Reaches" is
+resolved by `sunrise-game-discovery --references` over each target's own source, with no list of helpers: through
+functions, methods, constants, macros, `use` renames and re-exports, so a wrapper is found by what it calls. A helper
+in another crate is that crate's own target and is not followed.
+With `--base SHA` (verify-static passes the PR's base) it also refuses legacy acquisition added since the base: a
+function that newly reaches a read of `SUNRISE_TEST_RESOURCES` or of a `.local/sunrise-client` path, or calls a name
+that may, compared by file (followed through renames), function and what it spells. Existing debt stays until its lane
+migrates it, and a lane deletes its old accessors in the same change. This is name resolution over source, not
+control-flow analysis; a refusal names the chain to the read.
+
 `python3 tools/ci/ignored_inventory.py` emits the machine-readable inventory with canonical identities and ignore
 reasons. It accepts `SUNRISE_GAME_DISCOVERY=/absolute/path/to/sunrise-game-discovery` to reuse a built helper;
 otherwise it builds/runs only that lightweight package. Comments, examples in strings and unreferenced source
