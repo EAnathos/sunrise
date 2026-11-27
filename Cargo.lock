@@ -5738,9 +5738,9 @@ dependencies = [
  "sunrise-deflate",
  "sunrise-mod-api-macros",
  "sunrise-mod-vocab",
+ "sunrise-proxy",
  "sunrise-threads",
  "tar",
- "ureq",
  "xxhash-rust",
 ]
 

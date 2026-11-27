@@ -234,8 +234,7 @@ mod tests {
     }
 
     fn load_from_pinned_tarball() -> TagValuesMap {
-        let response = ureq::get(NEOFORGE_TARBALL_URL)
-            .call()
+        let response = sunrise_proxy::get(NEOFORGE_TARBALL_URL, &[], None)
             .unwrap_or_else(|e| panic!("fetch NeoForge {NEOFORGE_COMMIT} tarball: {e}"));
         let mut archive_bytes = Vec::new();
         response
@@ -291,6 +290,23 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn convention_tags_match_neoforge_26_3_generated_data() {
+        const CHILD: &str = "SUNRISE_TEST_NEOFORGE_CONVENTION_TAGS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name =
+                "tag_layers::convention::tests::convention_tags_match_neoforge_26_3_generated_data";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--ignored"])
+                .env(CHILD, "1")
+                .output()
+                .expect("start NeoForge convention tags test child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{name} failed in its own process:\n{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let expected = match std::env::var_os("SUNRISE_NEOFORGE_ROOT") {
             Some(root) => load_from_local_root(Path::new(&root)),
             None => load_from_pinned_tarball(),
