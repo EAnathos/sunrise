@@ -1840,6 +1840,19 @@ fn mirror(
             None => names.push((ident, vec![cfg])),
         }
     }
+    let conditions = |cfg: &[Cfg]| -> Vec<String> {
+        cfg.iter()
+            .map(|cfg| cfg.to_token_stream().to_string())
+            .collect()
+    };
+    // What the explicit re-exports below bring from the original module, by name and conditions.
+    let exported: BTreeMap<String, Vec<Vec<String>>> = names
+        .iter()
+        .map(|(ident, cfgs)| {
+            let cfgs = cfgs.iter().map(|cfg| conditions(cfg)).collect();
+            (ident.to_string(), cfgs)
+        })
+        .collect();
     let explicit = names.into_iter().map(|(ident, cfgs)| {
         let cfg = match cfgs.as_slice() {
             [cfg] => quote!(#(#[cfg(#cfg)])*),
@@ -1865,24 +1878,74 @@ fn mirror(
     if uses(&items).into_iter().any(feature_import) {
         glob = true;
     }
-    let uses = uses(&items)
+    // The original's import of a name is reachable from the base module, so the explicit
+    // re-export of that name brings it: staging widens the game's restricted imports, and a
+    // lower crate's public ones are public already.
+    let reachable = |vis: &syn::Visibility| match vis {
+        syn::Visibility::Public(_) => true,
+        syn::Visibility::Restricted(_) => !lower,
+        syn::Visibility::Inherited => false,
+    };
+    // Private children no mirror and no explicit re-export carries: a path through one can't
+    // resolve in the mirror.
+    let absent: BTreeSet<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Mod(item) if !mod_source::modules::test_only(&item.attrs) => {
+                Some(item.ident.to_string())
+            }
+            _ => None,
+        })
+        .filter(|name| !tree.children.contains_key(name) && !exported.contains_key(name))
+        .collect();
+    let uses: Vec<_> = uses(&items)
         .into_iter()
         .filter(|item| !feature_import(item))
         .filter_map(|item| {
-            let mut item = item.clone();
-            item.tree = filter_use_tree(item.tree, None, None, &|name, root| {
-                // A `use` naming a child mirror or a copy would collide with it. In a lower
-                // crate, only the listed functions' modules are widened: other private imports
-                // wouldn't resolve, so keep only names the copies and helpers refer to, and in a
-                // copy's module every import from std and the linked crates ([`Narrowing`]).
-                !reserved.contains(name)
+            let reachable = reachable(&item.vis);
+            let own_conditions = conditions(&cfg_predicates(&item.attrs));
+            let filtered = filter_use_tree(item.tree.clone(), None, None, &|name, root| {
+                // A `use` naming a copy would collide with it. A child mirror takes only the
+                // type namespace, which the original's own import of that name can't have, so
+                // the import stays for the value. The explicit re-export of a name already
+                // brings a reachable import of it, once per namespace. In a lower crate, only
+                // the listed functions' modules are widened: other private imports wouldn't
+                // resolve, so keep only names the copies and helpers refer to, and in a copy's
+                // module every import from std and the linked crates ([`Narrowing`]).
+                !tree.own.contains(name)
+                    && !(reachable
+                        && exported.get(name).is_some_and(|cfgs| {
+                            cfgs.iter()
+                                .any(|cfg| cfg.is_empty() || *cfg == own_conditions)
+                        }))
                     && narrowing.is_none_or(|narrowing| {
                         narrowing.used.contains(name)
                             || (!tree.copies.is_empty() && narrowing.resolves(root))
                     })
             })?;
-            Some(item)
-        });
+            // What the original wrote through a private child comes from the base module's
+            // own binding of the same name, with the item's conditions.
+            let mut moved = Vec::new();
+            let rest = if reachable {
+                through_base(filtered, &absent, &mut moved, false)
+            } else {
+                Some(filtered)
+            };
+            let mut out: Vec<syn::ItemUse> = rest
+                .map(|rest| syn::ItemUse {
+                    tree: rest,
+                    ..item.clone()
+                })
+                .into_iter()
+                .collect();
+            if !moved.is_empty() {
+                let (attrs, vis) = (&item.attrs, &item.vis);
+                out.push(syn::parse_quote!(#(#attrs)* #vis use #original::{#(#moved),*};));
+            }
+            Some(out)
+        })
+        .flatten()
+        .collect();
     let mut children = Vec::new();
     for (name, child) in &tree.children {
         let ident = format_ident!("{name}");
@@ -2147,6 +2210,41 @@ fn may_import(tree: &syn::UseTree, prefix: Option<&syn::Ident>, name: &str) -> b
         syn::UseTree::Name(binding) => unraw(use_binding(&binding.ident, prefix)) == name,
         syn::UseTree::Rename(rename) => unraw(&rename.rename) == name,
         syn::UseTree::Glob(_) => true,
+    }
+}
+
+/// Takes out of `tree` the plain and renamed bindings written through a child in `absent`,
+/// leaving the rest, and returns the names they bind in `moved`: the base module has the
+/// same bindings. A glob or `self` through the child stays as written.
+fn through_base(
+    tree: syn::UseTree,
+    absent: &BTreeSet<String>,
+    moved: &mut Vec<syn::Ident>,
+    inside: bool,
+) -> Option<syn::UseTree> {
+    use syn::UseTree::*;
+    match tree {
+        Path(mut path) if inside || absent.contains(&path.ident.to_string()) => {
+            path.tree = Box::new(through_base(*path.tree, absent, moved, true)?);
+            Some(Path(path))
+        }
+        Group(mut group) => {
+            group.items = group
+                .items
+                .into_iter()
+                .filter_map(|item| through_base(item, absent, moved, inside))
+                .collect();
+            (!group.items.is_empty()).then_some(Group(group))
+        }
+        Name(ref name) if inside && name.ident != "self" => {
+            moved.push(name.ident.clone());
+            None
+        }
+        Rename(ref rename) if inside && rename.rename != "_" => {
+            moved.push(rename.rename.clone());
+            None
+        }
+        tree => Some(tree),
     }
 }
 
@@ -2955,6 +3053,115 @@ mod tests {
             1,
             "{out}"
         );
+    }
+
+    /// `source_of(path, text)` with the module `child` of `path` read from `text` too.
+    fn source_with_child(path: &str, text: &str, child: &str, child_text: &str) -> Source {
+        let mut source = source_of(path, text);
+        source.parsed.insert(
+            format!("{path}::{child}"),
+            Module {
+                items: syn::parse_file(child_text).unwrap().items,
+            },
+        );
+        source
+    }
+
+    #[test]
+    fn a_function_imported_beside_its_child_has_one_provider_per_namespace() {
+        let module = "sunrise_client::hooks";
+        let text = "mod is_scaffolding; pub(crate) use is_scaffolding::is_scaffolding;";
+        let child = "pub(crate) fn is_scaffolding() {}";
+        let mirror_of = |tree: &Tree, text: &str| {
+            let mut source = source_with_child(module, text, "is_scaffolding", child);
+            mirror(&mut source, module, tree, &[], None)
+                .unwrap()
+                .to_string()
+                .replace(' ', "")
+        };
+        // The child has no mirror: the re-export of the name brings the module and, through
+        // the widened import, the function. The local import would bind the function twice.
+        let out = mirror_of(&Tree::default(), text);
+        assert_eq!(
+            out.matches("pubuse::sunrise_client::hooks::is_scaffolding;")
+                .count(),
+            1,
+            "{out}"
+        );
+        assert!(!out.contains("pub(crate)use"), "{out}");
+        // A private import is not in the base's re-export: it stays.
+        let out = mirror_of(
+            &Tree::default(),
+            "mod is_scaffolding; use is_scaffolding::is_scaffolding;",
+        );
+        assert!(out.contains("useis_scaffolding::is_scaffolding;"), "{out}");
+        // The child is mirrored: it takes the type namespace, so the name is not re-exported
+        // and the import supplies the function through the mirrored child.
+        let mut mirrored = Tree::default();
+        mirrored
+            .children
+            .insert("is_scaffolding".to_owned(), Tree::default());
+        let out = mirror_of(&mirrored, text);
+        assert!(out.contains("pubmodis_scaffolding{"), "{out}");
+        assert!(
+            !out.contains("pubuse::sunrise_client::hooks::is_scaffolding;"),
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("pub(crate)useis_scaffolding::is_scaffolding;")
+                .count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            out.contains("pubuse::sunrise_client::hooks::is_scaffolding::is_scaffolding;"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_grouped_re_export_through_a_private_child_uses_the_base_binding() {
+        let module = "lower::level";
+        let text = "mod tick;
+             #[cfg(unix)]
+             pub use tick::{Precipitation as Rain, PrecipitationKind, Unselected, inner::Deep};
+             pub use tick::*;";
+        let child = "pub enum Precipitation {} pub enum PrecipitationKind {}";
+        let used = BTreeSet::from_iter(["Rain", "PrecipitationKind", "Deep"].map(str::to_owned));
+        let linked = BTreeSet::new();
+        let narrowing = Narrowing {
+            used: &used,
+            linked: &linked,
+        };
+        let mirror_of = |tree: &Tree| {
+            let mut source = source_with_child(module, text, "tick", child);
+            mirror(&mut source, module, tree, &[], Some(&narrowing))
+                .unwrap()
+                .to_string()
+                .replace(' ', "")
+        };
+        // No mirror of `tick`: the selected bindings come from the base module's own, with
+        // the alias and the cfg, and the unselected sibling is not pulled in.
+        let out = mirror_of(&Tree::default());
+        assert!(
+            out.contains("#[cfg(unix)]pubuse::lower::level::{Rain,PrecipitationKind,Deep};"),
+            "{out}"
+        );
+        assert!(!out.contains("Unselected"), "{out}");
+        assert!(!out.contains("pubusetick::{"), "{out}");
+        // A glob through the child is left as written: the base's bindings are unknown.
+        assert!(out.contains("pubusetick::*;"), "{out}");
+        // With a mirror of `tick` the path resolves, and stays as written.
+        let mut mirrored = Tree::default();
+        mirrored.children.insert("tick".to_owned(), Tree::default());
+        let out = mirror_of(&mirrored);
+        assert!(
+            out.contains(
+                "#[cfg(unix)]pubusetick::{PrecipitationasRain,PrecipitationKind,inner::Deep};"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("pubuse::lower::level::{"), "{out}");
     }
 
     #[test]
