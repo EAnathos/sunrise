@@ -1137,7 +1137,7 @@ impl<'v> BlockEntityDraw<'v> {
     }
     fn quad(&mut self, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4], sprite: Rect, tint: u32) {
         let start = self.vertices.len();
-        self.emit_quad(corners, uv, sprite, tint, self.element_ambient());
+        self.emit_quad(corners, uv, sprite, tint, self.element_ambient(), None);
         self.drawn_since(
             start,
             || {
@@ -1183,7 +1183,7 @@ impl<'v> BlockEntityDraw<'v> {
             w: 1,
             h: 1,
         };
-        self.emit_quad(corners, uv, whole, tint, self.element_ambient());
+        self.emit_quad(corners, uv, whole, tint, self.element_ambient(), None);
         if self.vertices.len() != start + 4 {
             return false;
         }
@@ -1206,7 +1206,8 @@ impl<'v> BlockEntityDraw<'v> {
     }
 
     /// A quad of `corners` (blocks, under the pose) with unit UVs, shaded as
-    /// vanilla's block entity models are (`Lighting`'s two lights).
+    /// vanilla's block entity models are (`Lighting`'s two lights). `normal` is the face's
+    /// normal already under the pose; without one it is derived from the transformed winding.
     fn emit_quad(
         &mut self,
         corners: [[f32; 3]; 4],
@@ -1214,15 +1215,18 @@ impl<'v> BlockEntityDraw<'v> {
         sprite: Rect,
         tint: u32,
         light: u32,
+        normal: Option<Vec3>,
     ) {
         let pose = self.pose();
         let at = corners.map(|c| pose.transform_point3(Vec3::from_array(c)));
-        let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
-        let normal = if normal == Vec3::ZERO {
-            (at[2] - at[1]).cross(at[3] - at[1]).normalize_or(Vec3::Y)
-        } else {
-            normal
-        };
+        let normal = normal.unwrap_or_else(|| {
+            let winding = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
+            if winding == Vec3::ZERO {
+                (at[2] - at[1]).cross(at[3] - at[1]).normalize_or(Vec3::Y)
+            } else {
+                winding
+            }
+        });
         // A turning part is shaded where it turns to (`place_geometry` turns the
         // normal, the shader shades it, as `draw_block`'s faces are); a part
         // standing still keeps its shading in its colour. Its light is fixed
@@ -2172,7 +2176,7 @@ impl Game<'_> {
                 force_translucent: false,
             };
             if let Ok(quad) = bake_flat_face(from, to, uv, direction, material, -1) {
-                draw.emit_quad(quad.positions, quad.uv, rect, tint, ambient);
+                draw.emit_quad(quad.positions, quad.uv, rect, tint, ambient, None);
             }
         }
         draw.drawn_since(
@@ -2548,10 +2552,13 @@ fn draw_model_part(draw: &mut BlockEntityDraw, part: &ModelPart, sprite: Rect, t
     draw.push();
     draw.apply(part_transform(part));
     if !part.skip_draw {
+        // `ModelPart.Cube.compile`: each polygon's own normal through the pose's normal matrix.
+        let normals = ModelNormals::new(draw.pose());
         for polygon in &part.polygons {
             let corners = polygon.vertices.map(|v| v.pos.map(|c| c / 16.0));
             let uv = polygon.vertices.map(|v| [v.u, v.v]);
-            draw.emit_quad(corners, uv, sprite, tint, draw.light);
+            let normal = normals.transform_normal(Vec3::from_array(polygon.normal));
+            draw.emit_quad(corners, uv, sprite, tint, draw.light, Some(normal));
         }
     }
     for (_, child) in part.children() {

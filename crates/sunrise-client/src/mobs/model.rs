@@ -12,12 +12,7 @@ pub struct Polygon {
 }
 impl Polygon {
     pub(super) fn vertex_normal(&self, pose: ModelNormals) -> [i8; 4] {
-        let n = pose.matrix * glam::Vec3::from_array(self.normal);
-        let n = if pose.trusted {
-            n
-        } else {
-            n.normalize_or_zero()
-        };
+        let n = pose.transform_normal(glam::Vec3::from_array(self.normal));
         let packed = n.to_array().map(|v| (v.clamp(-1.0, 1.0) * 127.0) as i8);
         let w = if self.cull_back {
             crate::mesher::SHADED_CULL_W
@@ -59,6 +54,17 @@ impl ModelNormals {
         Self {
             matrix: glam::Mat3::from_mat4(pose),
             trusted: true,
+        }
+    }
+
+    /// `PoseStack.Pose.transformNormal`: `normal` through the normal matrix, normalised unless
+    /// the pose's normals are trusted (a rotation, a uniform scale, a flip).
+    pub fn transform_normal(&self, normal: glam::Vec3) -> glam::Vec3 {
+        let n = self.matrix * normal;
+        if self.trusted {
+            n
+        } else {
+            n.normalize_or_zero()
         }
     }
 
