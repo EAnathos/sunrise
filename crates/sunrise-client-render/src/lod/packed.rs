@@ -397,6 +397,37 @@ mod tests {
         assert!(pack(&wide.vertices()).is_none(), "wider than the field");
     }
 
+    /// One step past each end of the accepted coordinate range (`i16` blocks of 16, the range
+    /// the boundary test packs) is refused on every axis: the plane, either low edge, and
+    /// either high edge (`low + extent`).
+    #[test]
+    fn a_quad_one_step_past_the_coordinate_range_is_refused() {
+        let (min, max) = (i32::from(i16::MIN) * 16, i32::from(i16::MAX) * 16);
+        let base = face();
+        let (du, dv) = (base.du as i32, base.dv as i32);
+        let past: [(&str, Box<dyn Fn(&mut Face)>); 6] = [
+            ("plane above", Box::new(|f: &mut Face| f.plane = max + 1)),
+            ("plane below", Box::new(|f: &mut Face| f.plane = min - 1)),
+            ("u low edge below", Box::new(|f: &mut Face| f.u0 = min - 1)),
+            ("v low edge below", Box::new(|f: &mut Face| f.v0 = min - 1)),
+            (
+                "u high edge above",
+                Box::new(|f: &mut Face| f.u0 = max + 1 - du),
+            ),
+            (
+                "v high edge above",
+                Box::new(|f: &mut Face| f.v0 = max + 1 - dv),
+            ),
+        ];
+        for axis in Axis::ALL {
+            for (what, set) in &past {
+                let mut face = Face { axis, ..base };
+                set(&mut face);
+                assert!(pack(&face.vertices()).is_none(), "{axis:?}: {what} packed");
+            }
+        }
+    }
+
     /// A tile of quads that all pack takes a quarter of the slots its vertices
     /// would, which is the point of the layout.
     #[test]
