@@ -230,10 +230,17 @@ fn a_spectator_following_an_entity_submits_no_local_body() {
                     .iter()
                     .any(|run| run.family == super::entity::DrawFamily::LocalPlayer)
             );
-            assert!(!events(&heard).iter().any(|event| matches!(
-                event.as_str(),
-                "player_pre true" | "player_post true" | "living_pre 4321" | "living_post 4321"
-            )));
+            // `Pair` reports more than these words (the head, the model), so match their starts.
+            assert!(!events(&heard).iter().any(|event| {
+                [
+                    "player_pre true",
+                    "player_post true",
+                    "living_pre 4321",
+                    "living_post 4321",
+                ]
+                .iter()
+                .any(|local| event.starts_with(local))
+            }));
         }
     });
 }
