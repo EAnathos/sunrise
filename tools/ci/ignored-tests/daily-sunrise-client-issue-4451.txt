@@ -1142,10 +1142,10 @@ sunrise-client game::native_custom_geometry::tests::a_partial_tint_alpha_matches
 sunrise-client game::native_custom_geometry::tests::draw_model_instances_bakes_overflow_after_the_instanced_prefix lib daily resources
 sunrise-client game::native_custom_geometry::tests::draw_model_instances_culls_skips_invalid_and_grows_past_initial_hint lib daily resources
 sunrise-client game::native_custom_geometry::tests::draw_model_instances_matches_cpu_pixels lib daily resources
-sunrise-client game::native_custom_geometry::tests::each_stage_is_asked_in_frame_order_and_its_lines_draw_there lib daily child-process
-sunrise-client game::native_custom_geometry::tests::fill_world_geometry_commits_an_accepted_batch lib daily child-process
 sunrise-client game::native_custom_geometry::tests::persistent_groups_cpu_routes_and_lifetime lib daily resources
 sunrise-client game::native_custom_geometry::tests::persistent_groups_match_batch lib daily resources
+sunrise-client game::native_custom_geometry::tests::replay_test_world_geometry_commits_an_accepted_batch lib daily child-process
+sunrise-client game::native_custom_geometry::tests::world_geometry_replay_records_classic_and_oit_stage_lines lib daily child-process
 sunrise-client game::native_damage_tests::a_cancelled_deaths_post_fires_once_after_the_death_hooks lib daily resources
 sunrise-client game::native_damage_tests::a_game_built_level_has_every_damage_hook lib daily resources
 sunrise-client game::native_damage_tests::a_hit_inside_the_cooldown_no_stronger_than_the_last_fires_no_post lib daily resources

@@ -134,7 +134,7 @@ fn frame(
     draw: &mut WorldGeometry,
 ) -> (Vec<[f32; 6]>, Vec<&'static str>) {
     let frame_camera = (!title).then(|| test_camera(CAMERA));
-    game.fill_world_geometry(
+    game.replay_test_world_geometry(
         title,
         frame_camera.as_ref(),
         CAMERA,
@@ -303,7 +303,7 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
         game.handle_packet(login()).unwrap();
         assert_eq!(refreshes(fixture), 1);
         let frame_camera = test_camera(CAMERA);
-        game.fill_world_geometry(
+        game.replay_test_world_geometry(
             false,
             Some(&frame_camera),
             CAMERA,
