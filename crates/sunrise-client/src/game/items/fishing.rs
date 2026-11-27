@@ -147,7 +147,8 @@ struct HookMedium {
     mod_id: &'static str,
     /// The table the mod answered, as it answered it.
     answered: Option<String>,
-    /// The table a catch rolls: the answer's, once checked; None rolls vanilla's.
+    /// The answer's table as admitted when the mod was last asked, which `status` shows; None
+    /// is vanilla's. A catch admits `answered` again against its own loot snapshot.
     loot_table: Option<String>,
     lure_ticks: Option<[i32; 2]>,
 }
@@ -768,11 +769,13 @@ impl Game<'_> {
             // explicit random source. LootContext uses the table's sequence,
             // or the level random if the table has no sequence.
             let luck = hook.luck as f32 + owner_luck;
+            // The medium's answer is admitted again against the snapshot this catch rolls: a
+            // reload since the bobber floated may have removed or added the table it names.
             let table = hook
                 .medium
                 .as_ref()
-                .and_then(|m| m.loot_table.as_deref())
-                .unwrap_or(FISHING_TABLE);
+                .and_then(|m| self.medium_table(m.mod_id, m.answered.as_deref()?))
+                .unwrap_or_else(|| FISHING_TABLE.to_owned());
             // `LootContextParamSets.FISHING`: the hook is THIS_ENTITY, the rod
             // the TOOL, and the hook's position the ORIGIN; its owner is the
             // attacking entity.
@@ -793,7 +796,7 @@ impl Game<'_> {
                 };
                 fishing_loot(
                     &loot,
-                    table,
+                    &table,
                     &mut sequences,
                     &mut random,
                     self.level.seed,
