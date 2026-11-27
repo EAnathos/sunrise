@@ -5,8 +5,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-static PANIC_NOTICE_LOCK: Mutex<()> = Mutex::new(());
-
 struct QuietMod;
 #[mod_api::__subscriptions]
 impl Hooks for QuietMod {}
@@ -358,9 +356,6 @@ fn bound_custom_target_and_interpolation_play_directly_via_bake() {
 /// values from an interpolation or target converter are rejected without latching.
 #[test]
 fn custom_callback_panic_disables_it_and_non_finite_does_not_latch() {
-    let _notice_lock = PANIC_NOTICE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let interp_panic_calls = Arc::new(AtomicUsize::new(0));
     let target_panic_calls = Arc::new(AtomicUsize::new(0));
     let flaky_interp_calls = Arc::new(AtomicUsize::new(0));
@@ -480,9 +475,6 @@ fn custom_callback_panic_disables_it_and_non_finite_does_not_latch() {
 /// channels on the same bone still apply.
 #[test]
 fn failed_custom_interpolation_skips_only_that_channel_and_never_calls_target() {
-    let _notice_lock = PANIC_NOTICE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let target_calls = Arc::new(AtomicUsize::new(0));
 
     with_dispatch(
