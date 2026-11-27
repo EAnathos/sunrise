@@ -110,10 +110,7 @@ mod tests {
     use mod_api::{BlockFace, GameMode};
     use std::sync::Arc;
     use sunrise_client::{
-        chunk::Chunk,
-        command::vanilla::GAMEMASTERS,
-        command_block::{CommandBlock, Mode},
-        containers::BlockEntity,
+        chunk::Chunk, command::vanilla::GAMEMASTERS, command_block::Mode, containers::BlockEntity,
         items::ItemStack,
     };
     use sunrise_core::nbt::Tag;
@@ -140,10 +137,9 @@ mod tests {
                 .default_state("minecraft:command_block")
                 .unwrap();
             game.world.set(pos.0, pos.1, pos.2, state).unwrap();
-            game.world.block_entities.insert(
-                pos,
-                BlockEntity::CommandBlock(Box::new(CommandBlock::default())),
-            );
+            game.world
+                .block_entities
+                .insert(pos, BlockEntity::CommandBlock(Box::default()));
             assert!(game.command_block(pos).unwrap().track_output);
 
             for (conn, mode, instabuild, permission, allowed) in [
