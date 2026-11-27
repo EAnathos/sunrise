@@ -1,0 +1,2 @@
+# The animal brain ticks once per AI step.
+sunrise-client-lib mobs::animal_brain::ticks_once_tests::a_sniffer_brain_ticks_once_per_ai_step lib daily resources
