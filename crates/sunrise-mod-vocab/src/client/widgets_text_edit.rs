@@ -426,6 +426,17 @@ mod tests {
         assert_eq!((edit.value.as_str(), edit.cursor), (" world", 0));
     }
 
+    /// `EditBox.getWordPosition(dir, from)` moves `abs(dir)` words, and none for 0.
+    #[test]
+    fn word_position_moves_as_many_words_as_asked() {
+        assert_eq!(word_position("a b c", 2, 0), 4);
+        assert_eq!(word_position("a b c", 3, 0), 5);
+        assert_eq!(word_position("a b c", -2, 5), 2);
+        assert_eq!(word_position("a b c", 0, 3), 3);
+        assert_eq!(word_position("a b c", isize::MAX, 0), 5);
+        assert_eq!(word_position("a b c", isize::MIN, 5), 0);
+    }
+
     /// A double click's word, and the multi-line word rule that any whitespace splits.
     #[test]
     fn words_split_at_spaces_or_at_any_whitespace_when_multiline() {
