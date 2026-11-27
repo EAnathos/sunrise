@@ -23,6 +23,7 @@ fn owner_launch_sets_owner_before_insertion_and_uses_projectile_random() {
             .get("minecraft:zombie")
             .unwrap()
             .clone();
+        crate::game::native_entity_refs::tests::fixture_resident_column(&mut game.world, (0, 0));
         let mut mob = Mob::new(21, kind, Vec3::new(0.0, 64.0, 0.0), 0.0);
         mob.previous = Vec3::new(-0.2, 63.7, 0.4);
         mob.ground.on_ground = false;
