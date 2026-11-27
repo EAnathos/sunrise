@@ -47,7 +47,6 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 fn resident_buffer_survives_frames_and_refreshes_with_the_atlas() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, _)) = device() else {
-        eprintln!("no GPU adapter: skipped");
         return;
     };
     let mut sky = EndSky::default();
@@ -89,7 +88,6 @@ fn resident_buffer_survives_frames_and_refreshes_with_the_atlas() {
 fn separate_draws_match_combined_celestial_pixels() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter: skipped");
         return;
     };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

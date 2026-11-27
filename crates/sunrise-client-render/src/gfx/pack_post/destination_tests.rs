@@ -165,10 +165,7 @@ impl Fixture {
 
     /// [`Self::new`] with `features` turned on; `None` when the adapter lacks one.
     pub(super) fn with_features(features: wgpu::Features) -> Option<Self> {
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            eprintln!("Post destination test skipped: no GPU adapter");
-            return None;
-        };
+        let adapter = crate::gfx::test_gpu::adapter()?;
         if !adapter.features().contains(features) {
             eprintln!("Post destination test skipped: the adapter lacks {features:?}");
             return None;

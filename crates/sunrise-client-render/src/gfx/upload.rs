@@ -237,7 +237,6 @@ mod tests {
     fn belt_uploads_match_queue_writes_on_every_mip_level() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let texture = || {
@@ -310,7 +309,6 @@ mod tests {
     fn texture_uploads_in_row_bands_land_exactly() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         const W: u32 = 16;
@@ -415,7 +413,6 @@ mod tests {
     fn growing_large_writes_reuse_the_belt_buffers() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         const CHUNK: u64 = 1 << 16;
@@ -473,7 +470,6 @@ mod tests {
     fn belt_buffer_writes_land_in_order_at_their_offsets() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let target = device.create_buffer(&wgpu::BufferDescriptor {
