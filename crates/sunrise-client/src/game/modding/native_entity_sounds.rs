@@ -202,6 +202,13 @@ mod tests {
     use sunrise_client::motion::PlayerMotion;
     use sunrise_core::geometry::Vec3;
 
+    fn with_sound_game(test: impl FnOnce(&mut super::Game<'_>)) {
+        with_game(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
+            test(game);
+        });
+    }
+
     fn spawn(game: &mut super::Game<'_>, id: u32, kind: &str) -> EntityRef {
         let kind = game.res.mob_types().get(kind).unwrap().clone();
         game.mobs
@@ -217,33 +224,38 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn sound_sources_follow_the_entity_class() {
-        with_game(|game| {
-            let cow = spawn(game, 10, "minecraft:cow");
-            let zombie = spawn(game, 11, "minecraft:zombie");
-            let ghast = spawn(game, 12, "minecraft:ghast");
-            let slime = spawn(game, 13, "minecraft:slime");
-            let sulfur = spawn(game, 14, "minecraft:sulfur_cube");
-            let bunny = spawn(game, 15, "minecraft:rabbit");
-            let source = |game: &super::Game<'_>, e| game.entity_sound_source(e);
-            assert_eq!(source(game, cow), Some(SoundSource::Neutral));
-            assert_eq!(source(game, zombie), Some(SoundSource::Hostile));
-            assert_eq!(source(game, ghast), Some(SoundSource::Hostile));
-            assert_eq!(source(game, slime), Some(SoundSource::Hostile));
-            assert_eq!(source(game, sulfur), Some(SoundSource::Neutral));
-            assert_eq!(source(game, bunny), Some(SoundSource::Neutral));
-            game.mobs
-                .iter_mut()
-                .find(|m| m.id == 15)
-                .unwrap()
-                .extra
-                .variant = sunrise_client::mobs::rabbit::EVIL;
-            assert_eq!(source(game, bunny), Some(SoundSource::Hostile));
-            acting_player(game);
-            let player = game.entity(7).unwrap();
-            assert_eq!(source(game, player), Some(SoundSource::Players));
-            let stale = EntityRef::new(WorldEpoch::new(cow.epoch().get() + 1), 10);
-            assert_eq!(source(game, stale), None);
-        });
+        crate::game::in_own_process(
+            "game::native_entity_sounds::tests::sound_sources_follow_the_entity_class",
+            || {
+                with_sound_game(|game| {
+                    let cow = spawn(game, 10, "minecraft:cow");
+                    let zombie = spawn(game, 11, "minecraft:zombie");
+                    let ghast = spawn(game, 12, "minecraft:ghast");
+                    let slime = spawn(game, 13, "minecraft:slime");
+                    let sulfur = spawn(game, 14, "minecraft:sulfur_cube");
+                    let bunny = spawn(game, 15, "minecraft:rabbit");
+                    let source = |game: &super::Game<'_>, e| game.entity_sound_source(e);
+                    assert_eq!(source(game, cow), Some(SoundSource::Neutral));
+                    assert_eq!(source(game, zombie), Some(SoundSource::Hostile));
+                    assert_eq!(source(game, ghast), Some(SoundSource::Hostile));
+                    assert_eq!(source(game, slime), Some(SoundSource::Hostile));
+                    assert_eq!(source(game, sulfur), Some(SoundSource::Neutral));
+                    assert_eq!(source(game, bunny), Some(SoundSource::Neutral));
+                    game.mobs
+                        .iter_mut()
+                        .find(|m| m.id == 15)
+                        .unwrap()
+                        .extra
+                        .variant = sunrise_client::mobs::rabbit::EVIL;
+                    assert_eq!(source(game, bunny), Some(SoundSource::Hostile));
+                    acting_player(game);
+                    let player = game.entity(7).unwrap();
+                    assert_eq!(source(game, player), Some(SoundSource::Players));
+                    let stale = EntityRef::new(WorldEpoch::new(cow.epoch().get() + 1), 10);
+                    assert_eq!(source(game, stale), None);
+                });
+            },
+        );
     }
 
     #[test]
@@ -282,37 +294,47 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn game_and_entity_events_come_from_the_entity() {
-        with_game(|game| {
-            let cow = spawn(game, 10, "minecraft:cow");
-            dispense_fixture::start_recording();
-            assert!(game.entity_game_event(cow, "minecraft:step"));
-            assert!(!game.entity_game_event(cow, "minecraft:no_such_event"));
-            assert_eq!(
-                dispense_fixture::stop_recording(),
-                ["G 1,64,2 minecraft:step"]
-            );
-            game.audio.capture = Some(Vec::new());
-            assert!(game.entity_broadcast_event(cow, 3));
-            assert_eq!(game.lan_entity_events, [(10, 3)]);
-            let stale = EntityRef::new(WorldEpoch::new(cow.epoch().get() + 1), 10);
-            assert!(!game.entity_broadcast_event(stale, 3));
-            assert!(!game.entity_game_event(stale, "minecraft:step"));
-            assert_eq!(game.lan_entity_events.len(), 1);
-        });
+        crate::game::in_own_process(
+            "game::native_entity_sounds::tests::game_and_entity_events_come_from_the_entity",
+            || {
+                with_sound_game(|game| {
+                    let cow = spawn(game, 10, "minecraft:cow");
+                    dispense_fixture::start_recording();
+                    assert!(game.entity_game_event(cow, "minecraft:step"));
+                    assert!(!game.entity_game_event(cow, "minecraft:no_such_event"));
+                    assert_eq!(
+                        dispense_fixture::stop_recording(),
+                        ["G 1,64,2 minecraft:step"]
+                    );
+                    game.audio.capture = Some(Vec::new());
+                    assert!(game.entity_broadcast_event(cow, 3));
+                    assert_eq!(game.lan_entity_events, [(10, 3)]);
+                    let stale = EntityRef::new(WorldEpoch::new(cow.epoch().get() + 1), 10);
+                    assert!(!game.entity_broadcast_event(stale, 3));
+                    assert!(!game.entity_game_event(stale, "minecraft:step"));
+                    assert_eq!(game.lan_entity_events.len(), 1);
+                });
+            },
+        );
     }
 
     #[test]
     #[ignore = "daily"]
     fn only_a_spectator_player_is_a_spectator() {
-        with_game(|game| {
-            let cow = spawn(game, 10, "minecraft:cow");
-            assert_eq!(game.entity_spectator(cow), Some(false));
-            acting_player(game);
-            let player = game.entity(7).unwrap();
-            assert_eq!(game.entity_spectator(player), Some(false));
-            game.mode = GameMode::Spectator;
-            assert_eq!(game.entity_spectator(player), Some(true));
-            assert_eq!(game.entity_spectator(cow), Some(false));
-        });
+        crate::game::in_own_process(
+            "game::native_entity_sounds::tests::only_a_spectator_player_is_a_spectator",
+            || {
+                with_sound_game(|game| {
+                    let cow = spawn(game, 10, "minecraft:cow");
+                    assert_eq!(game.entity_spectator(cow), Some(false));
+                    acting_player(game);
+                    let player = game.entity(7).unwrap();
+                    assert_eq!(game.entity_spectator(player), Some(false));
+                    game.mode = GameMode::Spectator;
+                    assert_eq!(game.entity_spectator(player), Some(true));
+                    assert_eq!(game.entity_spectator(cow), Some(false));
+                });
+            },
+        );
     }
 }
