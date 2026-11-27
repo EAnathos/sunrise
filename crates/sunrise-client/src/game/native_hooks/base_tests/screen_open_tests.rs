@@ -1336,7 +1336,7 @@ fn open_chest(game: &mut Game<'_>, container: i32) {
 #[test]
 #[ignore = "daily"]
 fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
-    with_sub_screen_game(|game, reader, log, _answer| {
+    with_sub_screen_game(|game, reader, log, answer| {
         // No window: refused as `mod_screen_open` is.
         open_chest(game, 5);
         assert!(!game.mod_screen_open_over_menu("mod_a"));
@@ -1407,9 +1407,19 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
             ["opening mod->mod", "closing mod", "init mod:mod_b"]
         );
 
+        // A vetoed return keeps the sub-screen, and what it has focused stays focused.
+        game.pad.menu.focus = Some(focus);
+        *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+        game.close_screen();
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.mod_screen(), Some("mod_b"));
+        assert_eq!(game.mod_screen_menu(), Some(kept));
+        assert_eq!(game.pad.menu.focus, Some(focus));
+        assert_eq!(take(log), ["opening mod->inventory"]);
+        *answer.lock().unwrap() = None;
+
         // Escape goes back to the chest's screen, the menu as it was, and what the sub-screen had
         // focused does not carry over.
-        game.pad.menu.focus = Some(focus);
         assert!(game.close_screen());
         assert!(game.pad.menu.focus.is_none());
         assert_eq!(game.screen, Screen::Inventory);
