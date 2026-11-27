@@ -722,7 +722,6 @@ mod tests {
     fn the_shader_writes_what_the_cpu_reference_computes() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let Some(mut skin) = EntitySkin::new(&device, true) else {

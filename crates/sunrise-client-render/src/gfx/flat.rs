@@ -1605,13 +1605,11 @@ mod tests {
     fn flatten_writes_the_indices_of_the_per_section_draws() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let Some((device, queue)) =
             crate::gfx::test_gpu::optional_device_with(&adapter, &Default::default())
         else {
-            eprintln!("no GPU device: skipped");
             return;
         };
         use wgpu::util::DeviceExt;

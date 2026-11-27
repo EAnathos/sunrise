@@ -1524,7 +1524,6 @@ mod tests {
     fn uploads_preserve_ranges_and_reuse_high_water_storage() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
@@ -1718,7 +1717,6 @@ mod tests {
     fn depth_tested_primitives_hide_behind_walls_and_see_through_ones_do_not() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let view_proj = super::super::world_projection(70.0, 1.0, 512.0);

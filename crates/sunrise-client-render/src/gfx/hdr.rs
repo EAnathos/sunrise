@@ -1806,7 +1806,6 @@ struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: 
     fn a_switched_encoding_keeps_the_tuning_and_shows_the_same_light() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
-            eprintln!("HDR encoding switch GPU skipped: no adapter");
             return;
         };
         let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
