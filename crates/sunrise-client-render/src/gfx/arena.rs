@@ -1210,7 +1210,6 @@ mod tests {
     fn writes_recorded_before_a_grow_reach_the_grown_page() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::indices(&device, GRAIN, false);
@@ -1245,7 +1244,6 @@ mod tests {
     fn ranges_released_at_once_free_exactly_their_vertices() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::new(&device, 4, GRAIN, false);
@@ -1280,7 +1278,6 @@ mod tests {
     fn a_sparse_page_empties_into_the_others_and_is_reclaimed() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::new(&device, 4, GRAIN, false);
@@ -1359,7 +1356,6 @@ mod tests {
         let _gpu = crate::gfx::test_gpu::lock();
         use super::super::{Part, SectionGpu, gpu_culling, move_off_page};
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let stride = std::mem::size_of::<crate::mesher::TerrainVertex>() as u64;
@@ -1497,7 +1493,6 @@ mod tests {
         let _gpu = crate::gfx::test_gpu::lock();
         use super::super::{Part, SectionGpu, flat, move_off_page, upload::Uploads};
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1634,7 +1629,6 @@ mod tests {
     fn large_pages_are_bound_up_to_their_last_range_in_use() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::translucent(&device, 24, GRAIN);
@@ -1659,7 +1653,6 @@ mod tests {
     fn empty_pages_are_reclaimed_without_moving_live_ranges() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::new(&device, 4, GRAIN, false);
@@ -1706,7 +1699,6 @@ mod tests {
         let _gpu = crate::gfx::test_gpu::lock();
         let devices = devices();
         if devices.is_empty() {
-            eprintln!("no GPU adapter: skipped");
             return;
         }
         let bytes = |a: &Arena| a.page_vertices() * a.stride;
@@ -1742,7 +1734,6 @@ mod tests {
         let _gpu = crate::gfx::test_gpu::lock();
         let devices = devices();
         if devices.is_empty() {
-            eprintln!("no GPU adapter: skipped");
             return;
         }
         let mut exercised = false;
@@ -1778,7 +1769,6 @@ mod tests {
     fn large_pages_grow_by_bounded_steps() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, _)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::translucent(&device, 24, GRAIN);
@@ -1808,7 +1798,6 @@ mod tests {
         use super::super::{Part, SectionGpu, begin_shrink, move_off_page};
         // Where system memory could take the new page, it must not.
         let Some((device, queue)) = device_with(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS) else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         for (mut arena, part) in [
@@ -1949,7 +1938,6 @@ mod tests {
     fn large_pages_shrink_when_that_halves_them_or_saves_a_page() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, _)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         let mut arena = Arena::translucent(&device, 24, 1 << 18);
@@ -1995,7 +1983,6 @@ mod tests {
     fn clearing_an_arena_releases_buffers_and_can_allocate_again() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
-            eprintln!("no GPU adapter: skipped");
             return;
         };
         for mut arena in [
