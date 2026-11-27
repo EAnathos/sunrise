@@ -254,7 +254,9 @@ impl<'a> LiveSlotRules<'a> {
                 slot.index,
                 stack,
                 self.slot_context(env, slot),
-                self.vanilla_answers(env, slot, stack),
+                // Pickup does not ask placement (`Slot.mayPlace` enters only through
+                // `Slot.allowModification`), so `can_equip` is not consulted here either.
+                (true, own, vanilla_slot_max_for_role(self.kind, slot, stack)),
                 item_max_stack(env.items, stack),
             )
             .1,

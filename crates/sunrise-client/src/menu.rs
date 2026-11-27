@@ -1733,11 +1733,14 @@ impl Menu {
     }
 
     /// `Slot.mayPickup`: the slot's own answer, then, on a mod menu type and only for a stack
-    /// the slot holds, the parts' (`menu_slot_rules`).
+    /// the slot holds, the parts' (`menu_slot_rules`). Placement is not part of this question:
+    /// `mayPlace` of the held stack enters only through [`Self::allow_modification`], so the
+    /// ask arrives with `may_place` true and neither the slot's placement rule nor `can_equip`
+    /// is consulted.
     pub fn may_pickup(&self, env: &Env, s: usize) -> bool {
         self.vanilla_may_pickup(env, s)
             && match self.slot(s) {
-                Some(held) if self.asks_pickup(s) => self.slot_rules(env, s, held).1,
+                Some(held) if self.asks_pickup(s) => self.apply_slot_rules(env, s, held, true).1,
                 _ => true,
             }
     }
@@ -1888,6 +1891,17 @@ impl Menu {
         stack: &ItemStack,
     ) -> (bool, bool, u32) {
         let place = self.vanilla_may_place_with(env, can_equip, s, stack);
+        self.apply_slot_rules(env, s, stack, place)
+    }
+
+    /// The parts' answers over the slot's own, given its placement answer `place`.
+    fn apply_slot_rules(
+        &self,
+        env: &Env,
+        s: usize,
+        stack: &ItemStack,
+        place: bool,
+    ) -> (bool, bool, u32) {
         let (max, item_max) = (self.vanilla_slot_max(s, stack), Self::max_stack(env, stack));
         let Some(id) = self.registry_id() else {
             return (place, true, max.min(item_max));

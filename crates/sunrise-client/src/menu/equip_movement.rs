@@ -196,6 +196,26 @@ mod tests {
         }
     }
 
+    /// A `menu_slot_rules` part on the player's inventory menu that changes nothing: its
+    /// presence alone makes the menu's pickup question reach the parts.
+    struct Passive;
+    impl SlotRules for Passive {
+        fn listens(&self, menu: &str) -> bool {
+            menu == INVENTORY_MENU
+        }
+        fn rule(
+            &self,
+            _: &str,
+            _: usize,
+            _: &ItemStack,
+            _: SlotContext<'_>,
+            _: &mut bool,
+            _: &mut bool,
+            _: &mut u32,
+        ) {
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn four_slot_menu_transfer_asks_each_armor_slot_until_accepted() {
@@ -257,11 +277,17 @@ mod tests {
             );
             return;
         }
-        for input in [Input::Pickup, Input::Swap] {
+        for (input, listening) in [
+            (Input::Pickup, false),
+            (Input::Swap, false),
+            (Input::Pickup, true),
+            (Input::Swap, true),
+        ] {
             super::super::tests::with_menu(Kind::Inventory, |env, menu| {
                 let parts = FeetOnly::default();
                 let env = Env {
                     can_equip: Some(&parts),
+                    slot_rules: listening.then_some(&Passive as &dyn SlotRules),
                     player_entity_id: Some(7),
                     ..*env
                 };
@@ -279,7 +305,11 @@ mod tests {
                     menu.slot(36)
                 };
                 assert_eq!(returned.unwrap().item.as_ref(), "minecraft:diamond_boots");
-                assert_eq!(parts.asks.get(), 1);
+                assert_eq!(
+                    parts.asks.get(),
+                    1,
+                    "{input:?} with a listening menu part: {listening}"
+                );
             });
         }
     }
