@@ -890,6 +890,14 @@ pub(in crate::game) fn project_stack(
     #[cfg(test)]
     STACK_PROJECTIONS.set(STACK_PROJECTIONS.get() + 1);
     let patch = sunrise_items::item_data::live_component_patch(stack, false);
+    if stack.item.as_ref() == "minecraft:filled_map" {
+        eprintln!(
+            "DIAG[item_places] project_stack filled_map: data={:?} live_component_patch={patch:?}",
+            stack
+                .data()
+                .map(|data| (data.map_id, data.map_post_processing)),
+        );
+    }
     projected_stack(metadata, patch)
 }
 

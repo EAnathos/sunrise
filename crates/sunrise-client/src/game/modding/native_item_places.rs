@@ -3029,6 +3029,24 @@ pub(super) mod tests {
 
             let resource = slot.resource(game).unwrap();
             let post_processing = ComponentId::new("minecraft:map_post_processing").unwrap();
+            let map_id = ComponentId::new("minecraft:map_id").unwrap();
+            eprintln!(
+                "DIAG[item_places] guest inventory[3] data: map_id={:?} map_post_processing={:?}",
+                game.lan.as_ref().unwrap().hub.guests[0].inventory[3]
+                    .as_ref()
+                    .and_then(|stack| stack.data())
+                    .map(|data| data.map_id),
+                game.lan.as_ref().unwrap().hub.guests[0].inventory[3]
+                    .as_ref()
+                    .and_then(|stack| stack.data())
+                    .map(|data| data.map_post_processing),
+            );
+            eprintln!(
+                "DIAG[item_places] slot.resource: map_id={:?} map_post_processing={:?} no_directive.map_post_processing={:?}",
+                resource.component(&map_id),
+                resource.component(&post_processing),
+                no_directive.component(&post_processing),
+            );
             assert_eq!(resource.component(&post_processing), Some(Tag::Int(0)));
             assert_eq!(
                 game.transaction(|host, tx| slot.extract(host, tx, &resource, 1)),
