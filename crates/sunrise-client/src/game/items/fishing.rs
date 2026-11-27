@@ -145,11 +145,9 @@ pub(super) struct Hook {
 struct HookMedium {
     /// The mod that answered.
     mod_id: &'static str,
-    /// The table the mod answered, as it answered it.
+    /// The table the mod answered, as it answered it: a catch, and `status`, admit it
+    /// against the loot snapshot current then.
     answered: Option<String>,
-    /// The answer's table as admitted when the mod was last asked, which `status` shows; None
-    /// is vanilla's. A catch admits `answered` again against its own loot snapshot.
-    loot_table: Option<String>,
     lure_ticks: Option<[i32; 2]>,
 }
 /// The medium a mod answered, when the hook is in it: in the block of its
@@ -172,6 +170,20 @@ fn lure_wait(random: &mut LegacyRandom, range: Option<[i32; 2]>, lure: i32) -> i
     };
     // `min + draw` is at most `max`.
     (min + random.next_int_bound(span).unwrap_or(0)).saturating_sub(lure)
+}
+/// The table `id` names when a catch rolls it from `loot` (any identifier while none is
+/// loaded), or why it names none.
+fn admitted_table(
+    loot: Option<&sunrise_world::loot::LootData>,
+    id: &str,
+) -> Result<String, &'static str> {
+    let table = sunrise_core::identifier::Identifier::parse(id)
+        .map_err(|_| "not an identifier")?
+        .to_string();
+    match loot {
+        Some(loot) if !loot.has_table(&table) => Err("not loaded"),
+        _ => Ok(table),
+    }
 }
 /// Mods' table ids already warned about, so each malformed or missing one warns once.
 static WARNED_TABLES: std::sync::Mutex<Vec<(&'static str, String)>> =
@@ -774,7 +786,7 @@ impl Game<'_> {
             let table = hook
                 .medium
                 .as_ref()
-                .and_then(|m| self.medium_table(m.mod_id, m.answered.as_deref()?))
+                .and_then(|m| self.medium_table(Some(&*loot), m.mod_id, m.answered.as_deref()?))
                 .unwrap_or_else(|| FISHING_TABLE.to_owned());
             // `LootContextParamSets.FISHING`: the hook is THIS_ENTITY, the rod
             // the TOOL, and the hook's position the ORIGIN; its owner is the
@@ -1181,22 +1193,16 @@ impl Game<'_> {
         let surface = medium.as_ref().map(|m| m.answer.surface);
         match medium {
             Some(m) => {
-                let loot_table = match h.medium.take() {
-                    Some(kept)
-                        if kept.mod_id == m.mod_id && kept.answered == m.answer.loot_table =>
-                    {
-                        kept.loot_table
-                    }
-                    _ => m
-                        .answer
-                        .loot_table
-                        .as_deref()
-                        .and_then(|id| self.medium_table(m.mod_id, id)),
-                };
+                // A new answer is admitted once now only for its warning; the catch admits it.
+                let asked = h.medium.as_ref().is_some_and(|kept| {
+                    kept.mod_id == m.mod_id && kept.answered == m.answer.loot_table
+                });
+                if !asked && let Some(id) = m.answer.loot_table.as_deref() {
+                    self.medium_table(self.server_loot.get().as_deref(), m.mod_id, id);
+                }
                 h.medium = Some(HookMedium {
                     mod_id: m.mod_id,
                     answered: m.answer.loot_table,
-                    loot_table,
                     lure_ticks: m.answer.lure_ticks,
                 });
             }
@@ -1968,7 +1974,10 @@ impl Game<'_> {
             "lured_in": h.time_until_lured,
             "hooked_in": h.time_until_hooked,
             "open_water": h.open_water,
-            "loot_table": h.medium.as_ref().and_then(|m| m.loot_table.clone()),
+            // The answer as a catch would admit it now, with no warning for a status read.
+            "loot_table": h.medium.as_ref().and_then(|m| {
+                admitted_table(self.server_loot.get().as_deref(), m.answered.as_deref()?).ok()
+            }),
         }))
     }
 }
@@ -2366,28 +2375,23 @@ impl Game<'_> {
         }
         Some(medium)
     }
-    /// The table `id` a mod's medium names, as a catch rolls it: None, so vanilla's
-    /// table rolls, for an id that is not an identifier or names no table the server
-    /// has, with one warning naming the mod and the id.
-    fn medium_table(&self, mod_id: &'static str, id: &str) -> Option<String> {
-        let table = sunrise_core::identifier::Identifier::parse(id)
-            .ok()
-            .map(|table| table.to_string());
-        let Some(loot) = self.server_loot.get() else {
+    /// The table `id` a mod's medium names, as a catch rolls it from `loot`, the snapshot
+    /// it rolls: None, so vanilla's table rolls, for an id that is not an identifier or
+    /// names no table in it, with one warning naming the mod and the id.
+    fn medium_table(
+        &self,
+        loot: Option<&sunrise_world::loot::LootData>,
+        mod_id: &'static str,
+        id: &str,
+    ) -> Option<String> {
+        let why = match admitted_table(loot, id) {
+            Ok(table) => return Some(table),
             // No tables loaded: nothing rolls, so there is nothing to check against.
-            return table;
+            Err(_) if loot.is_none() => return None,
+            Err(why) => why,
         };
-        let malformed = table.is_none();
-        if let Some(table) = table.filter(|table| loot.has_table(table)) {
-            return Some(table);
-        }
         let mut warned = WARNED_TABLES.lock().unwrap_or_else(|e| e.into_inner());
         if !warned.iter().any(|(m, t)| *m == mod_id && t == id) {
-            let why = if malformed {
-                "not an identifier"
-            } else {
-                "not loaded"
-            };
             log::warn!(
                 "mod {mod_id}: fishing_medium names the loot table {id:?}, which is {why}; \
                  the catch rolls {FISHING_TABLE}"

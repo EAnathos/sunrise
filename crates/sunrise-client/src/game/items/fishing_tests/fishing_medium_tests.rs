@@ -288,6 +288,15 @@ fn a_reload_changes_the_table_a_floating_bobber_catches_from() {
             // The reload removes it: vanilla's table rolls, which is never empty here.
             std::fs::remove_file(tables.join("removed.json")).unwrap();
             reload(game);
+            // Status reads the reload's tables, with no warning for being read.
+            assert!(game.hook_status().unwrap()["loot_table"].is_null());
+            assert!(
+                !WARNED_TABLES
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, t)| t == "test:removed")
+            );
             let caught = reel(game);
             assert!(
                 !caught.is_empty(),
@@ -308,6 +317,7 @@ fn a_reload_changes_the_table_a_floating_bobber_catches_from() {
             // The reload adds it: its emerald rolls for the same bobber and answer.
             std::fs::write(tables.join("added.json"), sentinel_table(EMERALD)).unwrap();
             reload(game);
+            assert_eq!(game.hook_status().unwrap()["loot_table"], "test:added");
             let caught = reel(game);
             assert!(
                 !caught.is_empty() && caught.iter().all(|i| i == EMERALD),
