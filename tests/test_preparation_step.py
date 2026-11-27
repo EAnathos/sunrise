@@ -145,31 +145,63 @@ class PreparationStepTests(unittest.TestCase):
             self.assertNotIn('SECRET', again.stdout + again.stderr)
             self.assertTrue((root / 'source/minecraft/26.3/prepared.json').exists())
 
+    def checkout_with_preparer(self, root):
+        """The environment of a Dyna job in `root`: a script copy, a shared source, and a preparer that writes one file."""
+        (root / "tools/ci").mkdir(parents=True)
+        for name in ("vanilla-data.sh", "preparation_step.py", "seed_prepared_extras.py"):
+            shutil.copy(SCRIPT.parent / name, root / "tools/ci" / name)
+        shutil.copy(SCRIPT.parents[1] / "prepare_output.py", root / "tools/prepare_output.py")
+        (root / "research-lock.json").write_text('{"version": "26.3"}\n')
+        (root / "source/minecraft/26.3").mkdir(parents=True)
+        (root / "source/minecraft/26.3/prepared.json").write_text('{}')
+        (root / "source/sunrise-client/26.3").mkdir(parents=True)
+        (root / "bin").mkdir()
+        cargo = root / "bin/cargo"
+        cargo.write_text('#!/bin/sh\nexit 0\n')
+        cargo.chmod(0o755)
+        (root / "target/release").mkdir(parents=True)
+        prepare = root / "target/release/sunrise-prepare"
+        prepare.write_text('#!/bin/sh\nmkdir -p .local/sunrise-client/26.3\necho one > .local/sunrise-client/26.3/a\n'
+                           'echo "prepared" >> "$PREPARED_RUNS"\n')
+        prepare.chmod(0o755)
+        return dict(os.environ, SUNRISE_DYNA_CACHE="true", SUNRISE_PREPARED_CACHE=str(root / "cache"),
+                    SUNRISE_SHARED_SOURCE=str(root / "source"), SUNRISE_PREPARE_KEY="0123456789abcdef",
+                    RUNNER_TEMP=str(root), CARGO_TARGET_DIR=str(root / "target"),
+                    PREPARED_RUNS=str(root / "runs"), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
+
+    @needs_runner_shell
+    def test_the_private_copy_on_darwin_asks_for_a_clone_not_a_reflink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = self.checkout_with_preparer(root)
+            real_cp = shutil.which("cp")
+            uname = root / "bin/uname"
+            uname.write_text("#!/bin/sh\necho Darwin\n")
+            # BSD's cp has no --reflink; GNU's has no -c, so the stand-in copies the last two arguments with `cp -a`.
+            cp = root / "bin/cp"
+            cp.write_text('#!/bin/bash\necho "$*" >> "$CP_CALLS"\n'
+                          'for arg in "$@"; do case "$arg" in --reflink*) echo "cp: unrecognized option $arg" >&2; exit 64;; esac; done\n'
+                          f'exec {real_cp} -a "${{@: -2:1}}" "${{@: -1}}"\n')
+            for stub in (uname, cp):
+                stub.chmod(0o755)
+            env["CP_CALLS"] = str(root / "cp-calls")
+            for _ in range(2):
+                result = subprocess.run(["bash", "tools/ci/vanilla-data.sh"], cwd=root, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # The second run reuses the kept tree: its private copy holds the preparation.
+            self.assertIn("fresh", result.stdout)
+            self.assertEqual((root / ".local/sunrise-client/26.3/a").read_text(), "one\n")
+            self.assertEqual((root / ".local/sunrise-client").resolve(), (root / "cache/job/sunrise-client").resolve())
+            calls = (root / "cp-calls").read_text().splitlines()
+            self.assertEqual(len(calls), 2, calls)
+            self.assertTrue(all(call.startswith("-cRpP ") for call in calls), calls)
+
     @needs_runner_shell
     def test_a_kept_preparation_is_reused_only_unchanged_and_each_job_gets_its_own_copy(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "tools/ci").mkdir(parents=True)
-            for name in ("vanilla-data.sh", "preparation_step.py", "seed_prepared_extras.py"):
-                shutil.copy(SCRIPT.parent / name, root / "tools/ci" / name)
-            shutil.copy(SCRIPT.parents[1] / "prepare_output.py", root / "tools/prepare_output.py")
-            (root / "research-lock.json").write_text('{"version": "26.3"}\n')
-            (root / "source/minecraft/26.3").mkdir(parents=True)
-            (root / "source/minecraft/26.3/prepared.json").write_text('{}')
-            (root / "source/sunrise-client/26.3").mkdir(parents=True)
-            (root / "bin").mkdir()
-            cargo = root / "bin/cargo"
-            cargo.write_text('#!/bin/sh\nexit 0\n')
-            cargo.chmod(0o755)
-            (root / "target/release").mkdir(parents=True)
-            prepare = root / "target/release/sunrise-prepare"
-            prepare.write_text('#!/bin/sh\nmkdir -p .local/sunrise-client/26.3\necho one > .local/sunrise-client/26.3/a\n'
-                               'echo "prepared" >> "$PREPARED_RUNS"\n')
-            prepare.chmod(0o755)
-            env = dict(os.environ, SUNRISE_DYNA_CACHE="true", SUNRISE_PREPARED_CACHE=str(root / "cache"),
-                       SUNRISE_SHARED_SOURCE=str(root / "source"), SUNRISE_PREPARE_KEY="0123456789abcdef",
-                       RUNNER_TEMP=str(root), CARGO_TARGET_DIR=str(root / "target"),
-                       PREPARED_RUNS=str(root / "runs"), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
+            env = self.checkout_with_preparer(root)
 
             def run():
                 result = subprocess.run(["bash", "tools/ci/vanilla-data.sh"], cwd=root, env=env,
