@@ -513,13 +513,10 @@ fn mod_pack_aux_depth_is_lazy_when_pack_never_samples_it() {
     );
 }
 
-#[test]
-#[ignore = "daily"]
-fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
-    let _gpu_guard = crate::gfx::test_gpu::lock();
-    let Some(gpu) = Gpu::new() else {
-        return;
-    };
+fn load_mod_scale_pack(
+    gpu: &Gpu,
+    ty: ModUniformType,
+) -> (PackPost, wgpu::TextureView, wgpu::TextureView) {
     let files = vec![
         (
             "mod_terrain.vsh".to_owned(),
@@ -537,7 +534,7 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
              uniform sampler2D colortex0;\n\
              uniform int modScale;\n\
              varying vec2 uv;\n\
-             void main(){gl_FragColor=texture2D(colortex0,uv) + vec4(float(modScale));}"
+             void main(){gl_FragColor=texture2D(colortex0,uv) + vec4(0.0,0.0,float(modScale),0.0);}"
                 .to_owned(),
         ),
     ];
@@ -561,7 +558,7 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
         depth_targets: Vec::new(),
         uniforms: vec![ModUniformDecl {
             name: "modScale".into(),
-            ty: ModUniformType::Float,
+            ty,
             previous_name: None,
         }],
         pipelines: vec![
@@ -585,7 +582,15 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
             },
         ],
     };
-    let (mut post, color, depth) = load_with_mods(&gpu, files, requests, &runtime);
+    load_with_mods(gpu, files, requests, &runtime)
+}
+
+#[test]
+#[ignore = "daily"]
+fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let gpu = Gpu::new().expect("GPU required to witness a mismatched pack uniform");
+    let (mut post, color, depth) = load_mod_scale_pack(&gpu, ModUniformType::Float);
     assert!(post.is_mod_pipeline_bound(0));
     assert!(!post.is_mod_pipeline_bound(1));
     assert!(
@@ -596,9 +601,8 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
         post.notes
     );
 
-    // The mod's value has the declared type, the pack's `int` does not: refused for a value of
-    // another type, and a nonzero float must not reach the pack's `int` (its bits read as an
-    // int would saturate every channel of `final`'s sum to 255).
+    // The runtime refuses an int for the mod's float declaration. The accepted float must not
+    // reach the pack's int either: interpreted as an int, its bits would saturate the blue channel.
     assert!(!post.set_mod_uniform("modScale", ModUniformValue::Int(7)));
     assert!(post.set_mod_uniform("modScale", ModUniformValue::Float(0.5)));
     // Frame 1 offers a chunk for the unbound slot only: nothing draws, `colortex0` keeps the
@@ -620,6 +624,25 @@ fn mod_pack_type_mismatch_uniform_and_unbound_pipeline_never_panic() {
         bound,
         [255, 255, 0, 255],
         "bound slot with mismatched uniform"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn mod_pack_matching_uniform_changes_the_bound_draw_pixel() {
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let gpu = Gpu::new().expect("GPU required to witness a matching pack uniform");
+    let (mut post, color, depth) = load_mod_scale_pack(&gpu, ModUniformType::Int);
+    assert!(post.is_mod_pipeline_bound(0));
+    let (vbuf, ibuf) = mod_quad_buffers(&gpu.device, 0.0);
+    post.set_mod_draws(vec![ModDrawChunk::quads(0, vbuf, ibuf, 0..1)]);
+    assert!(post.set_mod_uniform("modScale", ModUniformValue::Int(1)));
+    let bound = run_frame_and_sample_center(&gpu, &mut post, &color, &depth);
+    // Red and green still require the yellow quad; the matching int adds only blue.
+    assert_eq!(
+        bound,
+        [255, 255, 255, 255],
+        "bound slot with matching uniform"
     );
 }
 
