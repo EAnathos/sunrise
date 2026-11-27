@@ -5099,10 +5099,6 @@ fn finish_server_ai_step_from(
                 ));
             }
         }
-        if m.species() == Species::Warden {
-            // Warden.customServerAiStep: the brain and its bookkeeping.
-            super::warden::server_ai_step(m, w, level, events);
-        }
         // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
         // only while it is a ghastling), then updateActivity.
         if animal_brain_active {
@@ -5115,8 +5111,11 @@ fn finish_server_ai_step_from(
         }
         let _ = m.random.next_int_bound(100);
     }
+    // Once per step, here only: the staged block above ends at the villager's
+    // `register_behaviors` pause, which the Warden's brain has no part in.
     if m.species() == Species::Warden {
-        // Warden.customServerAiStep: the brain and its bookkeeping.
+        // Warden.customServerAiStep (brain.tick, darkness, anger, then
+        // WardenAi.updateActivity): `server_ai_step` is all of it.
         super::warden::server_ai_step(m, w, level, events);
     }
     // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
