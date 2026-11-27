@@ -20,8 +20,7 @@ use sunrise_world::worldgen::value_provider::FloatProvider;
 // Sulfur cube state (on top of `cube`'s `size`, `counter` jump delay,
 // `flag` aggressive, `flag2` was on ground, `vector[0]` direction):
 // `head` the swallowed block, `sulfur_fuse` the fuse and its synced `MAX_FUSE`,
-// `ints[3]` the pickup timer, `scratch[1]` the sounds pending (1 a fuse just
-// lit),
+// `ints[3]` the pickup timer,
 // `scratch[2]` the push sound cooldown, `scratch[3]` from a bucket,
 // `point` the item it is after.
 pub const PICKUP_TIMER: i32 = 100;
@@ -879,23 +878,43 @@ mod burning_arrow_tests {
         }
     }
 
-    /// the arrow's knock, then the fuse lit: the next tick plays
-    /// `entity.tnt.primed`, then the archetype's hit sound.
+    /// `SulfurCube.hurtServer` primes on explosive damage before dealing
+    /// knockback, so both sounds are already queued when the hit returns.
     #[test]
     #[ignore = "daily"]
     fn a_knock_and_a_lit_fuse_both_sound() {
+        const CHILD: &str = "SUNRISE_TEST_SULFUR_PRIME_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name = format!("{module}::a_knock_and_a_lit_fuse_both_sound");
+            let out = mod_platform::testing::fresh_case_command(&name, CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{name} failed in its own process:\n{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
         let mut events = Vec::new();
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
+        assert!(crate::mobs::world::with_test_world(&[], |w, _| {
             let mut m = cube(Some("minecraft:tnt"));
-            m.damage(level, 5.0, Damage::player([2.0, 0.0, 0.0]));
-            assert!(burning_arrow_hit(&mut m));
+            let source = Damage::fireworks(Some(crate::mobs::Who::Player), [2.0, 0.0, 0.0]);
+            assert!(m.damage(level, 5.0, source));
+            assert!(primed(&m));
+            events = std::mem::take(&mut m.outbox);
+            assert!(matches!(
+                events.as_slice(),
+                [MobEvent::Sound("entity.tnt.primed", ..), MobEvent::GameEvent {
+                    event: "minecraft:prime_fuse", source, ..
+                }, MobEvent::Sound(..)] if *source == m.id
+            ));
             ai_step(&mut m, w, &mut events);
-        });
-        if !ran {
-            return; // needs the prepared 26.3 data
-        }
+        }));
         let sounds: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {
@@ -1148,7 +1167,15 @@ pub fn prime_with_fuse(m: &mut Mob, imminent: bool, fuse: i32) -> bool {
     };
     m.invulnerable_flag = true;
     m.extra.sulfur_fuse = Fuse::set(t);
-    m.extra.scratch[1] |= 1;
+    let mut events = std::mem::take(&mut m.outbox);
+    m.voice("entity.tnt.primed", &mut events);
+    events.push(MobEvent::GameEvent {
+        event: "minecraft:prime_fuse",
+        at: [m.position.x, m.position.y, m.position.z],
+        source: m.id,
+        state: sunrise_world::registry::BlockStateId(0),
+    });
+    m.outbox = events;
     true
 }
 /// `#sulfur_cube_with_block_immune_to`: the damage a cube with a block shrugs off and is only
@@ -1444,12 +1471,6 @@ pub fn tick_fuse(m: &mut Mob, events: &mut Vec<MobEvent>) {
 /// the timers, a swallowed block's stillness, buoyancy and
 /// facing, growing up, and players pushing it.
 pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    // primeTime's sound.
-    let pending = m.extra.scratch[1];
-    if pending & 1 != 0 {
-        events.push(MobEvent::Sound("entity.tnt.primed", m.center(), 1.0, 1.0));
-    }
-    m.extra.scratch[1] = 0;
     if m.extra.ints[3] > 0 {
         m.extra.ints[3] -= 1;
     }
@@ -2026,7 +2047,7 @@ mod fuse_anim_tests {
             -f64::from(0.33_f32 * 2.0 * (1.0_f32 - 0.9_f64 as f32) * 0.4)
         );
         knockback(&mut m, (1.0, 0.0), Some([2.0, 2.0, 3.0]), 4.0, Some(1.0));
-        assert_eq!(m.extra.scratch[1], 0);
+        assert!(!primed(&m));
         assert_eq!(
             sounds(&m),
             [
