@@ -23,13 +23,16 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[macro_use]
+#[path = "fixtures/child_test.rs"]
+mod child_test;
 #[path = "fixtures/flat_draws.rs"]
 mod flat_draws;
 
 #[test]
 #[ignore = "daily"]
 fn pack_block_entity_runs() {
-    run_daily("pack_block_entity_runs", fixture);
+    run_daily(this_test!(), fixture);
 }
 
 /// The two sprite layers' colour: each channel 0 or 255, so a texel times a vertex colour is
@@ -385,37 +388,33 @@ fn run_daily(test: &str, fixture: Fixture) {
 
     // Keep the event loop and every writable home in a fresh process.
     let scratch = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--ignored", "--nocapture"])
-        .current_dir(scratch.path())
-        .env(OUTPUT, scratch.path().join("output"))
-        .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("SUNRISE_NO_AUDIO", "1")
-        .env("SUNRISE_TELEMETRY_URL", "off");
-    for name in [
-        "SUNRISE_HOME",
-        "SUNRISE_LAUNCHER_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "SUNRISE_LAUNCHER_TRASH",
-        "SUNRISE_LAUNCHER_CLIPBOARD",
-        "SUNRISE_LAUNCHER_DESKTOP",
-    ] {
-        let home = scratch.path().join(name);
-        std::fs::create_dir(&home).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    child_test::run_ignored(test, |command| {
+        command
+            .current_dir(scratch.path())
+            .env(OUTPUT, scratch.path().join("output"))
+            .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("SUNRISE_NO_AUDIO", "1")
+            .env("SUNRISE_TELEMETRY_URL", "off");
+        for name in [
+            "SUNRISE_HOME",
+            "SUNRISE_LAUNCHER_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "SUNRISE_LAUNCHER_TRASH",
+            "SUNRISE_LAUNCHER_CLIPBOARD",
+            "SUNRISE_LAUNCHER_DESKTOP",
+        ] {
+            let home = scratch.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            command.env(name, home);
         }
-        command.env(name, home);
-    }
-    assert!(
-        command.status().unwrap().success(),
-        "block entity run fixture {test} failed"
-    );
+    });
 }
 
 /// A frame at the origin looking along +z, with no terrain, sky or weather.

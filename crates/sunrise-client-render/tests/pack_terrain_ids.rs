@@ -27,6 +27,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[macro_use]
+#[path = "fixtures/child_test.rs"]
+mod child_test;
 #[path = "fixtures/flat_draws.rs"]
 mod flat_draws;
 
@@ -35,7 +38,7 @@ mod flat_draws;
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_ids() {
-    run_daily("pack_terrain_ids", &[], fixture);
+    run_daily(this_test!(), &[], fixture);
 }
 
 /// Per-section draws that read the pages on a device taken to have no flat draws
@@ -44,7 +47,7 @@ fn pack_terrain_ids() {
 #[ignore = "daily"]
 fn pack_terrain_ids_without_flat_draws() {
     run_daily(
-        "pack_terrain_ids_without_flat_draws",
+        this_test!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_without_flat,
     );
@@ -56,7 +59,7 @@ fn pack_terrain_ids_without_flat_draws() {
 #[ignore = "daily"]
 fn pack_terrain_ids_from_the_stream() {
     run_daily(
-        "pack_terrain_ids_from_the_stream",
+        this_test!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -755,38 +758,34 @@ fn run_daily(test: &str, env: &[(&str, &str)], fixture: Fixture) {
 
     // Keep the event loop and every writable home in a fresh process.
     let scratch = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--ignored", "--nocapture"])
-        .current_dir(scratch.path())
-        .env(OUTPUT, scratch.path().join("output"))
-        .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("SUNRISE_NO_AUDIO", "1")
-        .env("SUNRISE_TELEMETRY_URL", "off")
-        .envs(env.iter().copied());
-    for name in [
-        "SUNRISE_HOME",
-        "SUNRISE_LAUNCHER_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "SUNRISE_LAUNCHER_TRASH",
-        "SUNRISE_LAUNCHER_CLIPBOARD",
-        "SUNRISE_LAUNCHER_DESKTOP",
-    ] {
-        let home = scratch.path().join(name);
-        std::fs::create_dir(&home).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    child_test::run_ignored(test, |command| {
+        command
+            .current_dir(scratch.path())
+            .env(OUTPUT, scratch.path().join("output"))
+            .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("SUNRISE_NO_AUDIO", "1")
+            .env("SUNRISE_TELEMETRY_URL", "off")
+            .envs(env.iter().copied());
+        for name in [
+            "SUNRISE_HOME",
+            "SUNRISE_LAUNCHER_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "SUNRISE_LAUNCHER_TRASH",
+            "SUNRISE_LAUNCHER_CLIPBOARD",
+            "SUNRISE_LAUNCHER_DESKTOP",
+        ] {
+            let home = scratch.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            command.env(name, home);
         }
-        command.env(name, home);
-    }
-    assert!(
-        command.status().unwrap().success(),
-        "terrain id fixture {test} failed"
-    );
+    });
 }
 
 fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
