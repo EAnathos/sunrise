@@ -21,18 +21,18 @@ if "metadata" in sys.argv:
     print(json.dumps({"workspace_members": ["member"]}))
     sys.exit(0)
 with open(os.environ["CALLS"], "a") as calls:
-    calls.write("native\\n" if "--workspace" in sys.argv else "server\\n")
+    calls.write("native\\n" if "--workspace" in sys.argv else "server-lib\\n" if "--lib" in sys.argv else "server-targets\\n")
 if "--workspace" in sys.argv:
     print(json.dumps({"reason": "compiler-message", "package_id": "member", "message": {
         "level": "warning", "rendered": "warning: native lint\\n"}}))
 ''')
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], CALLS=str(Path(directory) / "calls"))
-            command = (f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n'
-                       f'{pr_ready.CI_CLIPPY_SERVER} || status=$?\nexit "$status"')
+            server = "\n".join(f"{command} || status=$?" for command in pr_ready.CI_CLIPPY_SERVER)
+            command = f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{server}\nexit "$status"'
             result = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertEqual(Path(env["CALLS"]).read_text(), "native\nserver\n")
+            self.assertEqual(Path(env["CALLS"]).read_text(), "native\nserver-lib\nserver-targets\n")
 
     def test_rendering_exit_status_and_flags(self):
         with tempfile.TemporaryDirectory() as directory:

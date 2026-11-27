@@ -35,7 +35,8 @@ SURFACE_DEPENDENCIES = {
     "sunrise-mod-vocab": {"sunrise-mod-api", "sunrise-mod-api-macros"},
 }
 MODS = ""
-CLIPPY = f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\nexit "$status"'
+SERVER_CLIPPY = "\n".join(f"{command} || status=$?" for command in pr_ready.CI_CLIPPY_SERVER)
+CLIPPY = f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{SERVER_CLIPPY}\nexit "$status"'
 
 
 def args(host="local", quick=False, harnesses=False):

@@ -412,22 +412,27 @@ jobs:
             j_server=""
           fi
 
+          run_server_lint() {
+            local jobs_arg=$1 status=0
+            python3 tools/ci/check_warnings.py cargo clippy $jobs_arg --keep-going --target-dir target/server-lint \
+              -p sunrise-client --lib --no-default-features || status=$?
+            python3 tools/ci/check_warnings.py cargo clippy $jobs_arg --keep-going --target-dir target/server-lint \
+              -p sunrise-game -p sunrise-mod-host -p sunrise-gameplay -p sunrise-gameplay-common --all-targets --no-default-features || status=$?
+            return "$status"
+          }
+
           status_native=0
           status_server=0
 
           if [ -n "$j_server" ]; then
-            python3 tools/ci/check_warnings.py cargo clippy $j_server --keep-going --target-dir target/server-lint \
-              -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --no-default-features \
-              > "$RUNNER_TEMP/server-lint.log" 2>&1 &
+            run_server_lint "$j_server" > "$RUNNER_TEMP/server-lint.log" 2>&1 &
             server_pid=$!
 
             python3 tools/ci/check_warnings.py cargo clippy $j_native --keep-going --workspace --all-targets || status_native=$?
             wait "$server_pid" || status_server=$?
           else
             python3 tools/ci/check_warnings.py cargo clippy --keep-going --workspace --all-targets || status_native=$?
-            python3 tools/ci/check_warnings.py cargo clippy --keep-going --target-dir target/server-lint \
-              -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --no-default-features \
-              > "$RUNNER_TEMP/server-lint.log" 2>&1 || status_server=$?
+            run_server_lint "" > "$RUNNER_TEMP/server-lint.log" 2>&1 || status_server=$?
           fi
 
           if [ "$status_native" -eq 0 ]; then
