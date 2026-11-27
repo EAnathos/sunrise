@@ -321,7 +321,7 @@ impl Game<'_> {
             bounds: self
                 .player
                 .as_ref()
-                .filter(|p| !self.lan_acting_fake && !self.spectator() && !p.health.dead_or_dying())
+                .filter(|_| !self.lan_acting_fake && !self.spectator())
                 .map(PlayerMotion::bounds),
             borrowed: true,
         };

@@ -250,18 +250,30 @@ pub(super) fn guest_within_entity_range(
     let range = if g.creative() { 5.0 } else { 3.0 } + buffer;
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < range * range
 }
+/// `EntityGetter.isUnobstructed`'s player: placed in its level and not a spectator. A dead
+/// guest still blocks until its respawn removes the body (`LivingEntity.blocksBuilding`).
 fn building_player(g: &sunrise_client::lan::guest::Guest) -> BuildingPlayer {
     BuildingPlayer {
         conn: Some(g.conn),
         dimension: Dim::from_id(&g.dimension),
-        bounds: (g.participates_in_player_simulation()
-            && g.placed
-            && g.loaded
-            && !g.dead
-            && !g.spectator())
-        .then(|| g.bounds()),
+        bounds: (g.participates_in_player_simulation() && g.placed && g.loaded && !g.spectator())
+            .then(|| g.bounds()),
         borrowed: false,
     }
+}
+
+/// The boxes of the hub's players that block placing in `dimension`, where they are now: what
+/// the guests' turns see through `BuildingPlayers`, for a caller outside a turn.
+pub(in crate::game) fn hub_building_boxes(
+    host: &LanHost,
+    dimension: Dim,
+) -> impl Iterator<Item = sunrise_core::geometry::Aabb> + '_ {
+    host.hub
+        .guests
+        .simulation_iter()
+        .map(building_player)
+        .filter(move |p| p.dimension == dimension)
+        .filter_map(|p| p.bounds)
 }
 
 thread_local! {

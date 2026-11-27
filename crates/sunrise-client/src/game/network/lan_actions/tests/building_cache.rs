@@ -156,12 +156,75 @@ fn a_teleported_guest_blocks_where_it_went_not_where_the_tick_began() {
 
 #[test]
 #[ignore = "daily"]
-fn a_guest_killed_mid_tick_no_longer_blocks() {
-    // The kill takes its health; the guest dies in its own turn of the tick.
+fn a_guest_killed_mid_tick_still_blocks() {
+    // The kill takes its health; the guest dies in its own turn of the tick. A dead player stays
+    // in the level, and blocks building (`EntityGetter.isUnobstructed`), until it respawns.
     let (before, cached, fresh) = the_mover_changed_mid_tick("kill Mover", true);
     assert!(mover_at(&before, 8.5));
-    assert!(!mover_at(&cached, 8.5));
+    assert!(mover_at(&cached, 8.5));
     assert_eq!(cached, fresh);
+}
+
+/// The hub's boxes for a caller outside any turn (hub-owned bodies).
+fn hub_boxes(game: &Game<'_>) -> Boxes {
+    crate::game::lan_actions::hub_building_boxes(game.lan.as_ref().unwrap(), Dim::Overworld)
+        .map(|b| (b.min_position().components(), b.max_position().components()))
+        .collect()
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_blocks_outside_a_turn_and_a_spectator_does_not() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let mover = |game: &mut Game<'_>, change: fn(&mut Guest)| {
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update_connection(2, change)
+            .unwrap();
+    };
+    assert!(mover_at(&hub_boxes(&game), 8.5));
+    mover(&mut game, |g| g.dead = true);
+    assert!(mover_at(&hub_boxes(&game), 8.5), "dead, not yet respawned");
+    mover(&mut game, |g| g.game_mode = 3);
+    assert!(!mover_at(&hub_boxes(&game), 8.5), "a dead spectator");
+    mover(&mut game, |g| {
+        g.game_mode = 0;
+        g.placed = false;
+    });
+    assert!(!mover_at(&hub_boxes(&game), 8.5), "a removed body");
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_dead_host_blocks_a_guests_turn_and_a_spectator_host_does_not() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.player.as_mut().unwrap().health.dead = true;
+    assert!(mover_at(&seen_by_builder(&mut game), 2.5), "dead host");
+    game.set_mode_id(3);
+    assert!(
+        !mover_at(&seen_by_builder(&mut game), 2.5),
+        "spectator host"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_blocks_a_turn_nested_in_its_own() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    assert!(game.run_command("kill Mover"));
+    let seen = game
+        .as_guest(2, |g| {
+            g.as_guest(3, |g| g.lan_building_boxes.boxes(Dim::Overworld))
+        })
+        .flatten()
+        .unwrap();
+    assert!(mover_at(&seen, 8.5), "the dead outer body");
 }
 
 #[test]

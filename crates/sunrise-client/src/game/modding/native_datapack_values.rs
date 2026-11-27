@@ -910,11 +910,11 @@ impl<'g> Game<'g> {
         })
     }
 
-    /// `EntityGetter.isUnobstructed(null, Shapes.block().move(pos))`: checks every live
-    /// non-spectator player (including LAN guests and dedicated-server players) and every
-    /// `blocksBuilding` entity in `level` (active or parked). Mobs come from the level's entity
-    /// lookup by the cell's box, as `EntityGetter.getEntities(source, shape.bounds())` does,
-    /// not from a walk over every mob.
+    /// `EntityGetter.isUnobstructed(null, Shapes.block().move(pos))`: checks every placed
+    /// non-spectator player, a dead one until it respawns (including LAN guests and
+    /// dedicated-server players), and every `blocksBuilding` entity in `level` (active or
+    /// parked). Mobs come from the level's entity lookup by the cell's box, as
+    /// `EntityGetter.getEntities(source, shape.bounds())` does, not from a walk over every mob.
     fn is_datapack_block_unobstructed(
         &self,
         level: LevelRef,
@@ -965,12 +965,7 @@ impl<'g> Game<'g> {
                     return Ok(false);
                 }
             } else if let Some(host) = self.lan.as_ref()
-                && host
-                    .hub
-                    .guests
-                    .simulation_iter()
-                    .filter(|g| g.dimension == dim_id && g.loaded && !g.dead && !g.spectator())
-                    .any(|g| obstructs(g.bounds()))
+                && crate::game::lan_actions::hub_building_boxes(host, dim).any(&mut obstructs)
             {
                 return Ok(false);
             }
@@ -1794,6 +1789,19 @@ mod tests {
                         guest.game_mode = 3;
                     });
                     assert_eq!(unobstructed.test(game, level, [14, 65, 14]), Ok(true));
+                    // A dead guest stays in the level until it respawns; a dead spectator does not.
+                    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                        guest.game_mode = 0;
+                        guest.dead = true;
+                    });
+                    assert_eq!(unobstructed.test(game, level, [14, 65, 14]), Ok(false));
+                    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                        guest.game_mode = 3;
+                    });
+                    assert_eq!(unobstructed.test(game, level, [14, 65, 14]), Ok(true));
+                    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                        guest.dead = false;
+                    });
                     game.player = saved_player;
                     // Parked server dimension entities are checked lazily too.
                     let back = game.dim;

@@ -162,7 +162,7 @@ mod tests {
         );
         assert_eq!(xs(&restored, Dim::Overworld), [0.0]);
         assert_eq!(xs(&restored, Dim::Nether), [25.0]);
-        // Death, spectator mode, and unloaded bodies provide no building box.
+        // Spectator mode and unloaded bodies provide no building box.
         let mut inactive = player(Some(2), 25.0, Dim::Nether, false);
         inactive.bounds = None;
         let restored = restored.for_turn(1, None, shared(vec![inactive]));

@@ -2852,9 +2852,9 @@ struct GameLevel<'w> {
     player_box: Option<([f64; 3], [f64; 3])>,
     /// The LAN guests in this level who trigger blocks (not spectators).
     guest_boxes: Vec<([f64; 3], [f64; 3])>,
-    /// Other players that block placement during a guest turn, including live
-    /// ancestor bodies; None outside one, where `guest_boxes` are those players.
-    building_player_boxes: Option<Vec<([f64; 3], [f64; 3])>>,
+    /// The other players that block placement, dead ones included (not spectators):
+    /// during a guest turn with the live ancestor bodies.
+    building_player_boxes: Vec<([f64; 3], [f64; 3])>,
     player_collision: Option<PlayerCollision>,
     /// Minecart boxes (detector rails).
     cart_boxes: Vec<([f64; 3], [f64; 3])>,
@@ -3040,11 +3040,7 @@ impl GameLevel<'_> {
         let b = self.entities();
         self.player_box
             .iter()
-            .chain(
-                self.building_player_boxes
-                    .as_ref()
-                    .unwrap_or(&self.guest_boxes),
-            )
+            .chain(&self.building_player_boxes)
             .map(boxed)
             .chain(b.mobs.iter().filter(|m| !m.removed).map(Mob::bounds))
             .chain(
@@ -5807,10 +5803,16 @@ impl Game<'_> {
                 })
                 .collect();
             let guest_boxes = self.lan_block_trigger_boxes();
-            let building_player_boxes = self
-                .lan_acting
-                .is_some()
-                .then(|| self.lan_building_boxes.boxes(self.dim));
+            let building_player_boxes = if self.lan_acting.is_some() {
+                self.lan_building_boxes.boxes(self.dim)
+            } else {
+                self.lan
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|host| lan_actions::hub_building_boxes(host, self.dim))
+                    .map(|b| (b.min_position().components(), b.max_position().components()))
+                    .collect()
+            };
             let fire_players: Vec<[f64; 3]> = self
                 .player
                 .iter()
