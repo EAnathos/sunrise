@@ -1545,7 +1545,8 @@ fn a_keyed_replacement_that_wraps_to_more_or_fewer_lines_keeps_the_readers_place
         6,
         true
     ));
-    assert!(chat.scroll <= 5 + 1);
+    assert_eq!(chat.scroll, 5);
+    assert_eq!(chat.lines[chat.scroll].content.plain(), "short");
     // A reader at the far end of the history: a shorter text cannot leave the scroll past the lines.
     assert!(chat.replace_keyed_with(&font, "bloodmagic", "status", Text::literal(&long), 7, true));
     chat.scroll_by(1000, true);

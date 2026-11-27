@@ -468,14 +468,15 @@ impl Chat {
         self.rewrap(font);
         let new = self.messages[index].wrapped;
         // A reader scrolled up keeps their view: a view that ends below the message's lines moves
-        // by the lines the message gained or lost, one that ends inside them stays inside, and a
-        // reader at the bottom stays there.
+        // by the lines the message gained or lost, one that ends inside them stays on one of the
+        // lines it has left (a message with none keeps the splice position), and a reader at the
+        // bottom stays there.
         self.scroll = if self.scroll == 0 {
             0
         } else if self.scroll >= newer + old {
             (self.scroll + new).saturating_sub(old)
         } else {
-            self.scroll.min(newer + new)
+            self.scroll.min(newer + new.saturating_sub(1))
         };
         if focused && self.scroll > 0 {
             self.new_since_scroll = true;
