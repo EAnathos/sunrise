@@ -185,7 +185,78 @@ pub const MIN_SECTIONS: usize = 1600;
 /// frames without one draw flat only where `for_vanilla` says.
 /// `SUNRISE_FLAT_DRAWS=1` draws every frame flat, `0` none.
 pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
-    std::env::var("SUNRISE_FLAT_DRAWS").as_deref() != Ok("0") && supported(adapter, device)
+    unavailable(adapter, device).is_none()
+}
+
+/// The first condition that keeps flat draws from existing (`wanted` is its absence).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    TurnedOff,
+    VertexStorage,
+    StorageBuffers(u32),
+    ComputeShaders,
+    BindingSize(u64),
+}
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TurnedOff => write!(f, "SUNRISE_FLAT_DRAWS=0 turns flat draws off"),
+            Self::VertexStorage => {
+                write!(f, "the VERTEX_STORAGE downlevel flag is missing")
+            }
+            Self::StorageBuffers(have) => write!(
+                f,
+                "max_storage_buffers_per_shader_stage is {have}, flat draws need at least 3"
+            ),
+            Self::ComputeShaders => {
+                write!(f, "the COMPUTE_SHADERS downlevel flag is missing")
+            }
+            Self::BindingSize(have) => write!(
+                f,
+                "max_storage_buffer_binding_size is {have} bytes, flat draws need at least {} \
+                 (the section arena's page, `arena::PAGE_BYTES`)",
+                super::arena::PAGE_BYTES
+            ),
+        }
+    }
+}
+
+/// Why this device has no flat draws, as the text `wanted` refuses with; `None` where it has them.
+pub(crate) fn unavailable(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<String> {
+    let limits = device.limits();
+    missing(
+        std::env::var("SUNRISE_FLAT_DRAWS").as_deref() == Ok("0"),
+        adapter.get_downlevel_capabilities().flags,
+        limits.max_storage_buffers_per_shader_stage,
+        limits.max_storage_buffer_binding_size,
+    )
+    .map(|m| m.to_string())
+}
+
+fn missing(
+    turned_off: bool,
+    flags: wgpu::DownlevelFlags,
+    storage_buffers: u32,
+    binding_size: u64,
+) -> Option<Missing> {
+    if turned_off {
+        return Some(Missing::TurnedOff);
+    }
+    if let Some(missing) = pages_missing(flags, storage_buffers) {
+        return Some(missing);
+    }
+    if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+        return Some(Missing::ComputeShaders);
+    }
+    (binding_size < super::arena::PAGE_BYTES).then_some(Missing::BindingSize(binding_size))
+}
+
+fn pages_missing(flags: wgpu::DownlevelFlags, storage_buffers: u32) -> Option<Missing> {
+    if !flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE) {
+        return Some(Missing::VertexStorage);
+    }
+    (storage_buffers < 3).then_some(Missing::StorageBuffers(storage_buffers))
 }
 
 /// Whether frames without a shader pack's terrain draw flat: where the backend
@@ -274,23 +345,16 @@ pub(crate) fn is_broken_intel_vulkan(info: &wgpu::AdapterInfo) -> bool {
     .any(|tag| info.name.contains(tag))
 }
 
-fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
-    let flags = adapter.get_downlevel_capabilities().flags;
-    pages_readable(adapter, device)
-        && flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
-        && device.limits().max_storage_buffer_binding_size >= super::arena::PAGE_BYTES
-}
-
 /// Whether vertex shaders can read the section arena's pages as storage: a shader pack's
 /// terrain programs then read their quad's corners from them in per-section draws too
 /// (`pack_atlas::TerrainDraws::Pages`), by set 3's three storage buffers (`pack_post::block_ids`),
 /// which flat draws' set 1 (`draw_layout`) matches in count.
 pub(crate) fn pages_readable(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
-    adapter
-        .get_downlevel_capabilities()
-        .flags
-        .contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
-        && device.limits().max_storage_buffers_per_shader_stage >= 3
+    pages_missing(
+        adapter.get_downlevel_capabilities().flags,
+        device.limits().max_storage_buffers_per_shader_stage,
+    )
+    .is_none()
 }
 
 fn storage(binding: u32, stage: wgpu::ShaderStages, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -1202,6 +1266,45 @@ impl Flat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each condition of `wanted` names itself, in the order the gate checks them, with the
+    /// device's value and the required one.
+    #[test]
+    fn flat_draws_name_their_first_missing_condition() {
+        use wgpu::DownlevelFlags as Flags;
+        let both = Flags::VERTEX_STORAGE | Flags::COMPUTE_SHADERS;
+        let page = super::super::arena::PAGE_BYTES;
+        assert_eq!(missing(false, both, 3, page), None);
+        assert_eq!(missing(true, both, 3, page), Some(Missing::TurnedOff));
+        // Turned off wins over everything else, then each condition in the gate's order.
+        assert_eq!(
+            missing(true, Flags::empty(), 0, 0),
+            Some(Missing::TurnedOff)
+        );
+        assert_eq!(
+            missing(false, Flags::empty(), 0, 0),
+            Some(Missing::VertexStorage)
+        );
+        assert_eq!(
+            missing(false, Flags::VERTEX_STORAGE, 2, 0),
+            Some(Missing::StorageBuffers(2))
+        );
+        assert_eq!(
+            missing(false, Flags::VERTEX_STORAGE, 3, 0),
+            Some(Missing::ComputeShaders)
+        );
+        assert_eq!(
+            missing(false, both, 3, page - 1),
+            Some(Missing::BindingSize(page - 1))
+        );
+        assert_eq!(
+            missing(false, Flags::COMPUTE_SHADERS, 8, page),
+            Some(Missing::VertexStorage)
+        );
+        let text = Missing::BindingSize(page - 1).to_string();
+        assert!(text.contains(&(page - 1).to_string()) && text.contains(&page.to_string()));
+        assert!(Missing::StorageBuffers(2).to_string().contains("is 2"));
+    }
 
     #[test]
     fn adreno_draws_flat_under_dx12_only() {
