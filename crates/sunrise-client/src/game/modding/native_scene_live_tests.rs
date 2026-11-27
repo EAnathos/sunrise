@@ -201,24 +201,40 @@ fn run(game: &mut super::Game<'_>, scene: &Scene, ticks: impl IntoIterator<Item 
 
 #[test]
 #[ignore = "daily"]
-fn a_scene_of_blocks_alone_keeps_no_state_and_reads_no_clock() {
-    crate::game::native_entity_refs::tests::with_client_game(|game| {
-        let blocks = vec![mod_api::SceneBlock::new([0, 0, 0], lit_furnace(game), None)];
-        let alone = Scene::new(blocks.clone());
-        let (result, drawn) = draw(game, &alone, view());
-        assert_eq!(result, Ok(()));
-        assert!(drawn > 0, "the furnace is drawn");
-        assert_eq!(game.live_scenes.borrow().len(), 0);
-        let still =
-            Scene::new(blocks).with_clock(SceneClock::new(3, 40, 0.5).animate_blocks(false));
-        assert_eq!(draw(game, &still, view()), (Ok(()), drawn));
-        assert_eq!(
-            game.live_scenes.borrow().len(),
-            0,
-            "a clock that animates nothing"
-        );
-        assert_eq!(game.scene_tick("", 3), None);
-    });
+fn a_blocks_only_scene_validates_view_and_clock_without_keeping_state() {
+    crate::game::in_own_process(
+        "game::native_scene_live_tests::a_blocks_only_scene_validates_view_and_clock_without_keeping_state",
+        || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let empty = Scene::new(Vec::new());
+                let mut bad_view = view();
+                bad_view.center[0] = f32::NAN;
+                assert_eq!(draw(game, &empty, bad_view), (Err(SceneError::BadView), 0));
+                let bad_clock =
+                    empty.with_clock(SceneClock::new(3, 40, f32::NAN).animate_blocks(false));
+                assert_eq!(
+                    draw(game, &bad_clock, view()),
+                    (Err(SceneError::BadClock), 0)
+                );
+
+                let blocks = vec![mod_api::SceneBlock::new([0, 0, 0], lit_furnace(game), None)];
+                let alone = Scene::new(blocks.clone());
+                let (result, drawn) = draw(game, &alone, view());
+                assert_eq!(result, Ok(()));
+                assert!(drawn > 0, "the furnace is drawn");
+                assert_eq!(game.live_scenes.borrow().len(), 0);
+                let still = Scene::new(blocks)
+                    .with_clock(SceneClock::new(3, 40, 0.5).animate_blocks(false));
+                assert_eq!(draw(game, &still, view()), (Ok(()), drawn));
+                assert_eq!(
+                    game.live_scenes.borrow().len(),
+                    0,
+                    "a clock that animates nothing"
+                );
+                assert_eq!(game.scene_tick("", 3), None);
+            });
+        },
+    );
 }
 
 #[test]
