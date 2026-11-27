@@ -1,1 +1,2 @@
+sunrise-client-render gfx::mod_pipelines::tests::prepared_oit_run_range_keeps_its_position_after_a_rejected_run lib daily gpu
 sunrise-client-render gfx::mod_pipelines::tests::prepared_run_range_keeps_its_position_after_a_rejected_run lib daily gpu

@@ -4366,14 +4366,20 @@ impl ModPipelines {
             pass,
             stage_idx,
             indices,
-            ranges.into_iter().flat_map(|r| {
-                let start = (r.start as usize).min(self.oit_runs.len());
-                let end = (r.end as usize).min(self.oit_runs.len());
-                self.oit_runs[start..end]
-                    .iter()
-                    .filter(move |run| run.stage == stage_idx)
-            }),
+            ranges
+                .into_iter()
+                .flat_map(|range| self.prepared_oit_runs(range, stage_idx)),
         );
+    }
+
+    fn prepared_oit_runs(
+        &self,
+        range: std::ops::Range<u32>,
+        stage_idx: usize,
+    ) -> impl Iterator<Item = &Run> {
+        submitted_range(&self.oit_runs, range, |run| run.submitted_index)
+            .iter()
+            .filter(move |run| run.stage == stage_idx)
     }
 
     /// Draw prepared OIT unified pipeline draws for `stage` and the given draw-index ranges.
@@ -8118,6 +8124,66 @@ void main() {
         assert_eq!(result, [64, 0, 0, 255]);
     }
 
+    const OIT_DEPTH_SAMPLE: &str = "#version 330
+#include <minecraft:oit.glsl>
+uniform sampler2D DepthTex;
+in vec2 vUv;
+#ifndef OIT_ALPHA_ONLY
+out vec4 fragColor;
+#endif
+void main() {
+    vec4 color = vec4(0.8, 0.0, 0.0, texture(DepthTex, vUv).r);
+#ifdef OIT_ALPHA_ONLY
+    executeAlphaOnlyPhase(gl_FragCoord.z, color.a);
+#else
+#ifdef OIT_ACCUMULATE
+    color = sampleColorForAccumulation(color);
+#endif
+    fragColor = color;
+#endif
+}";
+
+    #[test]
+    #[ignore = "daily"]
+    fn prepared_oit_run_range_keeps_its_position_after_a_rejected_run() {
+        use super::super::oit::Stage;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let (device, queue) = crate::gfx::test_gpu::oit_device()
+            .expect("prepared OIT run range needs a GPU device with Improved Transparency");
+        let (set, quad, _) = sampled_quad_setup(OIT_DEPTH_SAMPLE, true);
+        let mut pipelines = ModPipelines::new(&device, (wgpu::TextureFormat::Rgba8Unorm, false));
+        pipelines.build(&device, &set, None).unwrap();
+        let vertices = quad.repeat(2);
+        pipelines.prepare(
+            &device,
+            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &Batch {
+                set: Some(&set),
+                oit_runs: &RUNS_WITH_MISSING_SLOT,
+                oit_vertices: &vertices,
+                modifier_defs: Some(&[]),
+                ..Default::default()
+            },
+            view_proj(),
+            [SIZE, SIZE],
+            None,
+        );
+        let depth = Stage::DepthBounds as usize;
+        let mut selected = pipelines.prepared_oit_runs(1..2, depth);
+        let run = selected
+            .next()
+            .expect("the second submitted OIT run must be selected");
+        assert_eq!((run.slot, run.quads.clone()), (0, 1..2));
+        assert!(selected.next().is_none());
+        assert!(pipelines.prepared_oit_runs(0..1, depth).next().is_none());
+        assert!(
+            pipelines
+                .prepared_oit_runs(1..2, Stage::Accumulate as usize)
+                .next()
+                .is_none()
+        );
+    }
+
     #[test]
     #[ignore = "daily"]
     fn a_late_masked_oit_draw_gets_groups_for_the_existing_targets_and_draws() {
@@ -8139,25 +8205,7 @@ void main() {
             .unwrap();
         let (id, view) = targets.resolve_depth(None, handle).unwrap();
         clear_depth_to_a_quarter(&device, &queue, &view);
-        const FRAGMENT: &str = "#version 330
-#include <minecraft:oit.glsl>
-uniform sampler2D DepthTex;
-in vec2 vUv;
-#ifndef OIT_ALPHA_ONLY
-out vec4 fragColor;
-#endif
-void main() {
-    vec4 color = vec4(0.8, 0.0, 0.0, texture(DepthTex, vUv).r);
-#ifdef OIT_ALPHA_ONLY
-    executeAlphaOnlyPhase(gl_FragCoord.z, color.a);
-#else
-#ifdef OIT_ACCUMULATE
-    color = sampleColorForAccumulation(color);
-#endif
-    fragColor = color;
-#endif
-}";
-        let (set, quad, sampler) = sampled_quad_setup(FRAGMENT, true);
+        let (set, quad, sampler) = sampled_quad_setup(OIT_DEPTH_SAMPLE, true);
         let vbytes = bytemuck::cast_slice(&quad);
         let mut sampler_layout = SamplerLayout::default();
         sampler_layout.record(0, &sampler, view.texture().format(), true);
