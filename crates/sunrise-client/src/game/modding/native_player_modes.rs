@@ -158,7 +158,7 @@ mod tests {
                     .hub
                     .update_guest(conn, |g| g.permission = permission)
                     .unwrap();
-                let player = game.player(conn).unwrap();
+                let player = game.player(u128::from(conn)).unwrap();
                 let mut abilities = player.abilities(game).unwrap();
                 abilities.instabuild = instabuild;
                 assert!(player.set_abilities(game, abilities));
