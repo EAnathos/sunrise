@@ -211,6 +211,21 @@ mod texture_atlas_stitched_tests {
         Identifier::parse(text).unwrap()
     }
 
+    /// Starts a selection reload and drives it to its end.
+    fn reload_selection(game: &mut super::Game<'_>) {
+        game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
+            .unwrap();
+        let started = std::time::Instant::now();
+        while game.pack_reload.is_some() {
+            assert!(
+                started.elapsed().as_secs() < 300,
+                "the reload never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            game.drive_pack_reload();
+        }
+    }
+
     /// A mod's sprite source: a 2x2 block sprite no model names, and a GUI sprite one pixel
     /// wider each time the GUI atlas is asked, so a reload's answer differs from the first load's.
     #[derive(Default)]
@@ -397,17 +412,7 @@ mod texture_atlas_stitched_tests {
                         game.gui_sprite(&id("marker:first_only")).map(|s| s.size),
                         Some([2, 2])
                     );
-                    game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
-                        .unwrap();
-                    let started = std::time::Instant::now();
-                    while game.pack_reload.is_some() {
-                        assert!(
-                            started.elapsed().as_secs() < 300,
-                            "the reload never finished"
-                        );
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        game.drive_pack_reload();
-                    }
+                    reload_selection(game);
                     let marker = marker.lock().unwrap();
                     assert!(marker.block.is_some(), "published again after the reload");
                     assert_eq!(
@@ -456,17 +461,7 @@ mod texture_atlas_stitched_tests {
                 assert_eq!(game.gui_sprite(&id("gui/no_such_sprite")), None);
                 // F3+T: the reload stages on a worker and applies here.
                 kept.lock().unwrap().atlases.clear();
-                game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
-                    .unwrap();
-                let started = std::time::Instant::now();
-                while game.pack_reload.is_some() {
-                    assert!(
-                        started.elapsed().as_secs() < 300,
-                        "the reload never finished"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    game.drive_pack_reload();
-                }
+                reload_selection(game);
                 let kept = kept.lock().unwrap();
                 assert_eq!(kept.atlases, [TextureAtlas::Blocks, TextureAtlas::Gui]);
                 assert_eq!(
@@ -693,14 +688,9 @@ mod block_tint_color_tests {
             let water = registry.default_state("minecraft:water").unwrap();
             use std::sync::Arc;
             use sunrise_assets::resource_source::{ResourceRoot, ResourceSource};
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local")
-                .join(format!(
-                    "tint-fixture-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                ));
+            // Removed when the test ends, a failed assertion included.
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().to_owned();
             let write = |path: &str, bytes: &[u8]| {
                 let path = root.join(path);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -801,7 +791,6 @@ mod block_tint_color_tests {
                 assert_eq!(untinted.unwrap_or(0xFFFFFF), 0xFFFFFF);
                 assert_eq!(game.block_tint_color(water, 1, pos), None);
             }
-            std::fs::remove_dir_all(root).unwrap();
         });
     }
 }
