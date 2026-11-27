@@ -1283,6 +1283,40 @@ mod tests {
     }
 
     #[test]
+    fn the_completed_manifest_sets_the_sdks_mixins_and_keeps_every_other_field() {
+        let source = |mixins: &str| {
+            format!(
+                "# A modder's description\nid = 'example'\nname = 'Example'\nversion = '0.1.0'\n\
+                 description = 'Kept as written'\nauthors = ['Ada']\napi = '0.2'\n\
+                 capabilities = ['registries']\n\n[native] # native settings\ngame = '26.3'\n\
+                 sunrise = '{OLD_BUILD}' # pinned game\n{mixins}\n[[native.mixin]]\nid = 'tick'\n\
+                 kind = 'HEAD'\ntarget = 'game::tick'\nhelper = 'src/tick.rs'\n"
+            )
+        };
+        let table = |text: &str| text.parse::<toml::Table>().unwrap();
+        let rev = "fedcba9876543210fedcba9876543210fedcba98";
+        let expected = table(&source(&format!("mixins = '{rev}'")));
+        // Omitted by the source: the SDK's revision is added.
+        let completed = completed_manifest(&source(""), Some(rev)).unwrap();
+        assert_eq!(table(&completed), expected);
+        assert!(
+            completed.contains("# A modder's description"),
+            "{completed}"
+        );
+        // Pinned to another revision by the source: the SDK's replaces it.
+        let other = format!("mixins = '{}'", "a".repeat(40));
+        let completed = completed_manifest(&source(&other), Some(rev)).unwrap();
+        assert_eq!(table(&completed), expected);
+        // No SDK revision, no change; and a project with no [native] table gains no mixins.
+        let completed = completed_manifest(&source(""), None).unwrap();
+        assert_eq!(table(&completed), table(&source("")));
+        let content =
+            "id = 'example'\nname = 'Example'\nversion = '0.1.0'\napi = '0.2'\ncapabilities = []\n";
+        let completed = completed_manifest(content, Some(rev)).unwrap();
+        assert_eq!(table(&completed), table(content));
+    }
+
+    #[test]
     fn the_native_template_packs_into_an_smod_the_registry_accepts() {
         let dir = std::env::temp_dir().join(format!("sunrise-mod-native-{}", std::process::id()));
         let path = dir.join("machine-mod");
