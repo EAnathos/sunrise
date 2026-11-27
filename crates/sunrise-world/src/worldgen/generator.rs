@@ -2400,17 +2400,12 @@ where
         self.noise_column(x, z, &mut visit);
         let (height, state) = top?;
         // A superflat surface is its top layer, with its one biome.
-        if self.flat.is_some() {
-            let biome = self
-                .source
-                .possible_biomes()
-                .into_iter()
-                .find_map(|name| self.data.biome_id(name))?;
+        if let Some(flat) = &self.flat {
             return Some(SurfaceSample {
                 height,
                 state,
                 water,
-                biome,
+                biome: flat.biome?,
             });
         }
         let y = height - 1;
