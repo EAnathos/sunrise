@@ -247,10 +247,16 @@ impl FeatureCatalog {
                 if names.is_empty() {
                     return Ok(serde_json::to_string(&format!("#{tag}"))?);
                 }
-                names
+                // Bound members are already names: visit and resolve each as
+                // `expand_placed` does a string, without a JSON list first.
+                let expanded = names
                     .iter()
-                    .map(|name| raw(serde_json::to_string(name)?))
-                    .collect::<Result<Vec<_>, DecodeError>>()?
+                    .map(|name| {
+                        work.visit(depth + 1)?;
+                        raw(self.named(name, true, depth + 1, work)?)
+                    })
+                    .collect::<Result<Vec<_>, DecodeError>>()?;
+                return Ok(serde_json::to_string(&expanded)?);
             } else {
                 vec![value.to_owned()]
             }
