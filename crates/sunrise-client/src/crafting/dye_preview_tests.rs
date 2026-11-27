@@ -67,3 +67,25 @@ fn the_dye_recipe_preview_follows_the_dye_ingredients_resolved_stacks_in_order()
     };
     assert_eq!(inputs[1].shown.as_ref().map(Vec::len), Some(2));
 }
+
+#[test]
+fn only_a_stack_with_the_dye_component_is_shown_as_a_dye_and_dyes() {
+    let recipe = Special::Dye {
+        target: Ingredient::of(vec!["test:cloth".into()]),
+        dye: Ingredient::of(vec!["test:ruby".into(), "test:cloth".into()]),
+        result: Template::parse(&json!("minecraft:leather_boots")).unwrap(),
+    };
+    let displays = recipe.book_displays(&items());
+    let dyed: Vec<_> = displays[0]
+        .variants
+        .iter()
+        .map(|stack| stack.data().unwrap().dyed_color)
+        .collect();
+    assert_eq!(dyed, [Some(0xB02E26)]);
+    let shown: Vec<_> = displays[0]
+        .stacks
+        .iter()
+        .map(|(index, stacks)| (*index, stacks.iter().map(|s| s.item.to_string()).collect()))
+        .collect::<Vec<(usize, Vec<String>)>>();
+    assert_eq!(shown, [(1, vec!["test:ruby".to_owned()])]);
+}
