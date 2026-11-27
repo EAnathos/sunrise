@@ -1,0 +1,1 @@
+sunrise-client game::native_block_entity_draw::tests::draw_block_stays_within_the_scopes_quad_budget lib daily child-process

@@ -4106,6 +4106,52 @@ mod tests {
         });
     }
 
+    /// `Game::native_draw_block` is admitted by the draw's quad scope as `native_draw_model`
+    /// is: a scope at its budget takes none of the block's faces and records nothing, and one
+    /// with room for part of it takes the faces that fit, whole quads only.
+    #[test]
+    #[ignore = "daily"]
+    fn draw_block_stays_within_the_scopes_quad_budget() {
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::native_block_entity_draw::tests::draw_block_stays_within_the_scopes_quad_budget",
+            "SUNRISE_BLOCK_DRAW_BUDGET_CHILD",
+            &["case"],
+        ) {
+            return;
+        }
+        use super::super::api_values::TryIntoEngine;
+        use mod_api::{BlockState, HostBlockStates, StateConstraint};
+        use sunrise_client::gfx::EntityQuadCapacity;
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let log_key = game.block_key("minecraft:oak_log").expect("oak_log key");
+            let log = BlockState::of(
+                &game.block_states(),
+                log_key,
+                &[StateConstraint::new("axis", "y")],
+            )
+            .expect("oak_log[axis=y]");
+            let log: BlockStateId = log.try_into_engine(&()).expect("engine id");
+            let capacity =
+                EntityQuadCapacity::from_max_buffer_size(EntityQuadCapacity::VERTEX_QUAD_BYTES * 8);
+
+            let mut roomy = draw().with_quad_budget(capacity, 0);
+            assert!(game.native_draw_block(&mut roomy, log));
+            assert_eq!(roomy.vertices.len(), 24, "an upright oak_log has 6 faces");
+
+            let mut full = draw().with_quad_budget(capacity, 8);
+            assert!(game.native_draw_block(&mut full, log));
+            assert!(
+                full.vertices.is_empty(),
+                "a scope at its budget records nothing"
+            );
+
+            let mut two = draw().with_quad_budget(capacity, 6);
+            assert!(game.native_draw_block(&mut two, log));
+            assert_eq!(two.vertices.len(), 8, "the two faces that fit");
+        });
+    }
+
     #[test]
     fn the_pose_stack_turns_about_its_pivot_and_pops_back() {
         let mut d = draw();
