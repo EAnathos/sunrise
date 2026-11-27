@@ -10,11 +10,10 @@ use sunrise_client::chunk::Chunk;
 use sunrise_world::registry::BlockStateId;
 
 impl Game<'_> {
-    /// For a client mod: what each block (`minecraft:grass_block`, `oak_log[axis=x]`; properties left out take the
-    /// block's default) draws on each of its six sides, as the mesher bakes its model: each face's sprite (array and
-    /// layer, as `WorldDrawn::block_sprites` cuts them), where it lies on the side, how its texture runs across it,
-    /// its tint source and whether it is cut out, translucent or animated; its particle sprite; whether it is a plain
-    /// cube. None for a block the game does not know. The model is the state's first random variant. API
+    /// For a client mod: what each resolved block state draws on its six sides, as the mesher bakes its model: each
+    /// face's sprite (array and layer, as `WorldDrawn::block_sprites` cuts them), where it lies on the side, how its
+    /// texture runs across it, its tint source and whether it is cut out, translucent or animated; its particle
+    /// sprite; whether it is a plain cube. None for a block the game does not know. The model is the state's first random variant. API
     /// 380.
     pub(super) fn block_sprites(
         &self,
@@ -42,8 +41,10 @@ impl Game<'_> {
             .map_or(u32::MAX, |r| r.sprite_split());
         (atlas, split)
     }
-    /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
-    /// model uses. API 380.
+    /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`) in the blocks
+    /// atlas, none for one it lacks. The blocks atlas holds the sprites block models name and every sprite a
+    /// mod's sprite source made in it, though no model names it; a sprite only the items atlas lists is not
+    /// in it. API 380.
     pub(super) fn texture_sprites(&self, textures: &[&str]) -> Vec<Option<SpriteRef>> {
         let (atlas, split) = self.sprite_atlas_and_split();
         textures

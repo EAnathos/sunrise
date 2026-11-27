@@ -240,7 +240,7 @@ pub trait ClientRenderClientHost {
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
-    /// sprite): ask `native_block_sprites` again then. API 380.
+    /// sprite): ask `block_sprites` and `texture_sprites` again then. API 380.
     fn block_sprites_version(&self) -> u64;
     /// Side: client.
     /// Allocate retained GPU vertex buffer(s) and an optional index buffer (`GpuBuffer`),

@@ -148,8 +148,8 @@ pub trait EntityRenderer: Send + Sync + 'static {
     /// `item`, `model_part`) under its pose stack, which starts at the entity's position, not
     /// turned: turn it by `entity.yaw` and `entity.pitch` as the model needs. `draw` also has
     /// the partial tick, the game time and the entity's light. Asked once a frame for each entity
-    /// of the type in view; a general entity is drawn only after its first synced attachment
-    /// generation is published. What this method draws replaces the type's own drawing. A frame
+    /// of the type in view; a general entity is drawn from the attachment snapshot its row holds that
+    /// frame, with no wait for a first synced generation. What this method draws replaces the type's own drawing. A frame
     /// is drawn afresh: `draw.keep()` does nothing here. `Ok(())` keeps what it drew. On an `Err`,
     /// what it drew this frame is rolled back, the error is logged as a warning, that draw falls
     /// back to what the type would draw without a registered renderer, and the renderer stays
@@ -167,10 +167,17 @@ pub trait EntityRenderer: Send + Sync + 'static {
 /// The entity renderer registry `register_entity_renderers` hands out: NeoForge's
 /// `EntityRenderersEvent.RegisterRenderers`.
 pub trait EntityRenderers {
-    /// `registerEntityRenderer(type, provider)`: `renderer` draws every entity of the type
-    /// `entity_type` (`mymod:bolt`). A later registration for a type replaces the earlier one,
-    /// whichever mod made it. A type the game does not know is logged with its id when resources
-    /// load, and nothing is drawn by it.
+    /// `registerEntityRenderer(type, provider)`: `renderer` draws the entities of the type
+    /// `entity_type` (`mymod:bolt`) that a draw route of the game reads a registration for: a
+    /// content mod's thrown types, living types drawn as mobs (not `minecraft:player`), primed
+    /// TNT, experience orbs, paintings, item frames and glow item frames, and a mod's general
+    /// entity types. A type of any other entity family is accepted without a message and keeps
+    /// its own drawing; the renderer is never called for it. A later registration for a type
+    /// replaces the earlier one, whichever mod made it. An id that names no entity type is logged
+    /// when resources load, and nothing is drawn by it.
+    ///
+    /// A general entity type has no drawing of its own: its entities draw nothing without a
+    /// renderer.
     fn register(&mut self, entity_type: String, renderer: Arc<dyn EntityRenderer>);
 }
 

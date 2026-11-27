@@ -283,7 +283,8 @@ pub trait BlockEntityDrawContext {
     fn view(&self) -> &WorldRenderView<'_> {
         unimplemented!("BlockEntityDrawContext::view")
     }
-    /// The frame's partial tick, 0 to 1 (`BlockEntityRenderState`).
+    /// The frame's partial tick, 0 to 1 (the `partialTicks` that `BlockEntityRenderer.extractRenderState`
+    /// takes; `BlockEntityRenderState` has no such field).
     fn partial(&self) -> f32 {
         unimplemented!("BlockEntityDrawContext::draw_partial")
     }

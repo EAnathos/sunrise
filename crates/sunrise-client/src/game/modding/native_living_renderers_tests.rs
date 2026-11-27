@@ -1,8 +1,8 @@
 //! `register_entity_renderers` for living types (#860 stage 3): a renderer registered for a type
 //! drawn as a mob draws in place of the type's model and vanilla layers, reading the living
 //! frame; the mods' layers and the render hook pair still run around it, a canceled
-//! `render_living_pre` skips it, and a failing renderer leaves the type its own model until a
-//! resource reload resolves it again.
+//! `render_living_pre` skips it, and a renderer returning an `Err` leaves the type its own model for
+//! that frame only: it is asked again the next frame and draws then if it succeeds.
 use super::Game;
 use mod_api::{
     BlockEntityDrawContext, EntityRenderLayer, EntityRenderState, EntityRenderer, FrameModel,
