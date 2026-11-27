@@ -1,5 +1,6 @@
 """Unit tests for tools/datafix_worlds.py: the Java runtime choice, the bot's configuration phase, the server stop."""
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,74 @@ class ServerStopTests(unittest.TestCase):
         self.assertIsNotNone(server.process.poll())
 
 
+class ServerStartupTests(unittest.TestCase):
+    def test_a_startup_that_fails_stops_java_and_raises_the_original_error(self):
+        process = mock.Mock(stdout=[])
+        process.poll.side_effect = lambda: process.returncode
+        process.returncode = None
+        process.kill.side_effect = lambda: setattr(process, 'returncode', 1)
+        popen = mock.Mock(return_value=process)
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(worlds, 'subprocess', SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT)), \
+                mock.patch.object(worlds.Server, 'wait', side_effect=TimeoutError('no Done')) as wait, \
+                self.assertRaisesRegex(TimeoutError, 'no Done'):
+            worlds.Server(Path(temp), Path('server.jar'), 12345)
+        wait.assert_called_once_with('Done (', 600)
+        popen.assert_called_once()
+        process.stdin.write.assert_not_called()   # no graceful stop, which would save
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()
+        process.stdin.close.assert_called_once_with()
+
+    def test_a_failing_cleanup_does_not_replace_the_startup_error(self):
+        process = mock.Mock(stdout=[])
+        process.poll.return_value = None
+        process.kill.side_effect = OSError('kill failed')
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(worlds, 'subprocess', SimpleNamespace(Popen=lambda *a, **k: process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT)), \
+                mock.patch.object(worlds.Server, 'wait', side_effect=TimeoutError('no Done')), \
+                self.assertRaisesRegex(TimeoutError, 'no Done'):
+            worlds.Server(Path(temp), Path('server.jar'), 12345)
+
+
+class PlayerIdleTests(unittest.TestCase):
+    def player(self, receive):
+        Player = worlds.scene12.make_player(worlds.Bot, worlds.varint, worlds.parse_varint, worlds.mcstring)
+        player = Player.__new__(Player)
+        player.sock = mock.Mock()
+        player.stop = threading.Event()
+        player.protocol = 340
+        player.receive = receive
+        return player
+
+    def test_a_packet_that_fails_to_parse_surfaces(self):
+        # A position packet cut short: struct.unpack of its coordinates fails.
+        packets = iter([(0x2F, b'short')])
+        player = self.player(lambda: next(packets))
+        with self.assertRaises(struct.error):
+            player.idle()
+
+    def test_a_closed_connection_ends_the_loop(self):
+        for error in (EOFError('closed'), ConnectionResetError('reset')):
+            with self.subTest(type(error).__name__):
+                def receive():
+                    raise error
+                self.player(receive).idle()
+
+    def test_a_receive_timeout_keeps_the_loop_running(self):
+        player = self.player(None)
+        calls = []
+
+        def receive():
+            calls.append(1)
+            if len(calls) == 1:
+                raise socket.timeout()
+            raise EOFError('closed')
+        player.receive = receive
+        player.idle()
+        self.assertEqual(len(calls), 2)
+
+
 class KnownPacksTests(unittest.TestCase):
     def configure(self, protocol, received):
         """What the bot sends while it configures against a server that sends `received` (id, payload), then finish."""
@@ -160,8 +229,15 @@ class BotFailedJoinTests(unittest.TestCase):
                     pass
         threading.Thread(target=serve, daemon=True).start()
         made = []
-        create = socket.create_connection
-        with mock.patch.object(worlds.socket, 'create_connection', lambda *a, **k: made.append(create(*a, **k)) or made[-1]):
+
+        class RecordingSocket:   # worlds' own `socket`: the global module is left alone
+            def __getattr__(self, name):
+                return getattr(socket, name)
+
+            def create_connection(self, *args, **kwargs):
+                made.append(socket.create_connection(*args, **kwargs))
+                return made[-1]
+        with mock.patch.object(worlds, 'socket', RecordingSocket()):
             with self.assertRaises((RuntimeError, ValueError)) as caught:
                 worlds.Bot(listener.getsockname()[1], protocol, 'x')
         self.addCleanup(made[0].close)

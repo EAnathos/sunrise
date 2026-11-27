@@ -11,6 +11,7 @@ so that player data exists. The saved world is kept in datafix/worlds/VERSION in
   datafix_worlds.py [--force] [VERSION...]      (default: every version below)
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -212,11 +213,17 @@ class Server:
         (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
         self.process = subprocess.Popen([java, '-Xmx2G', '-jar', str(jar), 'nogui'], cwd=directory,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.lines = []
-        self.queue = queue.Queue()
-        self.counter = 0
-        threading.Thread(target=self._pump, daemon=True).start()
-        self.wait('Done (', 600)
+        try:
+            self.lines = []
+            self.queue = queue.Queue()
+            self.counter = 0
+            threading.Thread(target=self._pump, daemon=True).start()
+            self.wait('Done (', 600)
+        except BaseException:
+            # The caller never gets this Server, so nothing else would stop Java and free its port and world folder.
+            with contextlib.suppress(Exception):   # a failed stop must not replace the startup error
+                self.stop(save=False)
+            raise
 
     def _pump(self):
         for line in self.process.stdout:
