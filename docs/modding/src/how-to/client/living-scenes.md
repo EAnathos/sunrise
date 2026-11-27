@@ -5,7 +5,8 @@ shows a structure. A scene of blocks alone is drawn as it always was and keeps n
 scene can also live: mobs standing among its blocks, and particles that live in it. This is
 GuideME's living scene: a lit furnace shows its flames and smoke, a campfire smokes, fire
 flickers, and dripstone and leaves drip, the way the client's animate tick makes these
-particles for blocks near the player.
+particles for blocks near the player. An outward face at an `i32` coordinate edge has
+no neighbouring block to hide it; scene positions do not wrap.
 
 When a scene block includes a mod block entity, `block_entity_submit` draws it using
 a read-only borrow of the supplied entity data (`event.entity.nbt()`, `item_slot`,

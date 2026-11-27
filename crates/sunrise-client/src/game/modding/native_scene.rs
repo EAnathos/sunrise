@@ -164,7 +164,12 @@ impl Game<'_> {
             for face in models.iter().flat_map(|(_, model)| &model.faces) {
                 if let Some(cull) = face.quad.cull {
                     let [dx, dy, dz] = step(cull);
-                    if solid([block.pos[0] + dx, block.pos[1] + dy, block.pos[2] + dz]) {
+                    if let (Some(x), Some(y), Some(z)) = (
+                        block.pos[0].checked_add(dx),
+                        block.pos[1].checked_add(dy),
+                        block.pos[2].checked_add(dz),
+                    ) && solid([x, y, z])
+                    {
                         continue;
                     }
                 }
