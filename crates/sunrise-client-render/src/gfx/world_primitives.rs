@@ -971,7 +971,13 @@ impl WorldPrimitives {
         let Some((_, pipelines)) = &self.pack_pipelines else {
             return false;
         };
-        if draws.is_empty() || self.group.is_none() {
+        let has_primitives = draws
+            .iter()
+            .any(|draw| draw.primitives.iter().any(|range| !range.is_empty()));
+        let has_pipelines = self
+            .pipelines
+            .has_unbound_prepared(draws, &self.bound_mod_slots);
+        if self.group.is_none() || (!has_primitives && !has_pipelines) {
             return false;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -995,7 +1001,18 @@ impl WorldPrimitives {
             }),
             ..Default::default()
         });
-        self.draw_prepared_ranges(&mut pass, pipelines, false, draws)
+        if has_primitives {
+            self.draw_prepared_ranges(&mut pass, pipelines, false, draws);
+        }
+        if has_pipelines {
+            self.pipelines.draw_pack_prepared(
+                &mut pass,
+                &self.indices,
+                draws,
+                &self.bound_mod_slots,
+            );
+        }
+        true
     }
 
     /// Per-frame shader-pack uniform values uploaded from the latest [`Batch`].

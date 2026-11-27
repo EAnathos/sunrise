@@ -4249,9 +4249,7 @@ impl ModPipelines {
             indices,
             false,
             ranges.into_iter().flat_map(|r| {
-                let start = (r.start as usize).min(self.runs.len());
-                let end = (r.end as usize).min(self.runs.len());
-                self.runs[start..end]
+                self.prepared_runs(r)
                     .iter()
                     .map(|run| (run, run.quads.clone()))
             }),
@@ -4270,14 +4268,69 @@ impl ModPipelines {
             pass,
             indices,
             false,
-            ranges.iter().flat_map(|r| {
-                let start = self
-                    .draws
-                    .partition_point(|cmd| cmd.submitted_index < r.start as usize);
-                let end = self
-                    .draws
-                    .partition_point(|cmd| cmd.submitted_index < r.end as usize);
-                self.draws[start..end].iter()
+            ranges.iter().flat_map(|r| self.prepared_draws(r.clone())),
+        );
+    }
+
+    fn prepared_runs(&self, range: std::ops::Range<u32>) -> &[Run] {
+        let start = (range.start as usize).min(self.runs.len());
+        let end = (range.end as usize).min(self.runs.len());
+        &self.runs[start..end]
+    }
+
+    fn prepared_draws(&self, range: std::ops::Range<u32>) -> &[PreparedDraw] {
+        let start = self
+            .draws
+            .partition_point(|cmd| cmd.submitted_index < range.start as usize);
+        let end = self
+            .draws
+            .partition_point(|cmd| cmd.submitted_index < range.end as usize);
+        &self.draws[start..end]
+    }
+
+    pub(super) fn has_unbound_prepared(
+        &self,
+        ranges: &[super::world_primitives::DrawRanges],
+        bound_slots: &[usize],
+    ) -> bool {
+        ranges.iter().any(|range| {
+            self.prepared_runs(range.pipeline_runs.clone())
+                .iter()
+                .any(|run| !bound_slots.contains(&run.slot))
+                || self
+                    .prepared_draws(range.pipeline_draws.clone())
+                    .iter()
+                    .any(|cmd| !bound_slots.contains(&cmd.slot))
+        })
+    }
+
+    /// Draw prepared ranges through the mod's own pack-target variants, skipping pack-bound slots.
+    pub(super) fn draw_pack_prepared(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        ranges: &[super::world_primitives::DrawRanges],
+        bound_slots: &[usize],
+    ) {
+        self.draw_runs(
+            pass,
+            indices,
+            true,
+            ranges.iter().flat_map(|range| {
+                self.prepared_runs(range.pipeline_runs.clone())
+                    .iter()
+                    .filter(|run| !bound_slots.contains(&run.slot))
+                    .map(|run| (run, run.quads.clone()))
+            }),
+        );
+        self.draw_prepared_cmds(
+            pass,
+            indices,
+            true,
+            ranges.iter().flat_map(|range| {
+                self.prepared_draws(range.pipeline_draws.clone())
+                    .iter()
+                    .filter(|cmd| !bound_slots.contains(&cmd.slot))
             }),
         );
     }

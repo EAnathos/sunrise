@@ -1420,3 +1420,230 @@ fn pack_linked_inline_indexed_draws_bind_their_own_index_slices() {
     assert_eq!(pixels[0], [0, 255, 0, 255], "first inline index slice");
     assert_eq!(pixels[1], [0, 255, 0, 255], "second inline index slice");
 }
+
+#[test]
+#[ignore = "daily"]
+fn prepared_pack_stage_draws_only_unbound_pipelines_with_the_mod_shader() {
+    use crate::gfx::mod_pipelines::{
+        Batch as PipelineBatch, PipelineDraw, PipelineDrawSource, PipelineRun,
+    };
+    use crate::gfx::world_primitives::{
+        Batch, DrawRanges, STAGE_AFTER_OPAQUE_BLOCKS, WorldPrimitives,
+    };
+    use crate::mod_pipelines::{Pipelines, pack_program_requests_of, pack_runtime_specs_of};
+    use mod_api::{
+        Identifier, MeshDraw, PackBinding, PackPassSlot, PipelineBlend, RenderPipeline, WorldDepth,
+    };
+
+    let _gpu_guard = crate::gfx::test_gpu::lock();
+    let gpu = Gpu::new().expect("GPU required to witness prepared pack draws");
+    let files = [
+        (
+            "mod_prepared.vsh",
+            "#version 120\nvoid main(){gl_Position=vec4(gl_Vertex.xy,0.5,1.0);}",
+        ),
+        (
+            "mod_prepared.fsh",
+            "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(0.0,1.0,0.0,1.0);}",
+        ),
+        ("final.vsh", VERTEX),
+        (
+            "final.fsh",
+            "#version 120\nuniform sampler2D colortex0;varying vec2 uv;\
+         void main(){gl_FragColor=vec4(texture2D(colortex0,uv).bgr,1.0);}",
+        ),
+    ]
+    .map(|(name, source)| (name.into(), source.into()))
+    .into();
+    let shader = Identifier::parse("test:prepared_pack").unwrap();
+    let registered = ["unbound", "bound"].map(|name| {
+        let program = if name == "bound" {
+            "mod_prepared"
+        } else {
+            "absent"
+        };
+        RenderPipeline::new(
+            Identifier::parse(&format!("test:{name}")).unwrap(),
+            shader.clone(),
+            PipelineBlend::Opaque,
+            WorldDepth::Tested,
+        )
+        .cull(false)
+        .depth_write(false)
+        .pack_binding(
+            PackBinding::new()
+                .program(program)
+                .slot(PackPassSlot::AfterSky),
+        )
+    });
+    let (mut post, color, depth) = load_with_mods(
+        &gpu,
+        files,
+        pack_program_requests_of(&registered),
+        &pack_runtime_specs_of(&registered),
+    );
+    assert_eq!(post.bound_mod_slots(), &[1], "{:?}", post.notes);
+
+    let set = Pipelines::build(&registered, 1, |file| {
+        Ok(match file {
+            "assets/test/shaders/prepared_pack.vsh" => Some(
+                "#version 330\nin vec3 Position;\nvoid main(){gl_Position=vec4(Position,1.0);}"
+                    .into(),
+            ),
+            "assets/test/shaders/prepared_pack.fsh" => Some(
+                "#version 330\nout vec4 fragColor;\nvoid main(){fragColor=vec4(1.0,0.0,0.0,1.0);}"
+                    .into(),
+            ),
+            _ => None,
+        })
+    })
+    .unwrap();
+    let mut primitives = WorldPrimitives::new(&gpu.device, (T::Rgba8Unorm, false));
+    primitives.pipelines.build(&gpu.device, &set, None).unwrap();
+    let stage = STAGE_AFTER_OPAQUE_BLOCKS as u32;
+    let quad = |left: f32| {
+        [
+            [left, -1.0],
+            [left, 1.0],
+            [left + 0.5, 1.0],
+            [left + 0.5, -1.0],
+        ]
+        .map(|[x, y]| PipelineVertex {
+            pos: [x, y, 0.75],
+            uv: [0.0; 2],
+            color: u32::MAX,
+        })
+    };
+    let run_vertices = [quad(-1.0), quad(0.0)];
+    let draw_vertices = [quad(-0.5), quad(0.5)];
+    let runs = [0, 1].map(|slot| PipelineRun {
+        slot,
+        stage,
+        quads: 1,
+        modifier_stack: 0,
+    });
+    let stride = std::mem::size_of::<[PipelineVertex; 4]>() as u64;
+    let draws = [0, 1].map(|slot| {
+        let start = u64::from(slot) * stride;
+        PipelineDraw {
+            slot,
+            stage,
+            modifier_stack: 0,
+            draw: MeshDraw::vertices(0..4),
+            source: PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, start..start + stride)],
+                index_range: None,
+            },
+            bindings: None,
+        }
+    });
+    let atlas = gpu.texture(T::Rgba8Unorm);
+    assert!(primitives.prepare(
+        &gpu.device,
+        &mut |buf, bytes| gpu.queue.write_buffer(buf, 0, bytes),
+        &Batch {
+            pipelines: PipelineBatch {
+                set: Some(&set),
+                runs: &runs,
+                vertices: run_vertices.as_flattened(),
+                draws: &draws,
+                transient_vertices: bytemuck::cast_slice(draw_vertices.as_flattened()),
+                modifier_defs: Some(&[]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        glam::Mat4::IDENTITY,
+        SIZE,
+        &atlas,
+        None,
+    ));
+    primitives.set_bound_mod_slots(post.bound_mod_slots());
+    primitives.prepare_pack_pass(&gpu.device, post.formats[0], post.rgb & 1 != 0, false);
+    post.fill_mod_draws(|slots, out| primitives.pack_bound_chunks_into(slots, out));
+
+    // Both slots are in this pipeline-only prepared batch. The linked AfterSky program has
+    // already painted the bound slot green when AfterOpaqueBlocks consumes the prepared range.
+    let ranges = [DrawRanges {
+        pipeline_runs: 0..runs.len() as u32,
+        pipeline_draws: 0..draws.len() as u32,
+        ..Default::default()
+    }];
+    let screen = gpu.texture(T::Rgba8Unorm);
+    let row_bytes = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Prepared pack stage readback"),
+        size: u64::from(row_bytes * SIZE[1]),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let hud = HudBatch::scratch(SIZE);
+    let mut calls = 0;
+    post.run(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        &color,
+        &depth,
+        &screen,
+        &fixture_frame(&hud),
+        &Default::default(),
+        SIZE,
+        SIZE,
+        &[],
+        &mut |_, _, _, _| {},
+        WorldBoundaries {
+            opaque_blocks: true,
+            ..Default::default()
+        },
+        |encoder, boundary| {
+            if let WorldBoundary::AfterOpaqueBlocks { color, depth } = boundary {
+                calls += 1;
+                primitives.draw_pack_prepared(encoder, color, depth, &ranges)
+            } else {
+                false
+            }
+        },
+        &Default::default(),
+        super::super::in_flight::poll_live,
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    encoder.copy_texture_to_buffer(
+        screen.texture().as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: None,
+            },
+        },
+        screen.texture().size(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = read.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let pixels = slice.get_mapped_range().unwrap();
+    for (stripe, expected) in [
+        [0, 0, 255, 255],
+        [0, 0, 255, 255],
+        [0, 255, 0, 255],
+        [0, 255, 0, 255],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = SIZE[0] as usize * (2 * stripe + 1) / 8;
+        let start = row_bytes as usize * (SIZE[1] / 2) as usize + x * 4;
+        assert_eq!(
+            pixels[start..start + 4],
+            expected,
+            "stripe {stripe} (unbound run, unbound draw, bound run, bound draw)"
+        );
+    }
+}
