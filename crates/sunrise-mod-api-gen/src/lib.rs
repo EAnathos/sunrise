@@ -64,8 +64,7 @@ struct ApiTypes {
     handles: BTreeMap<String, String>,
 }
 
-fn api_types(source: &str) -> Result<ApiTypes, String> {
-    let file = syn::parse_file(source).map_err(|e| e.to_string())?;
+fn api_types(file: syn::File) -> Result<ApiTypes, String> {
     let mut handles = BTreeMap::new();
     for item in file.items {
         let Item::Struct(item) = item else {

@@ -1,5 +1,4 @@
 //! Per-area API surfaces, assembled at their original lexical scopes.
-use quote::ToTokens;
 use std::{collections::BTreeMap, path::Path};
 use syn::Item;
 
@@ -39,8 +38,9 @@ pub(crate) fn sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
         .collect())
 }
 
-/// Expand the same generated surfaces for source consumers such as Host validation.
-pub(crate) fn expand(root: &Path, source: &str) -> Result<String, String> {
+/// Expand the same generated surfaces in an already parsed source file, for consumers such as Host
+/// validation.
+pub(crate) fn expand(root: &Path, mut file: syn::File) -> Result<syn::File, String> {
     fn items(
         input: Vec<Item>,
         source: &mut impl FnMut(&str) -> Result<Option<Vec<Item>>, String>,
@@ -63,13 +63,8 @@ pub(crate) fn expand(root: &Path, source: &str) -> Result<String, String> {
         }
         Ok(out)
     }
-    if !source.contains("include") {
-        return Ok(source.to_owned());
-    }
-    let mut file = syn::parse_file(source).map_err(|e| e.to_string())?;
     let mut generated = None;
     let mut parts = None;
-    let mut expanded = false;
     file.items = items(file.items, &mut |name| {
         let code = if name == super::parts::OUTPUT {
             Some(
@@ -88,21 +83,17 @@ pub(crate) fn expand(root: &Path, source: &str) -> Result<String, String> {
             None
         };
         let Some(code) = code else { return Ok(None) };
-        expanded = true;
         Ok(Some(
             syn::parse_file(code).map_err(|e| e.to_string())?.items,
         ))
     })?;
-    Ok(if expanded {
-        file.to_token_stream().to_string()
-    } else {
-        source.to_owned()
-    })
+    Ok(file)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quote::ToTokens;
     use std::fs;
 
     #[test]
@@ -159,8 +150,7 @@ mod tests {
                 < added["mod_api_exports_root.rs"].find("Last")
         );
         assert!(added["mod_api_exports_private_built.rs"].contains("Copy"));
-        let expanded = expand(&root, "pub mod built { include!(concat!(\n env!(\"OUT_DIR\"),\n \"/mod_api_exports_private_built.rs\"\n)); }").unwrap();
-        let parsed = syn::parse_file(&expanded).unwrap();
+        let parsed = expand(&root, syn::parse_file("pub mod built { include!(concat!(\n env!(\"OUT_DIR\"),\n \"/mod_api_exports_private_built.rs\"\n)); }").unwrap()).unwrap();
         let Item::Mod(module) = &parsed.items[0] else {
             panic!("built scope lost")
         };
@@ -201,7 +191,7 @@ mod tests {
             include!(concat!(env!("OUT_DIR"), "/parts_modules.rs"));
         "#
         );
-        let file = syn::parse_file(&expand(root, &input).unwrap()).unwrap();
+        let file = expand(root, syn::parse_file(&input).unwrap()).unwrap();
         let expected = syn::parse_file(ordinary).unwrap();
         assert_eq!(
             file.items[..4]

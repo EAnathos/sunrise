@@ -174,12 +174,13 @@ impl<'a> Sources<'a> {
         if !self.modules.contains_key(&key) {
             let root = self.root;
             let parse = |path: &Path, text: &str| {
-                let parsed = if package == "sunrise_mod_vocab" {
-                    syn::parse_file(&crate::exports::expand(root, text)?)
+                let parsed = syn::parse_file(text)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                if package == "sunrise_mod_vocab" {
+                    crate::exports::expand(root, parsed)
                 } else {
-                    syn::parse_file(text)
-                };
-                parsed.map_err(|error| format!("{}: {error}", path.display()))
+                    Ok(parsed)
+                }
             };
             let files = self.files.entry(package.to_owned()).or_insert_with(|| {
                 let (_, lib) = source::crate_root(root, package)?;

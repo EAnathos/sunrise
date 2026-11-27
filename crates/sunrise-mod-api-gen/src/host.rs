@@ -1127,8 +1127,8 @@ pub(super) fn generate(root: &Path) -> Result<String, String> {
     let areas = load(root)?;
     let api_source = fs::read_to_string(root.join("crates/sunrise-mod-vocab/src/lib.rs"))
         .map_err(|e| e.to_string())?;
-    let api_source = super::exports::expand(root, &api_source)?;
-    let mut types = api_types(&api_source)?;
+    let api_source = syn::parse_file(&api_source).map_err(|e| e.to_string())?;
+    let mut types = api_types(super::exports::expand(root, api_source)?)?;
     // Parse domain files separately: their inner docs and attributes belong to
     // that file, not to the middle of a concatenated API root.
     for entry in
@@ -1137,7 +1137,10 @@ pub(super) fn generate(root: &Path) -> Result<String, String> {
         let path = entry.map_err(|e| e.to_string())?.path().join("types.rs");
         if path.is_file() {
             let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let domain = api_types(&source).map_err(|e| format!("{}: {e}", path.display()))?;
+            let domain = syn::parse_file(&source)
+                .map_err(|e| e.to_string())
+                .and_then(api_types)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             for (receiver, name) in domain.handles {
                 if types.handles.insert(receiver.clone(), name).is_some() {
                     return Err(format!("duplicate handle receiver {receiver}"));
@@ -1416,7 +1419,7 @@ mod tests {
     }
 
     fn handles(source: &str) -> BTreeMap<String, String> {
-        api_types(source).unwrap().handles
+        api_types(syn::parse_file(source).unwrap()).unwrap().handles
     }
 
     #[test]
@@ -1599,9 +1602,12 @@ mod tests {
     #[test]
     fn public_ref_structs_define_receivers_without_registration() {
         let types = api_types(
-            "pub struct BlockEntityRef; pub struct HTTPRequestRef;
-             struct HiddenRef; pub(crate) struct InternalRef;
-             pub enum EnumRef {} pub type AliasRef = BlockEntityRef; pub struct Plain;",
+            syn::parse_file(
+                "pub struct BlockEntityRef; pub struct HTTPRequestRef;
+                 struct HiddenRef; pub(crate) struct InternalRef;
+                 pub enum EnumRef {} pub type AliasRef = BlockEntityRef; pub struct Plain;",
+            )
+            .unwrap(),
         )
         .unwrap();
         for (receiver, ty) in [
@@ -1623,7 +1629,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            api_types("pub struct URLRef; pub struct UrlRef;")
+            api_types(syn::parse_file("pub struct URLRef; pub struct UrlRef;").unwrap())
                 .err()
                 .unwrap(),
             "duplicate handle receiver url",

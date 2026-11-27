@@ -331,8 +331,8 @@ pub struct Index<'a> {
     by_path: HashMap<(String, Vec<String>), usize>,
     /// Every source file read, for the build script to track.
     pub read: std::cell::RefCell<Vec<std::path::PathBuf>>,
-    /// Rewrites a source file's text before it is parsed: the game's generated module lists.
-    expand: fn(&Path, &str) -> Result<String, String>,
+    /// Rewrites a parsed source file: the game's generated module lists.
+    expand: fn(&Path, syn::File) -> Result<syn::File, String>,
     /// Crates added for one consumer beside its crates ([`Index::add_crate`]).
     extra: Vec<(String, String)>,
     /// A crate's root file where it is not `lib.rs` (a library's `[lib] path`).
@@ -389,7 +389,7 @@ impl<'a> Index<'a> {
         Self {
             root,
             crates,
-            expand: |_, source| Ok(source.to_owned()),
+            expand: |_, file| Ok(file),
             included,
             modules: Vec::new(),
             by_path: HashMap::new(),
@@ -408,8 +408,8 @@ impl<'a> Index<'a> {
         self.root_files.insert(krate.to_owned(), file.to_owned());
     }
 
-    /// Reads each source file through `expand` before parsing it.
-    pub fn expanding(mut self, expand: fn(&Path, &str) -> Result<String, String>) -> Self {
+    /// Passes each source file's parsed items through `expand`.
+    pub fn expanding(mut self, expand: fn(&Path, syn::File) -> Result<syn::File, String>) -> Self {
         self.expand = expand;
         self
     }
@@ -631,9 +631,8 @@ impl<'a> Index<'a> {
         let path = self.root.join(dir).join(file);
         let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.read.borrow_mut().push(path.clone());
-        let source = (self.expand)(self.root, &source)?;
         let file = syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.expand_includes(file.items)
+        self.expand_includes((self.expand)(self.root, file)?.items)
     }
 
     /// `items` with each `include!` of a generated file replaced by that file's items.
