@@ -4486,6 +4486,80 @@ mod tests {
         assert!(!compute_bindings_alias(&readers, &both, None));
     }
 
+    /// One storage-image level bound twice with differing writable access (`WriteOnly` with
+    /// `ReadWrite`) is refused by the admission every dispatch and draw goes through,
+    /// `resolve_bindings_against`, through the mip check (`TargetMips::conflicts_with`): wgpu
+    /// rejects the mix as conflicting usages. The same two entries on two levels are admitted.
+    #[test]
+    #[ignore = "daily"]
+    fn one_storage_image_level_bound_write_only_and_read_write_is_refused() {
+        use mod_api::{
+            BindEntry, BindGroupLayout, BindingKind, DrawBindings, RenderTargetDescriptor,
+            RenderTargetFormat, StorageImageAccess, StorageImageBinding,
+        };
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::native_custom_geometry::tests::one_storage_image_level_bound_write_only_and_read_write_is_refused",
+            "SUNRISE_MOD_STORAGE_ACCESS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (event_loop, window) =
+                crate::game::native_hooks::particle_count_tests::hidden_window();
+            game.options.offscreen = true;
+            let renderer = game.new_renderer(window.clone()).unwrap();
+            game.set_renderer(renderer);
+            game.window = Some(window);
+            // Keep the window/event loop alive through GPU teardown.
+            let _event_loop = event_loop;
+
+            // R32Float is the colour format every adapter supports read-write storage for.
+            let target = game
+                .create_render_target(
+                    &RenderTargetDescriptor::new([4, 4])
+                        .color_target(RenderTargetFormat::R32Float)
+                        .mip_levels(2)
+                        .storage(StorageImageAccess::ReadWrite),
+                )
+                .unwrap();
+            let layout = [
+                ("W", StorageImageAccess::WriteOnly),
+                ("RW", StorageImageAccess::ReadWrite),
+            ]
+            .into_iter()
+            .fold(BindGroupLayout::builder(), |builder, (name, access)| {
+                builder.entry(BindEntry::new(name, BindingKind::StorageImage { access }))
+            })
+            .build()
+            .unwrap();
+            let admit = |write_level, read_write_level| {
+                let bindings = DrawBindings::default()
+                    .storage_image("W", StorageImageBinding::new(target, 0, write_level))
+                    .storage_image("RW", StorageImageBinding::new(target, 0, read_write_level));
+                game.resolve_bindings_against(
+                    &layout,
+                    0,
+                    false,
+                    &bindings,
+                    None,
+                    &[],
+                    false,
+                    &mut |_| 0..0,
+                    &mut |_| 0..0,
+                )
+                .map(|_| ())
+            };
+            assert_eq!(admit(0, 1), Ok(()));
+            assert_eq!(admit(1, 0), Ok(()));
+            assert_eq!(admit(1, 1), Err(PipelineDrawError::TargetReadWriteHazard));
+            assert_eq!(admit(0, 0), Err(PipelineDrawError::TargetReadWriteHazard));
+            drop(game.renderer.take());
+            drop(game.mod_gpu.take());
+        });
+    }
+
     /// The handles one mod makes in `frame_graph_setup` and `prepare_render_buffers`, and releases in
     /// `render_level_stage`.
     #[derive(Default)]

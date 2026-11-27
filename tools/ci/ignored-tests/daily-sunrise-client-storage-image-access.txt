@@ -1,0 +1,1 @@
+sunrise-client game::native_custom_geometry::tests::one_storage_image_level_bound_write_only_and_read_write_is_refused lib daily child-process
